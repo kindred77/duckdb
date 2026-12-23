@@ -2,14 +2,14 @@
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 
 namespace duckdb {
 namespace cbo {
 namespace {
-class HashMapping final : public ExecutionMapping {
+class HashMapping final : public NativeExecutionMapping {
 public:
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);

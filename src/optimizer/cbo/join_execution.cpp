@@ -6,7 +6,7 @@
 #include "duckdb/execution/operator/join/physical_asof_join.hpp"
 #include "duckdb/execution/operator/join/physical_blockwise_nl_join.hpp"
 #include "duckdb/execution/operator/join/physical_piecewise_merge_join.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/planner/operator/logical_any_join.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -25,7 +25,7 @@ struct PreparedBinaryJoin final : TypedPhysicalBinding<PreparedBinaryJoin> {
 };
 
 template <class IMPL>
-class ProjectedJoin final : public ExecutionMapping {
+class ProjectedJoin final : public NativeExecutionMapping {
 	static constexpr bool blockwise = std::is_same<IMPL, duckdb::PhysicalBlockwiseNLJoin>::value;
 
 public:
@@ -81,9 +81,24 @@ public:
 	}
 };
 
+struct AsOfLoopEmitter;
 template <class IMPL>
-class BinaryEmitter final : public ExecutionMapping {
+class BinaryEmitter final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		if constexpr (std::is_same<IMPL, AsOfLoopEmitter>::value) {
+			if (logical.children.size() != 2 || !logical.children[0]) {
+				throw InternalException("Missing ASOF probe input");
+			}
+			ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
+			                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
+
+		} else {
+			NativeExecutionMapping::ValidateLocal(preflight, node, logical);
+		}
+	}
+
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,

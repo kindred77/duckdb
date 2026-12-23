@@ -7,7 +7,7 @@
 #include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
 #include "duckdb/execution/operator/scan/physical_empty_result.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
@@ -39,8 +39,31 @@ struct FilterExecution final : cbo::TypedPhysicalBinding<FilterExecution> {
 	NativeFilterBinding filter;
 };
 
-class ScanEmitter : public ExecutionMapping {
+class ScanEmitter : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		auto &binding = NativeBinding(node);
+		if (binding.implementation == NativePhysicalImplementation::TABLE_SCAN) {
+			const auto scan = binding.Find<TableScanPlan>();
+			if ((scan && *scan) || (!scan && binding.parameters)) {
+				throw InternalException("Unexpected frozen program on a normal native scan");
+			}
+
+			return;
+		}
+
+		const auto &program = SelectedProgram<TableScanPlan>(node, "Missing frozen staged source program");
+		if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
+			if (!program.compact_output || program.final_columns.size() != logical.types.size()) {
+				throw InternalException("Staged Filter has no frozen final source projection");
+			}
+			StagedFilterSource(node);
+		}
+		preflight.BeforeResolution(
+		    [&program, &logical, &context = preflight.context]() { program.Bind(context, logical); });
+	}
+
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                    PhysicalBinding &state, const Inputs &inputs) const override {
 		auto &binding = state.Get<NativePlanBinding>();
@@ -87,8 +110,17 @@ public:
 		}
 	}
 };
-class FilterAccess final : public ExecutionMapping {
+class FilterAccess final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		if (NativeBinding(node).Find<FilterImplementation>()) {
+			SelectedProgram<FilterImplementation>(node, "Missing selected filter program");
+		} else {
+			NativeExecutionMapping::ValidateLocal(preflight, node, logical);
+		}
+	}
+
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		auto &filter = binding.local_operator->Cast<LogicalFilter>();
@@ -115,7 +147,7 @@ public:
 		                         binding.Execution<FilterExecution>().filter);
 	}
 };
-class ProjectionAccess final : public ExecutionMapping {
+class ProjectionAccess final : public NativeExecutionMapping {
 public:
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
@@ -153,7 +185,7 @@ public:
 		return projection;
 	}
 };
-class LimitAccess final : public ExecutionMapping {
+class LimitAccess final : public NativeExecutionMapping {
 public:
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}
@@ -171,7 +203,7 @@ public:
 	}
 };
 template <class OP>
-class ConstantAccess final : public ExecutionMapping {
+class ConstantAccess final : public NativeExecutionMapping {
 public:
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}

@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/common/no_destructor.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 
 namespace duckdb {
@@ -12,6 +12,29 @@ struct PublishedExecution final : TypedPhysicalBinding<PublishedExecution> {
 
 class PublicationMapping final : public ExecutionMapping {
 public:
+	void Validate(BindingValidation &, PhysicalExpression &node, LogicalOperator &logical) const override {
+		auto &binding = NativeBinding(node);
+		if (binding.implementation != NativePhysicalImplementation::PUBLISHED ||
+		    !node.op->AcceptsArity(node.children.size()) || !node.op->TryCast<PublishedOperator>()) {
+			throw InternalException("Changed published physical operator before sealing");
+		}
+		const auto &pattern = node.op->TryCast<cbo::PublishedOperator>()->snapshot->pattern;
+		if (pattern.size() != binding.covered.size() + 1) {
+			throw InternalException("Changed published physical coverage");
+		}
+		reference<LogicalOperator> current(logical);
+
+		for (idx_t i = 0; i < pattern.size(); i++) {
+			auto &part = current.get();
+			if (part.type != pattern[i] || part.children.size() != node.children.size() || part.HasLocalSideEffects()) {
+				throw InternalException("Changed published operator layout");
+			}
+
+			if (i + 1 < pattern.size()) {
+				current = *part.children.at(0);
+			}
+		}
+	}
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		const auto &version = node.op->TryCast<PublishedOperator>()->version;

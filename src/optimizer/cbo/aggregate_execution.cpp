@@ -1,7 +1,8 @@
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -14,8 +15,59 @@ namespace duckdb {
 namespace cbo {
 namespace {
 template <CostOperation ALGORITHM>
-class AggregateEmitter final : public ExecutionMapping {
+class AggregateEmitter final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		auto &binding = NativeBinding(node);
+		if constexpr (ALGORITHM == CostOperation::PARTITIONED_AGGREGATE) {
+			if (binding.parameters ||
+			    binding.Prepare<AggregateExecution>().partition_columns.size() !=
+			        logical.Cast<LogicalAggregate>().groups.size() ||
+			    !PhysicalPlanGenerator::CanUsePartitionedAggregate(logical.Cast<LogicalAggregate>())) {
+				throw InternalException("Selected native partitioned aggregate has an invalid static layout");
+			}
+
+		} else if constexpr (ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE) {
+			auto &context = preflight.context;
+
+			vector<idx_t> bits;
+			if (binding.parameters ||
+			    !PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, logical.Cast<LogicalAggregate>(), bits)) {
+				throw InternalException("Selected native perfect hash aggregate has an invalid static layout");
+			}
+			binding.Prepare<AggregateExecution>().bits = std::move(bits);
+
+		} else if constexpr (ALGORITHM == CostOperation::LIMITED_DISTINCT) {
+			optional_idx distinct_permission;
+			auto depth = preflight.ancestors.size();
+			if (depth && NativeBinding(preflight.ancestors[depth - 1].physical.get()).implementation ==
+			                 NativePhysicalImplementation::PROJECTION) {
+				depth--;
+			}
+			if (depth) {
+				const auto &parent = preflight.ancestors[depth - 1];
+				if (NativeBinding(parent.physical.get()).implementation ==
+				    NativePhysicalImplementation::STREAMING_LIMIT) {
+					distinct_permission =
+					    NativeLimitedDistinctPlan::GetLimit(parent.logical.get().Cast<LogicalLimit>());
+				}
+			}
+
+			const auto program = binding.Find<NativeLimitedDistinctPlan>();
+			if (!program || !*program) {
+				throw InternalException("Missing frozen native limited distinct plan");
+			}
+			if (!distinct_permission.IsValid() || distinct_permission.GetIndex() > (*program)->limit) {
+				throw InternalException("Limited distinct lost its consuming LIMIT permission");
+			}
+			(*program)->Validate(logical.Cast<LogicalAggregate>());
+
+		} else {
+			NativeExecutionMapping::ValidateLocal(preflight, node, logical);
+		}
+	}
+
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		auto &aggregate = binding.local_operator->Cast<LogicalAggregate>();

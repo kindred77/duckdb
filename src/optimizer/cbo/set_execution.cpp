@@ -2,7 +2,7 @@
 #include "duckdb/common/no_destructor.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/prepared_set_operation.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 
 namespace duckdb {
@@ -14,8 +14,22 @@ struct SetExecution final : TypedPhysicalBinding<SetExecution> {
 	}
 	PreparedSetOperation plan;
 };
-class SetEmitter final : public ExecutionMapping {
+class SetEmitter final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		auto &binding = NativeBinding(node);
+
+		if (binding.parameters) {
+			throw InternalException("Unexpected frozen program on a selected set operation");
+		}
+		for (auto &child : logical.children) {
+			if (child->types != logical.children[0]->types) {
+				throw InvalidInputException("Type mismatch for SET OPERATION");
+			}
+		}
+	}
+
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &binding = NativeBinding(node);
 		PreparedSetOperation::InputTypes inputs;

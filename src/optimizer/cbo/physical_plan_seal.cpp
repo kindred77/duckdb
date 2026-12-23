@@ -1,4 +1,4 @@
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/common/tree_renderer.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
@@ -46,7 +46,7 @@
 #include <limits>
 
 namespace duckdb {
-static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &logical) {
+void cbo::ValidateCTEScopes(ClientContext &context, LogicalOperator &logical) {
 	vector<pair<reference<LogicalCTE>, optional_idx>> scopes;
 	vector<pair<reference<LogicalOperator>, optional_idx>> pending {{logical, optional_idx()}};
 	unordered_set<TableIndex> producers;
@@ -122,7 +122,33 @@ static void ValidateNativeCTEScopes(ClientContext &context, LogicalOperator &log
 	}
 }
 
+void cbo::ValidateDelimScopes(ClientContext &context, LogicalOperator &logical) {
+	if (!NativeAdmission::HasValidDelimScopes(context, logical)) {
+		throw InvalidInputException("Selected Delim scan is outside its producer scope");
+	}
+}
+void cbo::NativeExecutionMapping::ValidateOrigin(PhysicalExpression &node, LogicalOperator &logical) {
+	auto &binding = NativeBinding(node);
+	if (!binding.covered.empty()) {
+		throw InternalException("Unexpected physical coverage on a native operator");
+	}
+
+	if (auto rejection = NativeAdmission::Rejection(logical, binding.implementation, node.children.size())) {
+		throw NotImplementedException("%s", rejection);
+	}
+	if (NativeImplementation(node.op->family) != binding.implementation ||
+	    !node.op->AcceptsArity(node.children.size())) {
+		throw InternalException("Selected physical operator changed before sealing");
+	}
+}
+void cbo::NativeExecutionMapping::Validate(BindingValidation &preflight, PhysicalExpression &node,
+                                           LogicalOperator &logical) const {
+	ValidateOrigin(node, logical);
+	ValidateLocal(preflight, node, logical);
+}
+
 namespace {
+using cbo::SelectedProgram;
 void ValidateWindowInput(const NativeWindowRecipe &recipe, const LogicalOperator &logical) {
 	auto program = recipe.Copy();
 	if (program.child_types != logical.children[0]->types || program.output_types != logical.types) {
@@ -145,65 +171,18 @@ void ValidateSampleInput(const NativeSampleRecipe &recipe, const LogicalSample &
 	}
 }
 
-template <class Program>
-const Program &SelectedProgram(const cbo::PhysicalExpression &node, const char *error) {
-	const auto program = NativeBinding(node).Find<Program>();
-	if (!program || !*program) {
-		throw InternalException("%s", error);
+void ValidateTopKeyPairs(ClientContext &context, LogicalOperator &logical) {
+	vector<NativeTopKeyPair> pairs;
+	if (!GroupByTopKey::DescribeExistingPairs(
+	        logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
+		throw InternalException("Native physical graph contains an unpaired TopKey filter");
 	}
-	return **program;
 }
-
-struct SelectedPreflight {
-	vector<reference<LogicalOperator>> independent_inputs;
-	vector<pair<reference<const TableScanPlan>, reference<LogicalOperator>>> staged_sources;
-	bool has_top_key = false;
-	bool has_cte = false;
-	bool has_delim = false;
-	vector<reference<LogicalOperator>> prepared_inputs;
-};
-
 bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node, LogicalOperator &logical,
-                           SelectedPreflight &preflight, optional_idx distinct_permission = {},
-                           bool allow_projection = false) {
+                           cbo::BindingValidation &preflight) {
 	auto &binding = NativeBinding(node);
 	context.InterruptCheck();
-	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
-		if (!node.op || !node.op->TryCast<cbo::PublishedOperator>() || node.op->family != binding.physical_operator ||
-		    !node.op->AcceptsArity(node.children.size())) {
-			throw InternalException("Changed published physical operator before sealing");
-		}
-		const auto &pattern = node.op->TryCast<cbo::PublishedOperator>()->snapshot->pattern;
-		if (pattern.size() != binding.covered.size() + 1) {
-			throw InternalException("Changed published physical coverage");
-		}
-		reference<LogicalOperator> current(logical);
-		node.repeatable = true;
-		for (idx_t i = 0; i < pattern.size(); i++) {
-			auto &part = current.get();
-			if (part.type != pattern[i] || part.children.size() != node.children.size() || part.HasLocalSideEffects()) {
-				throw InternalException("Changed published operator layout");
-			}
-			node.repeatable &=
-			    ClassifyLogicalOperatorLocalRepeatability(part) == LogicalOperatorRepeatability::REPEATABLE;
-			if (i + 1 < pattern.size()) {
-				current = *part.children.at(0);
-			}
-		}
-		node.subtree_has_side_effects = false;
-		for (idx_t slot = 0; slot < node.children.size(); slot++) {
-			node.subtree_has_side_effects |=
-			    PreflightSelectedNode(context, *node.children[slot], *current.get().children.at(slot), preflight);
-		}
-		node.repeatable &= !node.subtree_has_side_effects;
-		return node.subtree_has_side_effects;
-	}
-	if (auto rejection = NativeAdmission::Rejection(logical, binding.implementation, node.children.size())) {
-		throw NotImplementedException("%s", rejection);
-	}
-	if (!node.op || (node.op->family != binding.physical_operator ||
-	                 NativeImplementation(node.op->family) != binding.implementation ||
-	                 !node.op->AcceptsArity(node.children.size()))) {
+	if (!node.op || node.op->family != binding.physical_operator) {
 		throw InternalException("Selected physical operator changed before sealing");
 	}
 	if (auto statement = node.op->TryCast<cbo::PhysicalStatement>()) {
@@ -216,346 +195,243 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
 			throw InternalException("Selected output mapping changed before sealing");
 		}
 	}
-	if (logical.type == LogicalOperatorType::LOGICAL_PIVOT) {
-		NativeOperatorSnapshot::ValidateSupportedOperator(logical);
-	}
-	switch (binding.implementation) {
-	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
-		if (logical.children.size() != 2 || !logical.children[0]) {
-			throw InternalException("Missing ASOF probe input");
-		}
-		ValidateAsOfLoopPlan(SelectedProgram<NativeAsOfLoopPlan>(node, "Missing ASOF loop plan"),
-		                     logical.Cast<LogicalComparisonJoin>(), logical.children[0]->types.size());
-		break;
-	case NativePhysicalImplementation::WINDOW:
-		ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"), logical);
-		break;
-	case NativePhysicalImplementation::SAMPLE:
-	case NativePhysicalImplementation::SAMPLE_SCAN:
-		ValidateSampleInput(SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program"),
-		                    logical.Cast<LogicalSample>(), binding.implementation);
-		break;
-	case NativePhysicalImplementation::TOP_N:
-		SelectedProgram<NativeTopNRecipe>(node, "Missing frozen native TopN program")
-		    .Validate(context, logical.Cast<LogicalTopN>());
-		break;
-	case NativePhysicalImplementation::TOP_KEY_FILTER:
-		SelectedProgram<NativeTopKeyRecipe>(node, "Missing frozen native TopKey program")
-		    .Validate(context, logical.Cast<LogicalTopKeyFilter>());
-		preflight.has_top_key = true;
-		break;
-	case NativePhysicalImplementation::LOOKUP_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
-	case NativePhysicalImplementation::STAGED_FILTER: {
-		const auto &program = SelectedProgram<TableScanPlan>(node, "Missing frozen staged source program");
-		if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
-			if (!program.compact_output || program.final_columns.size() != logical.types.size()) {
-				throw InternalException("Staged Filter has no frozen final source projection");
-			}
-			StagedFilterSource(node);
-		}
-		preflight.staged_sources.emplace_back(program, logical);
-		break;
-	}
-	case NativePhysicalImplementation::TABLE_IN_OUT: {
-		auto &get = logical.Cast<LogicalGet>();
-		SelectedProgram<NativeTableInOutInputPlan>(node, "Missing frozen native table-in-out input projection")
-		    .Validate(get.children[0]->types, get.input_table_types);
-		preflight.independent_inputs.emplace_back(*get.children[0]);
-		break;
-	}
-	case NativePhysicalImplementation::LIMITED_DISTINCT: {
-		const auto program = binding.Find<NativeLimitedDistinctPlan>();
-		if (!program || !*program) {
-			throw InternalException("Missing frozen native limited distinct plan");
-		}
-		if (!distinct_permission.IsValid() || distinct_permission.GetIndex() > (*program)->limit) {
-			throw InternalException("Limited distinct lost its consuming LIMIT permission");
-		}
-		(*program)->Validate(logical.Cast<LogicalAggregate>());
-		break;
-	}
-	case NativePhysicalImplementation::TABLE_SCAN: {
-		const auto scan = binding.Find<TableScanPlan>();
-		if ((scan && *scan) || (!scan && binding.parameters)) {
-			throw InternalException("Unexpected frozen program on a normal native scan");
-		}
-		break;
-	}
-	case NativePhysicalImplementation::EXPRESSION_SCAN:
-	case NativePhysicalImplementation::COLUMN_DATA_SCAN:
-		if (logical.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
-			auto &values = logical.Cast<LogicalExpressionGet>();
-			if (values.expressions.empty()) {
-				throw InternalException("Native VALUES requires a nonempty row list");
-			}
-			for (auto &row : values.expressions) {
-				if (row.size() != values.expr_types.size()) {
-					throw InternalException("Native VALUES row has a different width");
-				}
-				for (idx_t i = 0; i < row.size(); i++) {
-					context.InterruptCheck();
-					if (!row[i]->GetReturnType().EqualsIncludingCollation(values.expr_types[i])) {
-						throw InternalException("Native VALUES expression has an incompatible type");
-					}
-				}
-			}
-			if (binding.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
-			    (NativeBinding(*node.children[0]).implementation != NativePhysicalImplementation::DUMMY_SCAN ||
-			     !values.IsFoldable())) {
-				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
-			}
-		}
-		if (logical.type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
-			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
-		}
-		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-			if (binding.parameters) {
-				throw InternalException("Unexpected frozen program on a native CTE consumer");
-			}
-			preflight.has_cte = true;
-			break;
-		}
-		DUCKDB_EXPLICIT_FALLTHROUGH;
-	case NativePhysicalImplementation::DUMMY_SCAN:
-	case NativePhysicalImplementation::EMPTY_RESULT:
-	case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
-	case NativePhysicalImplementation::RECURSIVE_UNION:
-	case NativePhysicalImplementation::DELIM_SCAN:
-	case NativePhysicalImplementation::DELIM_HASH_JOIN:
-	case NativePhysicalImplementation::ASOF_JOIN:
-	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
-	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::IE_JOIN:
-	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
-	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
-	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
-	case NativePhysicalImplementation::FILTER:
-		if (binding.implementation == NativePhysicalImplementation::FILTER &&
-		    binding.Find<cbo::FilterImplementation>()) {
-			SelectedProgram<cbo::FilterImplementation>(node, "Missing selected filter program");
-			break;
-		}
-		DUCKDB_EXPLICIT_FALLTHROUGH;
-	case NativePhysicalImplementation::PROJECTION:
-	case NativePhysicalImplementation::ORDER:
-	case NativePhysicalImplementation::SECURE_VIEW:
-	case NativePhysicalImplementation::PIVOT:
-	case NativePhysicalImplementation::UNNEST:
-	case NativePhysicalImplementation::POSITIONAL_SCAN:
-	case NativePhysicalImplementation::POSITIONAL_JOIN:
-	case NativePhysicalImplementation::CROSS_PRODUCT:
-	case NativePhysicalImplementation::STREAMING_LIMIT:
-		if (binding.parameters) {
-			throw InternalException("Unexpected frozen program on the selected implementation");
-		}
-		break;
-	case NativePhysicalImplementation::MATERIALIZED_CTE: {
-		const auto &program = SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters");
-		const auto materialized = binding.physical_operator.index == native_family::MATERIALIZED;
-		const auto policy = materialized ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
-		if ((!materialized && binding.physical_operator != NativeFamily(binding.implementation)) ||
-		    program.execution_policy != policy) {
-			throw InternalException("Frozen native CTE program differs from the selected CTE execution policy");
-		}
-		program.Validate(context, logical.Cast<LogicalMaterializedCTE>());
-		preflight.has_cte = true;
-		break;
-	}
-	case NativePhysicalImplementation::EXPLAIN: {
-		if (binding.parameters) {
-			throw InternalException("Unexpected frozen program on EXPLAIN");
-		}
-		auto &explain = logical.Cast<LogicalExplain>();
-		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
-		node.explain_single_plan = renderer && renderer->RendersSinglePlan();
-		if (!node.explain_single_plan && explain.explain_type != ExplainType::EXPLAIN_ANALYZE &&
-		    explain.logical_plan_opt.empty()) {
-			explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
-		}
-		break;
-	}
-	case NativePhysicalImplementation::UPDATE:
-	case NativePhysicalImplementation::DELETE_OPERATOR:
-	case NativePhysicalImplementation::MERGE_INTO: {
-		const auto &types = logical.children[0]->types;
-		if (binding.parameters || types.empty()) {
-			throw InternalException("Invalid selected mutation input");
-		}
-		if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
-			auto &del = logical.Cast<LogicalDelete>();
-			if (del.expressions.front()->GetReturnType() != LogicalType::ROW_TYPE) {
-				throw InternalException("Selected DELETE lost its row identifier");
-			}
-		} else if (types.back() != LogicalType::ROW_TYPE) {
-			throw InternalException("Selected mutation lost its trailing row identifier");
-		}
-		if (logical.type == LogicalOperatorType::LOGICAL_UPDATE) {
-			auto &update = logical.Cast<LogicalUpdate>();
-			if (update.capture_old_rows) {
-				auto &columns = update.table.GetColumns();
-				if (update.old_row_columns.size() != columns.PhysicalColumnCount()) {
-					throw InternalException("Incomplete selected UPDATE old row");
-				}
-				idx_t i = 0;
-				for (auto &column : columns.Physical()) {
-					context.InterruptCheck();
-					auto slot = update.old_row_columns[i++];
-					if (slot >= types.size() - 1 || !types[slot].EqualsIncludingCollation(column.Type())) {
-						throw InternalException("Invalid selected UPDATE old column");
-					}
-				}
-			}
-		}
-		if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
-			auto &merge = logical.Cast<LogicalMergeInto>();
-			if (merge.row_id_start != types.size() - 1 ||
-			    (merge.source_marker.IsValid() && merge.source_marker.GetIndex() >= merge.row_id_start)) {
-				throw InternalException("Invalid selected MERGE row identifier or marker");
-			}
-		}
-		break;
-	}
-	case NativePhysicalImplementation::INSERT:
-	case NativePhysicalImplementation::CREATE_TABLE_AS: {
-		const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
-		                          ? logical.Cast<LogicalInsert>().table.GetColumns()
-		                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
-		auto &types = logical.children[0]->types;
-		if (binding.parameters || types.size() != columns.PhysicalColumnCount()) {
-			throw InternalException("Invalid selected write input layout");
-		}
-		idx_t slot = 0;
-		for (auto &col : columns.Physical()) {
-			context.InterruptCheck();
-			if (!types[slot++].EqualsIncludingCollation(col.Type())) {
-				throw InternalException("Selected write input changed column type");
-			}
-		}
-		break;
-	}
-	case NativePhysicalImplementation::EXPORT_DATABASE:
-		if (binding.parameters) {
-			throw InternalException("Unexpected frozen program on a selected export");
-		}
-		break;
-	case NativePhysicalImplementation::SET_VARIABLE:
-		if (binding.parameters || logical.children[0]->types.size() != 1) {
-			throw InternalException("Selected variable assignment requires a single input column");
-		}
-		break;
-	case NativePhysicalImplementation::VACUUM: {
-		auto &vacuum = logical.Cast<LogicalVacuum>();
-		const auto &types = logical.children[0]->types;
-		if (binding.parameters || types.size() != vacuum.column_id_map.size()) {
-			throw InternalException("Invalid selected VACUUM input layout");
-		}
-		const auto &columns = vacuum.table->GetColumns();
-		for (idx_t i = 0; i < types.size(); i++) {
-			context.InterruptCheck();
-			auto entry = vacuum.column_id_map.find(i);
-			if (entry == vacuum.column_id_map.end() || entry->second >= columns.PhysicalColumnCount()) {
-				throw InternalException("Invalid selected VACUUM column index");
-			}
-			const auto &column = columns.GetColumn(PhysicalIndex(entry->second));
-			if (column.GetName() != vacuum.info->columns[i] || !types[i].EqualsIncludingCollation(column.Type())) {
-				throw InternalException("Selected VACUUM input changed column identity or type");
-			}
-		}
-		break;
-	}
-	case NativePhysicalImplementation::CREATE_TYPE: {
-		auto &types = logical.children[0]->types;
-		if (binding.parameters || types.size() != 1 || types[0].id() != LogicalTypeId::VARCHAR) {
-			throw InternalException("Selected query enum requires a single VARCHAR input");
-		}
-		break;
-	}
-	case NativePhysicalImplementation::COPY_TO_FILE: {
-		auto &copy = logical.Cast<LogicalCopyToFile>();
-		const auto &types = logical.children[0]->types;
-		if (binding.parameters || types.size() != copy.expected_types.size() || copy.names.size() != types.size()) {
-			throw InternalException("Invalid selected COPY input layout");
-		}
-		for (idx_t i = 0; i < types.size(); i++) {
-			context.InterruptCheck();
-			if (!types[i].EqualsIncludingCollation(copy.expected_types[i])) {
-				throw InternalException("Selected COPY input changed column type");
-			}
-		}
-		break;
-	}
-	case NativePhysicalImplementation::PREPARE: {
-		if (binding.parameters) {
-			throw InternalException("Unexpected frozen program on PREPARE");
-		}
-		auto &prepared = *logical.Cast<LogicalPrepare>().prepared;
-		if (prepared.properties.bound_all_parameters && !prepared.properties.always_require_rebind) {
-			preflight.prepared_inputs.emplace_back(*logical.children[0]);
-		}
-		break;
-	}
-	case NativePhysicalImplementation::UNION_ALL:
-	case NativePhysicalImplementation::UNION_DISTINCT:
-	case NativePhysicalImplementation::EXCEPT_ALL:
-	case NativePhysicalImplementation::EXCEPT_DISTINCT:
-	case NativePhysicalImplementation::INTERSECT_ALL:
-	case NativePhysicalImplementation::INTERSECT_DISTINCT:
-		if (binding.parameters) {
-			throw InternalException("Unexpected frozen program on a selected set operation");
-		}
-		for (auto &child : logical.children) {
-			if (child->types != logical.children[0]->types) {
-				throw InvalidInputException("Type mismatch for SET OPERATION");
-			}
-		}
-		break;
-	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
-		if (binding.parameters ||
-		    binding.Prepare<AggregateExecution>().partition_columns.size() !=
-		        logical.Cast<LogicalAggregate>().groups.size() ||
-		    !PhysicalPlanGenerator::CanUsePartitionedAggregate(logical.Cast<LogicalAggregate>())) {
-			throw InternalException("Selected native partitioned aggregate has an invalid static layout");
-		}
-		break;
-	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE: {
-		vector<idx_t> bits;
-		if (binding.parameters ||
-		    !PhysicalPlanGenerator::CanUsePerfectHashAggregate(context, logical.Cast<LogicalAggregate>(), bits)) {
-			throw InternalException("Selected native perfect hash aggregate has an invalid static layout");
-		}
-		binding.Prepare<AggregateExecution>().bits = std::move(bits);
-		break;
-	}
-	default:
-		throw NotImplementedException("Selected implementation has no direct physical construction yet");
-	}
-	if (logical.children.size() != node.children.size()) {
+	if (binding.covered.empty() && logical.children.size() != node.children.size()) {
 		throw InternalException("Selected physical layout changed during preflight");
 	}
-	preflight.has_delim |= logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
-	                       logical.type == LogicalOperatorType::LOGICAL_DELIM_GET;
-	bool has_side_effects = logical.HasLocalSideEffects();
-	for (idx_t slot = 0; slot < node.children.size(); slot++) {
-		optional_idx child_permission;
-		bool child_projection = false;
-		if (!slot && binding.implementation == NativePhysicalImplementation::STREAMING_LIMIT) {
-			child_permission = NativeLimitedDistinctPlan::GetLimit(logical.Cast<LogicalLimit>());
-			child_projection = child_permission.IsValid();
-		} else if (!slot && binding.implementation == NativePhysicalImplementation::PROJECTION && allow_projection) {
-			child_permission = distinct_permission;
+	if (node.mapping) {
+		node.mapping->Validate(preflight, node, logical);
+	} else {
+		cbo::NativeExecutionMapping::ValidateOrigin(node, logical);
+		switch (binding.implementation) {
+		case NativePhysicalImplementation::WINDOW:
+			ValidateWindowInput(SelectedProgram<NativeWindowRecipe>(node, "Missing frozen native Window program"),
+			                    logical);
+			break;
+		case NativePhysicalImplementation::SAMPLE:
+		case NativePhysicalImplementation::SAMPLE_SCAN:
+			ValidateSampleInput(SelectedProgram<NativeSampleRecipe>(node, "Missing frozen native SAMPLE program"),
+			                    logical.Cast<LogicalSample>(), binding.implementation);
+			break;
+		case NativePhysicalImplementation::TOP_N:
+			SelectedProgram<NativeTopNRecipe>(node, "Missing frozen native TopN program")
+			    .Validate(context, logical.Cast<LogicalTopN>());
+			break;
+		case NativePhysicalImplementation::TOP_KEY_FILTER:
+			SelectedProgram<NativeTopKeyRecipe>(node, "Missing frozen native TopKey program")
+			    .Validate(context, logical.Cast<LogicalTopKeyFilter>());
+			preflight.CheckGraph(ValidateTopKeyPairs);
+			break;
+		case NativePhysicalImplementation::RECURSIVE_UNION_ALL:
+		case NativePhysicalImplementation::RECURSIVE_UNION:
+		case NativePhysicalImplementation::DELIM_SCAN:
+		case NativePhysicalImplementation::ORDER:
+			if (binding.parameters) {
+				throw InternalException("Unexpected frozen program on the selected implementation");
+			}
+			break;
+		case NativePhysicalImplementation::MATERIALIZED_CTE: {
+			const auto &program = SelectedProgram<NativeCTEParameters>(node, "Missing frozen native CTE parameters");
+			const auto materialized = binding.physical_operator.index == native_family::MATERIALIZED;
+			const auto policy = materialized ? CTEExecutionPolicy::MATERIALIZE : CTEExecutionPolicy::ADAPTIVE;
+			if ((!materialized && binding.physical_operator != NativeFamily(binding.implementation)) ||
+			    program.execution_policy != policy) {
+				throw InternalException("Frozen native CTE program differs from the selected CTE execution policy");
+			}
+			program.Validate(context, logical.Cast<LogicalMaterializedCTE>());
+			preflight.CheckGraph(cbo::ValidateCTEScopes);
+			break;
 		}
-		has_side_effects |= PreflightSelectedNode(context, *node.children[slot], *logical.children[slot], preflight,
-		                                          child_permission, child_projection);
+		case NativePhysicalImplementation::EXPLAIN: {
+			if (binding.parameters) {
+				throw InternalException("Unexpected frozen program on EXPLAIN");
+			}
+			auto &explain = logical.Cast<LogicalExplain>();
+			auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
+			node.explain_single_plan = renderer && renderer->RendersSinglePlan();
+			if (!node.explain_single_plan && explain.explain_type != ExplainType::EXPLAIN_ANALYZE &&
+			    explain.logical_plan_opt.empty()) {
+				explain.logical_plan_opt = explain.children[0]->ToString(context, explain.format);
+			}
+			break;
+		}
+		case NativePhysicalImplementation::UPDATE:
+		case NativePhysicalImplementation::DELETE_OPERATOR:
+		case NativePhysicalImplementation::MERGE_INTO: {
+			const auto &types = logical.children[0]->types;
+			if (binding.parameters || types.empty()) {
+				throw InternalException("Invalid selected mutation input");
+			}
+			if (logical.type == LogicalOperatorType::LOGICAL_DELETE) {
+				auto &del = logical.Cast<LogicalDelete>();
+				if (del.expressions.front()->GetReturnType() != LogicalType::ROW_TYPE) {
+					throw InternalException("Selected DELETE lost its row identifier");
+				}
+			} else if (types.back() != LogicalType::ROW_TYPE) {
+				throw InternalException("Selected mutation lost its trailing row identifier");
+			}
+			if (logical.type == LogicalOperatorType::LOGICAL_UPDATE) {
+				auto &update = logical.Cast<LogicalUpdate>();
+				if (update.capture_old_rows) {
+					auto &columns = update.table.GetColumns();
+					if (update.old_row_columns.size() != columns.PhysicalColumnCount()) {
+						throw InternalException("Incomplete selected UPDATE old row");
+					}
+					idx_t i = 0;
+					for (auto &column : columns.Physical()) {
+						context.InterruptCheck();
+						auto slot = update.old_row_columns[i++];
+						if (slot >= types.size() - 1 || !types[slot].EqualsIncludingCollation(column.Type())) {
+							throw InternalException("Invalid selected UPDATE old column");
+						}
+					}
+				}
+			}
+			if (logical.type == LogicalOperatorType::LOGICAL_MERGE_INTO) {
+				auto &merge = logical.Cast<LogicalMergeInto>();
+				if (merge.row_id_start != types.size() - 1 ||
+				    (merge.source_marker.IsValid() && merge.source_marker.GetIndex() >= merge.row_id_start)) {
+					throw InternalException("Invalid selected MERGE row identifier or marker");
+				}
+			}
+			break;
+		}
+		case NativePhysicalImplementation::INSERT:
+		case NativePhysicalImplementation::CREATE_TABLE_AS: {
+			const auto &columns = logical.type == LogicalOperatorType::LOGICAL_INSERT
+			                          ? logical.Cast<LogicalInsert>().table.GetColumns()
+			                          : logical.Cast<LogicalCreateTable>().info->Base().columns;
+			auto &types = logical.children[0]->types;
+			if (binding.parameters || types.size() != columns.PhysicalColumnCount()) {
+				throw InternalException("Invalid selected write input layout");
+			}
+			idx_t slot = 0;
+			for (auto &col : columns.Physical()) {
+				context.InterruptCheck();
+				if (!types[slot++].EqualsIncludingCollation(col.Type())) {
+					throw InternalException("Selected write input changed column type");
+				}
+			}
+			break;
+		}
+		case NativePhysicalImplementation::EXPORT_DATABASE:
+			if (binding.parameters) {
+				throw InternalException("Unexpected frozen program on a selected export");
+			}
+			break;
+		case NativePhysicalImplementation::SET_VARIABLE:
+			if (binding.parameters || logical.children[0]->types.size() != 1) {
+				throw InternalException("Selected variable assignment requires a single input column");
+			}
+			break;
+		case NativePhysicalImplementation::VACUUM: {
+			auto &vacuum = logical.Cast<LogicalVacuum>();
+			const auto &types = logical.children[0]->types;
+			if (binding.parameters || types.size() != vacuum.column_id_map.size()) {
+				throw InternalException("Invalid selected VACUUM input layout");
+			}
+			const auto &columns = vacuum.table->GetColumns();
+			for (idx_t i = 0; i < types.size(); i++) {
+				context.InterruptCheck();
+				auto entry = vacuum.column_id_map.find(i);
+				if (entry == vacuum.column_id_map.end() || entry->second >= columns.PhysicalColumnCount()) {
+					throw InternalException("Invalid selected VACUUM column index");
+				}
+				const auto &column = columns.GetColumn(PhysicalIndex(entry->second));
+				if (column.GetName() != vacuum.info->columns[i] || !types[i].EqualsIncludingCollation(column.Type())) {
+					throw InternalException("Selected VACUUM input changed column identity or type");
+				}
+			}
+			break;
+		}
+		case NativePhysicalImplementation::CREATE_TYPE: {
+			auto &types = logical.children[0]->types;
+			if (binding.parameters || types.size() != 1 || types[0].id() != LogicalTypeId::VARCHAR) {
+				throw InternalException("Selected query enum requires a single VARCHAR input");
+			}
+			break;
+		}
+		case NativePhysicalImplementation::COPY_TO_FILE: {
+			auto &copy = logical.Cast<LogicalCopyToFile>();
+			const auto &types = logical.children[0]->types;
+			if (binding.parameters || types.size() != copy.expected_types.size() || copy.names.size() != types.size()) {
+				throw InternalException("Invalid selected COPY input layout");
+			}
+			for (idx_t i = 0; i < types.size(); i++) {
+				context.InterruptCheck();
+				if (!types[i].EqualsIncludingCollation(copy.expected_types[i])) {
+					throw InternalException("Selected COPY input changed column type");
+				}
+			}
+			break;
+		}
+		case NativePhysicalImplementation::PREPARE: {
+			if (binding.parameters) {
+				throw InternalException("Unexpected frozen program on PREPARE");
+			}
+			auto &prepared = *logical.Cast<LogicalPrepare>().prepared;
+			if (prepared.properties.bound_all_parameters && !prepared.properties.always_require_rebind) {
+				preflight.prepared_inputs.emplace_back(*logical.children[0]);
+			}
+			break;
+		}
+		default:
+			throw NotImplementedException("Selected implementation has no direct physical construction yet");
+		}
 	}
+	if (logical.type == LogicalOperatorType::LOGICAL_DELIM_GET ||
+	    logical.type == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
+		preflight.CheckGraph(cbo::ValidateDelimScopes);
+	}
+	bool has_side_effects = false;
+	bool repeatable = true;
+	reference<LogicalOperator> current(logical);
+	for (idx_t depth = 0;; depth++) {
+		auto &part = current.get();
+		has_side_effects |= part.HasLocalSideEffects();
+		repeatable &= ClassifyLogicalOperatorLocalRepeatability(part) == LogicalOperatorRepeatability::REPEATABLE;
+		if (depth == binding.covered.size()) {
+			break;
+		}
+		if (part.children.size() != 1) {
+			throw InternalException("Invalid physical coverage path");
+		}
+		current = *part.children.at(0);
+	}
+	if (current.get().children.size() != node.children.size()) {
+		throw InternalException("Selected physical coverage changed before sealing");
+	}
+	preflight.ancestors.push_back({node, logical});
+	for (idx_t slot = 0; slot < node.children.size(); slot++) {
+		has_side_effects |=
+		    PreflightSelectedNode(context, *node.children[slot], *current.get().children[slot], preflight);
+	}
+	preflight.ancestors.pop_back();
 	node.subtree_has_side_effects = has_side_effects;
-	node.repeatable = !has_side_effects &&
-	                  ClassifyLogicalOperatorLocalRepeatability(logical) == LogicalOperatorRepeatability::REPEATABLE;
+	node.repeatable = repeatable && !has_side_effects;
 	return has_side_effects;
 }
 } // namespace
+
+void cbo::BindingValidation::Resolve(LogicalOperator &logical) {
+	for (auto check : checks) {
+		check.get()(context, logical);
+	}
+	for (auto &bind : bindings) {
+		context.InterruptCheck();
+		bind();
+	}
+	ResolveNativePlanBindings(context, logical);
+	for (auto &input : independent_inputs) {
+		context.InterruptCheck();
+		ResolveNativePlanColumns(context, input.get());
+		input.get().estimated_cardinality = input.get().EstimateCardinality(context);
+	}
+	for (auto &input : prepared_inputs) {
+		context.InterruptCheck();
+		input.get().estimated_cardinality = input.get().EstimateCardinality(context);
+	}
+	logical.estimated_cardinality = logical.EstimateCardinality(context);
+}
 
 static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpression &node) {
 	context.InterruptCheck();
@@ -566,9 +442,7 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 	}
 	if (auto mapping = node.mapping) {
 		mapping->Seal(context, node);
-		return;
 	}
-
 }
 
 cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::PhysicalPlan plan) {
@@ -576,36 +450,9 @@ cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::P
 	selected = NativePlanSelection::WithLogicalView(
 	    std::move(selected),
 	    [&](cbo::PhysicalExpression &root, LogicalOperator &logical) {
-		    SelectedPreflight preflight;
+		    cbo::BindingValidation preflight(context);
 		    PreflightSelectedNode(context, root, logical, preflight);
-		    if (preflight.has_delim && !NativeAdmission::HasValidDelimScopes(context, logical)) {
-			    throw InvalidInputException("Selected Delim scan is outside its producer scope");
-		    }
-		    if (preflight.has_cte) {
-			    ValidateNativeCTEScopes(context, logical);
-		    }
-		    if (preflight.has_top_key) {
-			    vector<NativeTopKeyPair> pairs;
-			    if (!GroupByTopKey::DescribeExistingPairs(
-			            logical, pairs, [&]() { context.InterruptCheck(); }, false)) {
-				    throw InternalException("Native physical graph contains an unpaired TopKey filter");
-			    }
-		    }
-		    for (auto &staged : preflight.staged_sources) {
-			    context.InterruptCheck();
-			    staged.first.get().Bind(context, staged.second.get());
-		    }
-		    ResolveNativePlanBindings(context, logical);
-		    for (auto &input : preflight.independent_inputs) {
-			    context.InterruptCheck();
-			    ResolveNativePlanColumns(context, input.get());
-			    input.get().estimated_cardinality = input.get().EstimateCardinality(context);
-		    }
-		    for (auto &input : preflight.prepared_inputs) {
-			    context.InterruptCheck();
-			    input.get().estimated_cardinality = input.get().EstimateCardinality(context);
-		    }
-		    logical.estimated_cardinality = logical.EstimateCardinality(context);
+		    preflight.Resolve(logical);
 	    },
 	    [&]() { context.InterruptCheck(); });
 	FreezeSelectedBindings(context, *selected);

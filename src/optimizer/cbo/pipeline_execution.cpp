@@ -9,7 +9,8 @@
 #include "duckdb/execution/operator/projection/physical_pivot.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/execution/operator/scan/physical_column_data_scan.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "duckdb/planner/operator/list.hpp"
+#include "binding_validation.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 
@@ -20,8 +21,16 @@ struct TableInput final : TypedPhysicalBinding<TableInput> {
 	idx_t cardinality = 0;
 	DebugVectorVerification verification = DebugVectorVerification::NONE;
 };
-class TableInputMapping final : public ExecutionMapping {
+class TableInputMapping final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		auto &get = logical.Cast<LogicalGet>();
+		SelectedProgram<NativeTableInOutInputPlan>(node, "Missing frozen native table-in-out input projection")
+		    .Validate(get.children[0]->types, get.input_table_types);
+		preflight.independent_inputs.emplace_back(*get.children[0]);
+	}
+
 	void Seal(ClientContext &context, PhysicalExpression &node) const override {
 		auto &fixed = NativeBinding(node).Prepare<TableInput>();
 		fixed.cardinality = NativeBinding(*node.children.at(0)).local_operator->estimated_cardinality;
@@ -42,8 +51,50 @@ public:
 	}
 };
 template <class OP>
-class PipelineMapping final : public ExecutionMapping {
+class PipelineMapping final : public NativeExecutionMapping {
 public:
+	void ValidateLocal(BindingValidation &preflight, PhysicalExpression &node,
+	                   LogicalOperator &logical) const override {
+		auto &binding = NativeBinding(node);
+		auto &context = preflight.context;
+		if constexpr (std::is_same<OP, PhysicalPivot>::value) {
+			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			auto &values = logical.Cast<LogicalExpressionGet>();
+			if (values.expressions.empty()) {
+				throw InternalException("Native VALUES requires a nonempty row list");
+			}
+			for (auto &row : values.expressions) {
+				if (row.size() != values.expr_types.size()) {
+					throw InternalException("Native VALUES row has a different width");
+				}
+				for (idx_t i = 0; i < row.size(); i++) {
+					context.InterruptCheck();
+					if (!row[i]->GetReturnType().EqualsIncludingCollation(values.expr_types[i])) {
+						throw InternalException("Native VALUES expression has an incompatible type");
+					}
+				}
+			}
+			if (binding.implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN &&
+			    (NativeBinding(*node.children[0]).implementation != NativePhysicalImplementation::DUMMY_SCAN ||
+			     !values.IsFoldable())) {
+				throw InternalException("Native folded VALUES requires foldable rows and a dummy input");
+			}
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_CHUNK_GET) {
+			NativeOperatorSnapshot::ValidateSupportedOperator(logical);
+		}
+		if (logical.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			if (binding.parameters) {
+				throw InternalException("Unexpected frozen program on a native CTE consumer");
+			}
+			preflight.CheckGraph(ValidateCTEScopes);
+			return;
+		}
+		NativeExecutionMapping::ValidateLocal(preflight, node, logical);
+	}
+
 	void Seal(ClientContext &, PhysicalExpression &) const override {
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
