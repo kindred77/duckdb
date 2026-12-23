@@ -158,6 +158,19 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	       !ExpressionBarrier::Contains(right);
 }
 
+static bool SupportsWriterExpression(const Expression &expr, const vector<LogicalType> &types) {
+	if (ExpressionBarrier::Required(expr) || ExpressionBarrier::Contains(expr)) {
+		return false;
+	}
+	bool valid = true;
+	ExpressionIterator::VisitExpression<BoundReferenceExpression>(expr, [&](const BoundReferenceExpression &ref) {
+		if (ref.Index() >= types.size() || !ref.GetReturnType().EqualsIncludingCollation(types[ref.Index()])) {
+			valid = false;
+		}
+	});
+	return valid;
+}
+
 static const char *NativeImplementationRejection(const LogicalOperator &op, NativePhysicalImplementation implementation,
                                                  idx_t child_count) {
 	idx_t arity = 1;
@@ -411,31 +424,30 @@ static const char *NativeImplementationRejection(const LogicalOperator &op, Nati
 	}
 	if (expected == LogicalOperatorType::LOGICAL_COPY_TO_FILE) {
 		auto &copy = op.Cast<LogicalCopyToFile>();
-		if (copy.partition_path_expression || copy.function.copy_to_propagate_statistics) {
-			return "Native COPY does not support path expressions or statistics callbacks";
+		if (copy.function.copy_to_propagate_statistics) {
+			return "Native COPY does not support writer statistics callbacks";
 		}
 		// COPY binds writer keys to input positions before the copy function can change the select list.
 		for (auto &order : copy.order_columns) {
-			if (!order.expression || ExpressionBarrier::Required(*order.expression) ||
-			    ExpressionBarrier::Contains(*order.expression)) {
-				return "Native COPY requires safe writer order expressions";
-			}
-			bool valid = true;
-			ExpressionIterator::VisitExpression<BoundReferenceExpression>(
-			    *order.expression, [&](const BoundReferenceExpression &ref) {
-				    if (ref.Index() >= copy.expected_types.size() ||
-				        !ref.GetReturnType().EqualsIncludingCollation(copy.expected_types[ref.Index()])) {
-					    valid = false;
-				    }
-			    });
-			if (!valid) {
-				return "Native COPY order key does not match the writer input";
+			if (!order.expression || !SupportsWriterExpression(*order.expression, copy.expected_types)) {
+				return "Native COPY requires safe order keys matching the writer input";
 			}
 		}
+		vector<LogicalType> partition_types;
 		for (auto column : copy.partition_columns) {
 			if (column >= copy.expected_types.size()) {
 				return "Native COPY partition column is outside the input layout";
 			}
+			if (copy.partition_path_expression) {
+				// EvaluatePartitionPath receives only the partition values, in PARTITION_BY order.
+				partition_types.push_back(copy.expected_types[column]);
+			}
+		}
+		if (copy.partition_path_expression &&
+		    (partition_types.empty() ||
+		     copy.partition_path_expression->GetReturnType().id() != LogicalTypeId::VARCHAR ||
+		     !SupportsWriterExpression(*copy.partition_path_expression, partition_types))) {
+			return "Native COPY requires a safe path expression matching the partition input";
 		}
 	}
 	if (implementation == NativePhysicalImplementation::TABLE_IN_OUT) {

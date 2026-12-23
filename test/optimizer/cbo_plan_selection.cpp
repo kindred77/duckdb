@@ -731,6 +731,31 @@ TEST_CASE("CBO keeps COPY writer ordering over the selected input", "[cbo][cbo_p
 	TestDeleteDirectory(path);
 }
 
+TEST_CASE("CBO binds COPY paths in partition key order", "[cbo][cbo_plan_selection][cbo_copy_out]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true"));
+	auto path = TestCreatePath("cbo_partition_paths");
+	TestDeleteDirectory(path);
+	auto sql = "COPY (SELECT i, i%2 AS k, CASE WHEN i<3 THEN 'a' END AS region FROM range(5) t(i) WHERE i>0) TO " +
+	           Value(path).ToSQLString() +
+	           " (FORMAT CSV, HEADER, PARTITION_BY (region,k), "
+	           "PARTITION_PATH coalesce(region,'missing') || '_' || k::VARCHAR)";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &fixed = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(fixed.type == PhysicalOperatorType::COPY_TO_FILE);
+	auto result = prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {4}));
+	auto data = con.Query("SELECT i,parse_filename(parse_dirpath(filename)) FROM read_csv(" +
+	                      Value(path + "/*/*.csv").ToSQLString() + ", header=true, filename=true) ORDER BY i");
+	REQUIRE_NO_FAIL(*data);
+	REQUIRE(CHECK_COLUMN(*data, 0, {1, 2, 3, 4}));
+	REQUIRE(CHECK_COLUMN(*data, 1, {"a_1", "a_0", "missing_1", "missing_0"}));
+	TestDeleteDirectory(path);
+}
+
 TEST_CASE("CBO preserves partition slots and multi-file COPY options", "[cbo][cbo_plan_selection][cbo_copy_out]") {
 	DuckDB db(nullptr);
 	Connection con(db);

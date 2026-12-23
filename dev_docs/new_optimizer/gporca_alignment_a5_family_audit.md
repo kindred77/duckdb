@@ -753,7 +753,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 
 - #6 将原先拒绝的 PARTITION_BY、PER_THREAD_OUTPUT 和 FILE_SIZE_BYTES 接入同一个 COPY TO 包装。
   先核对分区槽位范围与输入布局，原生 CreatePlan 根据选定孩子处理顺序和批写限制。
-  排序键见下文有序导出。路径表达式与 copy_to_propagate_statistics 回调仍走原生入口。
+  排序键和路径表达式见下文有序导出及分区路径。copy_to_propagate_statistics 回调仍走原生入口。
 - 直接安装选定计划，按非首列分区并从目录回读键，三种写法均核对返回行数和所有行值。
   定向 2 项、开启 CBO 的 6 个 SQL 文件、默认与相邻回归 163 项通过，均零跳过。最高采样 72°C。
   未断言实际并发写入数或轮转文件数。未增加外部依赖。
@@ -873,7 +873,7 @@ PhysicalPositionalJoin 的右侧 ColumnDataCollection。先核对两侧顺序、
 - #6 核对 bind_export、StatementSink、BuildNativeSetOperation 和 PhysicalExport。
   Binder 生成单个 COPY 或保持顺序的 UNION ALL。准入和固定构造共同核对数量、顺序和文件目标，
   逐个选择 COPY 的关系孩子，动作列表不参加集合改写。复用原生 COPY、集合构造和导出元数据写入。
-  无表导出没有搜索孩子，仍走原生入口。原 COPY 对路径表达式、排序及统计回调的限制不变。
+  无表导出没有搜索孩子，仍走原生入口。复用 COPY 对路径表达式、排序及统计回调的准入检查。
 - 每个关系孩子使用独立 Memo，按绑定顺序消耗整条语句剩余的可选预算，累计成本、工作量和诊断，
   阶段记录按输入顺序追加。固定包装不参与定价。H=1 验证，未覆盖远端导出或多节点提交。
 - cbo_export_input 核对一表、两表分别一次、两次 COPY 和扫描，回导到独立数据库核对各表内容。
@@ -2494,3 +2494,18 @@ cbo_export_input 和原解析错误共 5/5，开发配置解析错误 1/1。两�
 ordcheck.8ny4u2 文件核对 nocase 降序 C、B、a 和奇偶分区各五行降序。
 单独 random() 无输入列被绑定器拒绝，random(), i 写出 0–4 各一次，只验证内容。
 未覆盖路径表达式及统计回调，未测并行吞吐。
+
+### #6 分区路径（2026-12-23）
+
+PartitionPathBinder 绑定分区键序号，EvaluatePartitionPath 用同序的单行分区值求路径。
+按 partition_columns 从最终输入构造分区类型，复用排序表达式的安全性、位置和类型检查，
+路径另要求 VARCHAR 和非空分区键。沿用原生目录校验、重名检查和写入，不在规划中求值。
+
+固定 CSV 根以 i、k、region 输入，按 region、k 分区。回读按 i 对应 a_1、a_0、
+missing_1、missing_0，覆盖位置交换和 NULL。copypath.dmozoZ 导出和相邻 SQL 共 8/8，
+pathsql.DZqCwU 开发配置 JSON、Parquet 分区路径与排序解析共 3/3，零跳过。
+
+ParquetCopyToPropagateStatistics 通过 bind_data.write() 修改 not_null_columns。
+原生传播按孩子绑定给出逐列可空统计，不能用基数估计推断无 NULL。含该回调的 COPY
+保留原生规划，Parquet 通过只证明兼容性。回调迁移需先证明选定孩子统计来源、
+绑定数据所有权和单次调用。本轮关闭路径表达式，不扩展写入器或探测执行。无新增依赖。
