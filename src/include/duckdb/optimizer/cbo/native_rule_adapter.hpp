@@ -92,7 +92,8 @@ class NativeRuleAdapter {
 public:
 	//! Prepare an owned, fresh input after mandatory lowering and pre-optimizer hooks.
 	static unique_ptr<LogicalOperator> NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
-	                                                  SearchBudget &budget);
+	                                                  SearchBudget &budget,
+	                                                  optional_ptr<unique_ptr<LogicalOperator>> copy_owner = nullptr);
 	//! Callbacks may stage candidates, but must not mutate the Memo during enumeration.
 	static MemoMatchResult EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
 	                                         SearchBudget &budget, const std::function<bool(const MemoBinding &)> &emit,

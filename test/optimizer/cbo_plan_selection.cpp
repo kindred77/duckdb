@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/execution/operator/projection/physical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_operator_view.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -682,6 +683,55 @@ TEST_CASE("CBO keeps one ordered COPY per exported table", "[cbo][cbo_plan_selec
 			REQUIRE(CHECK_COLUMN(*tags, 0, {"two"}));
 		}
 		TestDeleteDirectory(path);
+	}
+}
+
+TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo][cbo_copy_out]") {
+	struct WriterData : public FunctionData {
+		idx_t calls = 0;
+		bool ordered = false;
+
+		unique_ptr<FunctionData> Copy() const override {
+			return make_uniq<WriterData>(*this);
+		}
+
+		bool Equals(const FunctionData &other) const override {
+			return this == &other;
+		}
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (auto disabled : {false, true}) {
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+		}
+		con.BeginTransaction();
+		{
+			Parser parser(*con.context);
+			parser.ParseQuery("COPY (SELECT NULL::INTEGER AS a, 42 AS b) TO 'writer_stats.csv' (FORMAT CSV)");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			auto &copy = planner.plan->Cast<LogicalCopyToFile>();
+			copy.bind_data = make_uniq<WriterData>();
+			auto original = copy.bind_data;
+			copy.function.copy_to_propagate_statistics = [](CopyToPropagateStatsInput &input) {
+				auto &data = input.bind_data.write().Cast<WriterData>();
+				data.calls++;
+				auto &stats = input.column_stats;
+				data.ordered =
+				    stats.size() == 2 && stats[0] && stats[0]->CanHaveNull() && stats[1] && !stats[1]->CanHaveNull();
+			};
+			REQUIRE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+			auto &writer = selected.root->local_operator->Cast<LogicalCopyToFile>();
+			auto &data = writer.bind_data.read().Cast<WriterData>();
+			REQUIRE(data.calls == (disabled ? 0 : 1));
+			REQUIRE(data.ordered == !disabled);
+			REQUIRE(original.read().Cast<WriterData>().calls == 0);
+		}
+		con.Commit();
 	}
 }
 

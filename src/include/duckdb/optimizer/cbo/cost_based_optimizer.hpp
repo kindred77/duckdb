@@ -70,7 +70,8 @@ public:
 
 private:
 	NativePhysicalSelection SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
-	                                   NativeSelectionPurpose purpose);
+	                                   NativeSelectionPurpose purpose,
+	                                   optional_ptr<unique_ptr<LogicalOperator>> copy_owner = nullptr);
 	NativePhysicalSelection SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
 	                                        const SearchInspection &inspect = {},
 	                                        NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
