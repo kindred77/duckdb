@@ -1,7 +1,7 @@
 # S0 可运行基线协议
 
 - 冻结日期：2026-12-04；冻结于当前源码第一次性能采样之前。
-- 归属：[S0 验收](../acceptance/s0_baseline.md)、[实施方案](../implementation_plan.md)。
+- 归属：[S0 验收](../acceptance/s0_baseline.md)、[实施方案](../history/implementation_plan.md)。
 - 本语料验证入口、结果、计划及轻量性能基线，不替代 S5 全覆盖和 S6 产品性能语料。
 
 ## 配置与语料

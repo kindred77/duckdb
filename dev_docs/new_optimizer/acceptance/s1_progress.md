@@ -1,6 +1,6 @@
 # S1 执行记录
 
-- 计划：`dev_docs/new_optimizer/implementation_plan.md`，仅执行 S1。
+- 计划：[原始实施方案](../history/implementation_plan.md)，仅执行 S1。
 - 基线：`174e633a581d92e5a62e01cfc1dca4b3d41b744f`；分支 `cbo_20261204`。
 - 状态：用户授权继续完成 S1，已恢复检查点；进行中，S2 未启动。
 - 方法：executing-plans + test-driven-development；最终作一次独立整体审查。
@@ -32,7 +32,7 @@
 
 - 已编写 7 个白盒测试及 API/原生快照复制草稿；尚未实现 `memo.cpp`，未完成 GREEN 或整体审查。
 - 实际新测试构建因缺少 Memo 头文件失败，日志已保留；不能将这一编译失败表述为行为测试通过。
-- 按用户要求停止继续扩展实现，将所有未完成代码移到 [草稿目录](../drafts/s1/README.md)，保留原路径及构建接入补丁；两个产品 CMake 入口已撤回，产品源码与本轮开始前一致。
+- 按用户要求停止继续扩展实现，将所有未完成代码移到 [草稿目录](../history/drafts/s1/README.md)，保留原路径及构建接入补丁；两个产品 CMake 入口已撤回，产品源码与本轮开始前一致。
 - 恢复工作从审查这些草稿、实现 Memo 主体及验证复制合同开始；不得将本次检查点当作 S1 完成。
 
 ## 恢复实施
@@ -48,7 +48,7 @@
 - 英文前缀方案不可用：本机只有 `2052` 编译器语言资源，VSLANG=1033 仍回退中文。原始字节探针 `build/s1_prefix_probe.raw` 确认输出为 UTF-8，实际前缀是 `注意: 包含文件:  `；已据此修正两个 compiler cache，后续固定 VSLANG=2052，规则文件与 raw prefix 一致。`ninja -t deps` 已出现真实 `memo.cpp` 与头文件；英文方案日志仅属失败排查，不当作依赖修复成功证据。
 - 最新测试已扩至 15 个，加入输入类型边界与拒绝不可复制 bind data。最新构建/运行 session 66286、日志 `build/s1_build6.log` / `build/s1_tests_guards_red.log`，仍待收口。
 - 15 用例先观察到 scope/type/uncopyable 三项失败，修正后全绿；继而扩展至 21 用例并验证 opaque scan 拒绝、volatile 身份、深度/展开上限和稳定 ID；只读视图/API 返回表达式 ID 已落实。
-- 独立整体审查提出三项 Important，已用四个实际失败断言重现并修正。25 用例、487 断言 GREEN，同一审查者定向复核确认三项关闭，见 [记录](../reviews/s1_code_review.md)。
+- 独立整体审查提出三项 Important，已用四个实际失败断言重现并修正。25 用例、487 断言 GREEN，同一审查者定向复核确认三项关闭，见 [记录](../history/reviews/s1_code_review.md)。
 - Ruling：Merge 映射从初稿 canonical 当前坐标统一为两个参数组的原始稳定 slot；表达式物化坐标与所属组代表坐标单独转换，避免非代表组/同余闭包混用布局。S1 尚处接口冻结阶段，此调整不改变用户 SQL API。
 - Ruling：S1 GET traits 仅支持安全叶扫描，明确拒绝 table-in-out、opaque/live 状态；不能复制的 native bind data 在 Capture 即拒绝并回滚 Import，不以序列化兜底。
 - 广泛回归 `[cbo],[optimizer]` 选出 480 个用例，单进程在记录第 257 项后长时间停留，已中止并保留 `build/s1_optimizer_regression.log`，不宣称全量通过；后续改用仓库并行 runner 和逐批超时以保留可定位结论。

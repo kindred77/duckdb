@@ -2,8 +2,8 @@
 
 - 日期：2026-12-04
 - 分支：`cbo_20261204`
-- 状态：S0–S4 的有限范围验收为历史记录；2026-12-08 起按 [GPORCA 框架对齐清单](gporca_alignment.md)调整后续路线。仅完成方向记录，迁移未实施，开发入口默认关闭。
-- 关联：[专项入口](README.md)、[实施方案](implementation_plan.md)
+- 状态：S0–S4 的有限范围验收为历史记录；2026-12-08 起按 [GPORCA 框架对齐清单](gporca_alignment.md)调整后续路线。迁移进度和验收边界见主清单，开发入口默认关闭。
+- 关联：[专项入口](README.md)、[实施方案索引](plans/README.md) · [原始实施方案](history/implementation_plan.md)
 
 ## 1. 目标与最终边界
 
@@ -82,7 +82,7 @@ flowchart TD
     D --> S
 ```
 
-入口为 `CostBasedOptimizer(Binder &, ClientContext &)`，主方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。S0 已在 [接口合同](interface_contracts.md) 中明确该内部边界，不代表当前已有 API。输入初期承接现有 FULL planner 完成 trigger/dependent join 处理和去相关化后的原生逻辑树；绑定前的 statement 优化及 BIND_ONLY 行为保留在各自原生阶段。
+入口为 `CostBasedOptimizer(Binder &, ClientContext &)`，主方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。S0 已在 [接口合同](reference/interface_contracts.md) 中明确该内部边界，不代表当前已有 API。输入初期承接现有 FULL planner 完成 trigger/dependent join 处理和去相关化后的原生逻辑树；绑定前的 statement 优化及 BIND_ONLY 行为保留在各自原生阶段。
 
 框架还提供共享同一规则和搜索服务的逻辑诊断入口，支持 `ExtractPlan`、EXPLAIN 和优化器扩展。其具体签名在 S0 根据全部调用点冻结；不能为诊断另建一套独立决策逻辑，也不能为导出逻辑计划提前构造或执行有副作用的物理计划。
 
@@ -176,7 +176,7 @@ Implementation 生成物理候选，属性和成本搜索确定子计划及 enfo
 
 EXPLAIN 保留原生逻辑/优化逻辑/物理计划视图；诊断快照不可二次执行 volatile 表函数或 DML。EXPLAIN SQL、ANALYZE、输出模式及 prepared variants 分别验证，最终原生物理计划保留 root Verify 和 debug vector wrapper 等校验。
 
-保留现有扩展与 Catalog 的 C++ 合同。`OptimizerExtensionInput` 引用 `Optimizer &`，扩展算子 `CreatePlan` 和 Catalog 的 DML 构造接口引用 `PhysicalPlanGenerator &`；可保留这些类型作为原生上下文/构造 facade，复用底层服务，不保留第二个独立优化决策器。原有优化前后 hook 各调用一次。后置 hook 接收初次完整搜索胜者的原生逻辑表示，调用发生在物理节点最终构造前。现有 void hook 可能修改 opaque 状态或非语义但影响构造的字段，因此调用后保守验证并重新导入，只执行必需 lowering、implementation、属性补齐和成本搜索，不重新开放一般关系 exploration，也不再触发同一后置 hook。无 post hook 时复用已有搜索结果。EXPLAIN/ExtractPlan 使用同一胜者及 hook 后逻辑表示。不能在已构造物理方案上直接替换逻辑节点。自定义原生构造与 adaptive 策略的 child context、能力、属性及成本合同见 [S0 接口合同](interface_contracts.md)。
+保留现有扩展与 Catalog 的 C++ 合同。`OptimizerExtensionInput` 引用 `Optimizer &`，扩展算子 `CreatePlan` 和 Catalog 的 DML 构造接口引用 `PhysicalPlanGenerator &`；可保留这些类型作为原生上下文/构造 facade，复用底层服务，不保留第二个独立优化决策器。原有优化前后 hook 各调用一次。后置 hook 接收初次完整搜索胜者的原生逻辑表示，调用发生在物理节点最终构造前。现有 void hook 可能修改 opaque 状态或非语义但影响构造的字段，因此调用后保守验证并重新导入，只执行必需 lowering、implementation、属性补齐和成本搜索，不重新开放一般关系 exploration，也不再触发同一后置 hook。无 post hook 时复用已有搜索结果。EXPLAIN/ExtractPlan 使用同一胜者及 hook 后逻辑表示。不能在已构造物理方案上直接替换逻辑节点。自定义原生构造与 adaptive 策略的 child context、能力、属性及成本合同见 [S0 接口合同](reference/interface_contracts.md)。
 
 复用 profiler，展示规划阶段耗时、Memo/上下文/候选数量、预算耗尽原因、估计与实测差异。运行时成本校准与诊断默认不产生警告，不在普通 SQL 结果中泄漏内部调试信息。
 

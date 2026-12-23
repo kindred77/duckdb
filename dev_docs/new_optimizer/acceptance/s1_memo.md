@@ -1,11 +1,11 @@
 # S1：DuckDB 原生 Memo 验收
 
-当前执行导出 API 已升级为 `ExtractLogicalPlan(group_or_expression, Binder &, SearchBudget &)`，返回请求的原始语义 slot 顺序与独立实例绑定；无上下文的 canonical 检查复制为 `CopyRepresentativePlan`。下文的最初 S1 验收记录为历史接口，当前边界与后续验证见 [接口合同](../interface_contracts.md#2026-12-06-memo-执行导出边界)。
+当前执行导出 API 已升级为 `ExtractLogicalPlan(group_or_expression, Binder &, SearchBudget &)`，返回请求的原始语义 slot 顺序与独立实例绑定；无上下文的 canonical 检查复制为 `CopyRepresentativePlan`。下文的最初 S1 验收记录为历史接口，当前边界与后续验证见 [接口合同](../reference/interface_contracts.md#2026-12-06-memo-执行导出边界)。
 
 - 分支：`cbo_20261204`；实施起点：`5d5214a88542edb39e3221dfb77829907ef682fc`。
 - 状态：阶段验收完成；已在 Linux 补齐 C++17 reldebug 构建、专项及完整默认回归。原 Windows 中断记录保留。
 - 范围：原生 Memo、快照、身份/输出映射和受控物化；生产优化链未切换，S2 未启动。
-- [执行记录](s1_progress.md)、[阶段计划](../implementation_plan.md)、[接口合同](../interface_contracts.md)。
+- [执行记录](s1_progress.md)、[阶段计划](../history/implementation_plan.md)、[接口合同](../reference/interface_contracts.md)。
 
 ## 实现与边界
 
@@ -41,7 +41,7 @@ S2 使用表达式 ID 枚举、原生视图、child ID 及显式输出映射，�
 
 曾出现三个真实拒绝条件缺口（scope、输入类型、不可复制 data），均先观察失败再修正并通过。首轮已规范化组绕过 mapping 校验也有 RED→GREEN 记录。完整结果与尚未执行范围在最终收口时补齐。
 
-独立整体审查的三项重要发现已通过回归关闭，见 [审查记录](../reviews/s1_code_review.md)。其中公开 Merge 的坐标合同由初稿 canonical 当前输出调整为参数 ID 的稳定原始 slot，同余闭包单独对齐表达式实际物化布局；这两种坐标不再混用。Occurrences 按组缓存并以饱和式展开节点计数约束共享 DAG，而不仅限制收集到的 token 数。
+独立整体审查的三项重要发现已通过回归关闭，见 [审查记录](../history/reviews/s1_code_review.md)。其中公开 Merge 的坐标合同由初稿 canonical 当前输出调整为参数 ID 的稳定原始 slot，同余闭包单独对齐表达式实际物化布局；这两种坐标不再混用。Occurrences 按组缓存并以饱和式展开节点计数约束共享 DAG，而不仅限制收集到的 token 数。
 
 ## MSVC 增量构建证据
 

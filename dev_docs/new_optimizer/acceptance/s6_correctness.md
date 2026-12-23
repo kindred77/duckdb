@@ -4,4 +4,4 @@
 
 共享事务的旧绑定追加、同名替换、外部写冲突需要分别验证提交与重开行为。级联删除中，沿依赖图多次到达同一个已删除对象应允许跳过，同名新对象不能被旧引用删除。
 
-[采样](../sample_execution_plan.md)和 [TopKeyFilter](../top_key_filter_execution_plan.md) 各有独立的运行态边界。慢测、断言、配置与向量矩阵、跨平台及资源压力覆盖不在上述快测结论内。当前状态见[专项清单](../gporca_alignment.md)。
+[采样](../reference/sample_execution_plan.md)和 [TopKeyFilter](../reference/top_key_filter_execution_plan.md) 各有独立的运行态边界。慢测、断言、配置与向量矩阵、跨平台及资源压力覆盖不在上述快测结论内。当前状态见[专项清单](../gporca_alignment.md)。

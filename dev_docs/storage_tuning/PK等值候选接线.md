@@ -22,7 +22,7 @@ RED记录：首档单事务32768行导入先触发原资源预算，不能作为
 
 新增LOOKUP_TABLE_SCAN保留TABLE_SCAN/STAGED_TABLE_SCAN，由现有CBO提供器/成本模型竞争；普通GET绑定有必要PK等值、完整稳定原生过滤、原BIGINT/二进制VARCHAR类型及有界可信布局时才提供候选。参数在规划捕获时冻结，绑定校验仍共用原函数/列/投影/类型/过滤/依赖与active-facts合同；rowid、动态/多列过滤、不稳定或可抛错条件及不可捕获事实保留普通合法路径。原键编码器验证SQL常量是否在既有1024B索引合同内，过长比较回退，不变成SQL错误；空字符串以optional工作请求区分0B键和未请求估计。
 
-执行沿原StorageSnapshot::LookupColumns逐tablet读取；完整残余原生过滤保留，PK/类型/位置不匹配拒绝，批取聚集时字符串已复制入独立向量，扫描按投影引用这些向量，释放批取元数据后保留结果缓冲区。原先再写入输出缓存的实现会在重置时破坏已返回的向量，见[保留输出修复与回归](../new_optimizer/gporca_alignment_a5_family_audit.md#主键查找的保留输出)。没有数据/索引/bitmap/事务格式变化，没有重试或资源放宽。PK-only显式投影避免读取未请求值；旧API默认空投影仍全列。旧精确扫描指标不覆盖批取，最终分开报告lookup的原API页/字节与成功逻辑请求数，不把未采集字段记作零工作。
+执行沿原StorageSnapshot::LookupColumns逐tablet读取；完整残余原生过滤保留，PK/类型/位置不匹配拒绝，批取聚集时字符串已复制入独立向量，扫描按投影引用这些向量，释放批取元数据后保留结果缓冲区。原先再写入输出缓存的实现会在重置时破坏已返回的向量，见[保留输出修复与回归](../new_optimizer/alignment/a5/family_audit.md#主键查找的保留输出)。没有数据/索引/bitmap/事务格式变化，没有重试或资源放宽。PK-only显式投影避免读取未请求值；旧API默认空投影仍全列。旧精确扫描指标不覆盖批取，最终分开报告lookup的原API页/字节与成功逻辑请求数，不把未采集字段记作零工作。
 
 pk_sql_lookup_projection_green_01：9项/17秒、0skip、冻结通过，覆盖两类PK的命中/NULL payload/未命中、重复投影/COUNT、PREPARE不同参数、私有更新回滚、提交更新/删除/重插及旧快照、RBO保底；独立冻结门覆盖改变key/projection拒绝、双tablet（仅第二个命中、实际请求2）、8192B输出跨EOF/状态释放保持、低内存失败后不能恢复，以及300KiB显式PK-only成功/默认全列拒绝。相邻门含staged候选、local owner、ANALYZE、原PK pin与CBO固定点。实际SQL/原生调用覆盖，不当作核心C++成本/搜索全套验收；该开关仍OFF。
 

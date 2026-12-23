@@ -1,7 +1,7 @@
 # S5 覆盖与入口集成
 
 - 状态：实施中；S5/S6 未验收，默认入口未切换。
-- 起点：`18f5b21a6aa`；执行计划：[s5_s6_execution_plan.md](../s5_s6_execution_plan.md)。
+- 起点：`18f5b21a6aa`；执行计划：[s5_s6_execution_plan.md](../plans/s5_s6.md)。
 - [逐项矩阵](s5_coverage_matrix.md) 登记当前 68 个物理分派、55 个构造文件、65 个顶层调用点与 40 条表达式规则；历史 S0 计数保留作对照，未将有限实现误标为 S5 全覆盖。
 - S0 清单仍为完整范围：不能以本表的工作包数替代逐条规则和物理特殊路径验收。
 
@@ -11,7 +11,7 @@
 | CROSS PRODUCT / EMPTY RESULT 固定实现 | 基础实现已接入；资源能力待完整关闭 | 白盒 2/9、SQL 1/26 通过 | fixed_red.log → fixed_green.log / fixed_sql_green.log |
 | 完整聚合/去重实现与 mandatory 展开 | grouped/ungrouped/perfect/partitioned基础候选及共享内存布局已有增量；完整族未完成 | 定向证据见S6；mandatory/全部函数/资源并行仍未闭合 | [当前正确性记录](s6_correctness.md) |
 | 完整 Join 族/动态过滤/投影 | outer/semi/anti/普通 MARK 基础实现已接入；完整族未闭合 | 定向 3/25、SQL 1/117 通过 | 见 Join 记录 |
-| Window/集合/UNNEST/sample/表函数/固定关系族 | Window/集合/UNNEST/SAMPLE原生固定配方及候选已有接入；完整族/表函数及特殊上下文未闭合 | 当前389纪元及各族封存证据见S6，不能替代完整资源/性能/入口门 | [当前正确性记录](s6_correctness.md)、[采样计划](../sample_execution_plan.md) |
+| Window/集合/UNNEST/sample/表函数/固定关系族 | Window/集合/UNNEST/SAMPLE原生固定配方及候选已有接入；完整族/表函数及特殊上下文未闭合 | 当前389纪元及各族封存证据见S6，不能替代完整资源/性能/入口门 | [当前正确性记录](s6_correctness.md)、[采样计划](../reference/sample_execution_plan.md) |
 | CTE/delim/递归及共享状态 | 未完成 | 未完成 | 待补 |
 | 现有规则清单及后处理成本依赖闭合 | 未完成 | 未完成 | 待补 |
 | 全入口/扩展/命令与副作用 | 未完成 | 未完成 | 待补 |
@@ -66,7 +66,7 @@
 
 ## 后续顺序与未关闭项
 
-- 继续按完整 [执行计划](../s5_s6_execution_plan.md) 补齐聚合/去重、集合操作、窗口、CTE/delim/递归、表函数及全部规划入口与扩展合同；逐条关闭 [67 分派/59 顶层调用点矩阵](s5_coverage_matrix.md)，补齐 54 个构造文件的特殊路径与 39 个表达式规则验证。
+- 继续按完整 [执行计划](../plans/s5_s6.md) 补齐聚合/去重、集合操作、窗口、CTE/delim/递归、表函数及全部规划入口与扩展合同；逐条关闭 [67 分派/59 顶层调用点矩阵](s5_coverage_matrix.md)，补齐 54 个构造文件的特殊路径与 39 个表达式规则验证。
 - TopN 动态过滤、资源/并行/spill 与更多 Join 实现仍须完成；不得将普通类型已可执行外推为完整覆盖。
 - S6 校准仍须解决 S4 已观测的成本排名与耗时不一致：百万行测量中可选改写模型成本更低，实际执行中位数却高于零预算方案。该记录不是新旧 RBO/CBO 的 ABBA 产品验收，必须使用冻结协议和受控候选对照进一步归因，不允许逐 SQL 特判或跳过性能门。
 - 本批是完整 S5/S6 目标的中间进展；尚未完成 S5，未启动默认切换，也未完成 S6 产品/平台/依赖及清理验收。工作区未提交，S4 两个本地测量程序保持原样。
@@ -263,7 +263,7 @@
 - 在原生 Get/Filter 统计服务中增加显式过滤行数估计输入，让原生 domain/retention 逻辑在裁剪前使用它；默认调用保持原行为。覆盖证明与估计元数据分开，源 Memo/typed bounds 校验及插入回滚仍保留。扫描下推和行数等价变换的统计保留继续实施，不据此关闭排名或资源门。
 
 - [扫描下推 RED](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/partition_scan_red.log) 观察纯投影下过滤未进入扫描；[聚焦 GREEN](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/partition_scan_green.log) **5/241**，[初始全 CBO](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/partition_scan_cbo_initial.log) **269/15630**。纯 PROJECTION 纳入过滤规则，等价根、已证明的纯投影 GET 链与压缩变换保留范围估计；Memo 仅沿 ORDER/PROJECTION 继承。分区覆盖证明与估计仍分别校验。
-- 换机时停止功能推进；缺权重 UNION 根估计、DESC/取整/未知输入边界、修正后的实际扫描量与 ABBA/UNION 成本校准仍未完成。完整接手说明见 [2026-12-05 交接](../handoff_20261205.md)，不能将本段 GREEN 当作 S5/S6 闭合。
+- 换机时停止功能推进；缺权重 UNION 根估计、DESC/取整/未知输入边界、修正后的实际扫描量与 ABBA/UNION 成本校准仍未完成。完整接手说明见 [2026-12-05 交接](../history/handoff_20261205.md)，不能将本段 GREEN 当作 S5/S6 闭合。
 
 - **换机最终检查点**：[全目标构建](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/handoff_20261205_build.log) **29/29**；[源码绑定验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s5/handoff_20261205_verification.json) 覆盖 **66 个源码/测试文件**，源码、unittest/共享库/CLI 前后身份一致。format/diff、CBO **269/15630**、warnings/disable_optimizer 各 **13/845**、默认全量 **9553 通过、218 跳过（19 部分，134 秒）**。
 - 原生兼容 **59 项、56 通过，5036/5039 断言**，整体 failed：compression_expression_collation.test:69、partitioned_execution_coverage.test:**28**、setop_all_aggregate.test:43。注意分区失败从旧检查点 line 44 回到 ORDER line 28：纠正低估后 auto 选择普通 ORDER→PROJECTION→SEQ_SCAN，不能继续声称最新 ORDER UNION 形状通过，也未为此强选候选或修改期望。
@@ -272,4 +272,4 @@
 ## 补充验证边界
 
 - 分组聚合验证覆盖[小内存](../../../test/optimizer/cbo/aggregate_small_memory.test)与[大输入及溢写](../../../test/optimizer/cbo/aggregate_memory.test_slow)。正确结果不能单独证明峰值预测准确。
-- [采样](../sample_execution_plan.md)与 [TopKeyFilter](../top_key_filter_execution_plan.md) 分别核对求值身份与运行态隔离。窗口和集合操作的排名结论见 [S6 性能](s6_performance.md)。
+- [采样](../reference/sample_execution_plan.md)与 [TopKeyFilter](../reference/top_key_filter_execution_plan.md) 分别核对求值身份与运行态隔离。窗口和集合操作的排名结论见 [S6 性能](s6_performance.md)。

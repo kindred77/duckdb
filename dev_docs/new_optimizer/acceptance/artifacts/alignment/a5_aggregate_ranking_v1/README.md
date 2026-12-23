@@ -1,6 +1,6 @@
 # Aggregate fixed-plan ranking evidence
 
-Baseline: `6f3041ae7ef86de776b49be84557b743c2bd436a`. See [scope and conclusions](../../../../gporca_alignment_a5_aggregate_ranking.md).
+Baseline: `6f3041ae7ef86de776b49be84557b743c2bd436a`. See [scope and conclusions](../../../../alignment/a5/aggregate/aggregate_ranking.md).
 
 Run the archive verifier from any directory:
 

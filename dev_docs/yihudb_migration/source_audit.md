@@ -12,7 +12,7 @@
 - 来源：E:/mywork/projects/cpp/yihudb，暂停提交 a81b9c3987193bceab22da8cbc02a3735b1caa6d。原扫描优化专项继续暂停，不恢复其资源调查或测试。
 - 当前 CPU：Intel Core i9-9900K；D盘：HP SSD EX920 1TB、NVMe，卷可用 666953584640 字节（审计时刻）。用户已明确 D盘为 SSD。源码/构建位置必须按环境探测，盘符不作为跨机器常量。
 - 新仓库默认 C++17、MSVC静态CRT；旧存储含 std::span/stop_token/C++20。不能无审计地搬入旧全局 CMake、/MD、vcpkg triplet或修改新仓库全局标准。确定存储目标C++20边界和统一CRT后再配置独立构建目录。
-- 新优化器主线入口 dev_docs/new_optimizer/README.md、interface_contracts.md、implementation_plan.md；不编辑其 Memo/规则/成本/计划入口或重置它的状态。该目录部分现场记录是换机历史，当前源码事实优先。
+- 新优化器主线入口 [专项首页](../new_optimizer/README.md)、[接口合同](../new_optimizer/reference/interface_contracts.md)、[原始实施方案](../new_optimizer/history/implementation_plan.md)；不编辑其 Memo/规则/成本/计划入口或重置它的状态。该目录部分现场记录是换机历史，当前源码事实优先。
 
 ## 已审计的复用基础与缺口
 

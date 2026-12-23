@@ -1,6 +1,6 @@
 # S0 执行记录
 
-- 计划：`dev_docs/new_optimizer/implementation_plan.md`，仅执行 S0。
+- 计划：[原始实施方案](../history/implementation_plan.md)，仅执行 S0。
 - 日期：2026-12-04
 - 分支与文档基线：`cbo_20261204` / `fc61e3e74b73244d68c29795d911be62215eeb92`。
 - 产品源码基线：`27798ef82f0b356d1f0b8f352e1208db99b99483`；上述文档提交未改产品代码。
@@ -39,7 +39,7 @@
 - 首次干净构建在 core_functions holistic unity 单元失败（MSVC C2665）。源码 `mode.cpp:162/180` 使用的是合法 `nullptr`；根因是 MSVC 默认 `__cplusplus` 仍为旧值，使 `third_party/skiplist/Node.h:42–44` 定义 `nullptr` 为 NULL，并污染同 unity 文件内后续源码。
 - 最小探针复现了两个失败断言；仅加 `/Zc:__cplusplus` 后编译通过（before=2 / after=0）。随后把该选项全局加入独立构建配置并一致重建，避免混用宏语义不同的旧对象；没有修改产品源码或生成的 unity 内容。
 - 一致配置重建的首次命令为 `cmake --build build/s0-msvc-release --target shell unittest --parallel 2`，日志为 `artifacts/s0/build_standard_macro.log.gz`。此前 `build_clean.log.gz` 保留为失败证据，不能称为成功构建。
-- 静态综合复核再次确认所有规则/物理分派归属、56 个来源指纹与 550 个本地链接；修正了实施计划状态旧文案及 secure view 权限分析与 pre hook 的时序。新增跨候选权限保存、post-hook 变更后缓存失效和未知边界保守处理合同，经复核无剩余静态阻塞，见 [审查记录](../reviews/s0_static_review.md)。
+- 静态综合复核再次确认所有规则/物理分派归属、56 个来源指纹与 550 个本地链接；修正了实施计划状态旧文案及 secure view 权限分析与 pre hook 的时序。新增跨候选权限保存、post-hook 变更后缓存失效和未知边界保守处理合同，经复核无剩余静态阻塞，见 [审查记录](../history/reviews/s0_static_review.md)。
 - 一致宏配置构建完成 177/480 后，因机器仍有约 19.6 GiB 可用物理内存，主动中断并以 `--parallel 4` 续建；同一目录、相同编译选项复用已完成对象，不是更换产品配置或忽略错误。余下 303 项全部成功，shell/unittest 已链接；新日志归档为 `artifacts/s0/build_standard_macro_parallel4.log.gz`。
 - CLI 身份为 `v2.1.0-dev95016 ... fc61e3e74b`。14 个 C++ 用例与 5 个 SQLLogicTest 文件共 19 个用例、811 条断言通过，先列表确认非空再执行；未运行全量测试。
 - CLI 显式使用 `-no-init -no-agent`。首次采样在 HUGEINT 的 JSON 字符串表示上被 oracle 中止，失败目录/日志完整保留，未与成功样本混用。补充原生 DESCRIBE 类型校验及精确整数转换后，13 项采集器自测通过；SQL/设置/采样次数/门限不变，有前后指纹证据。

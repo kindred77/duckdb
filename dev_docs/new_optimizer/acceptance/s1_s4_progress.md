@@ -77,7 +77,7 @@
 
 ## 暂停期间的函数命名调整
 
-按用户要求对照本机 GPORCA 改名，遵循 DuckDB PascalCase，声明、实现、调用及当前接口文档同步；完整对照见 [命名约定](../naming_conventions.md)。不改变搜索行为，不继续实现 registry/S3/S4。
+按用户要求对照本机 GPORCA 改名，遵循 DuckDB PascalCase，声明、实现、调用及当前接口文档同步；完整对照见 [命名约定](../reference/naming_conventions.md)。不改变搜索行为，不继续实现 registry/S3/S4。
 
 已实现模块编译成功，定向 CBO 验证 48 个用例 / 599 个断言通过。7 个 registry RED 用例保留在原文件，仍缺实现头文件；专项测试通过临时副本验证已实现部分，不能作为完整 unittest 目标可构建的证明。
 

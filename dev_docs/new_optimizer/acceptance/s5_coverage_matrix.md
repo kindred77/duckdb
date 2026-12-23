@@ -1,6 +1,6 @@
 # S5 逐项覆盖矩阵
 
-这是实施台账，不是验收结论。完整特殊路径与合法性要求见 [物理能力清单](../physical_capabilities.md) 和 [规则清单](../rule_inventory.md)。
+这是实施台账，不是验收结论。完整特殊路径与合法性要求见 [物理能力清单](../reference/physical_capabilities.md) 和 [规则清单](../reference/rule_inventory.md)。
 
 
 > 2026-12-05 合入 main 后，当前边界为 **68 分派、55 个 plan 文件、65 个顶层调用点（55 类型）、40 条表达式规则**。源码绑定静态复核（本地归档） 只证明命名和范围；所有未关闭条目继续开放。下面的 S0 59 项保留原编号，当前 65 项补充表见文末。
@@ -21,7 +21,7 @@
 | LOGICAL_WINDOW | 已接入完整原生模式的固定 recipe/成本/选 child 定稿、结构 UCC/source/分区能力、局部函数统计、ROW_NUMBER 与范围候选；直接与嵌套 Window、零预算及全行值增量已验证。完整资源/性能校准及其他族/规则交互未闭合，见 [执行记录](s5_coverage_integration.md) 和 最新行数传递（本地归档）。 |
 | LOGICAL_UNNEST | 未闭合，具体进展见 [执行记录](s5_coverage_integration.md) |
 | LOGICAL_LIMIT | 未闭合，具体进展见 [执行记录](s5_coverage_integration.md) |
-| LOGICAL_SAMPLE | 普通/扫描融合候选、原生配方/成本、源属性与所选输入已接入；低内存模式竞争（本地归档）修复同一batch-capable输入的ordered streaming保底，零/正常预算、固定执行/重绑定/副作用及取消有定向证据。受控源真实worker（本地归档）80次固定执行已验证；内置融合/各batch模式真实并行与取消竞态、未知/变宽资源、RSS/spill/性能、等价/分区输入与完整族验收仍按[采样计划](../sample_execution_plan.md)开放 |
+| LOGICAL_SAMPLE | 普通/扫描融合候选、原生配方/成本、源属性与所选输入已接入；低内存模式竞争（本地归档）修复同一batch-capable输入的ordered streaming保底，零/正常预算、固定执行/重绑定/副作用及取消有定向证据。受控源真实worker（本地归档）80次固定执行已验证；内置融合/各batch模式真实并行与取消竞态、未知/变宽资源、RSS/spill/性能、等价/分区输入与完整族验收仍按[采样计划](../reference/sample_execution_plan.md)开放 |
 | LOGICAL_ORDER_BY | 已有固定排序、原生压缩替代与有序范围 UNION 候选/覆盖证明；已有原生范围权重估计与纯投影扫描下推增量；ORDER/排序补偿已按所选 child 定稿行数与配方提示；边界统计、排名与完整资源合同未闭合，见 [执行记录](s5_coverage_integration.md) |
 | LOGICAL_TOP_N | 未闭合，具体进展见 [执行记录](s5_coverage_integration.md) |
 | LOGICAL_TOP_KEY_FILTER | 未闭合：原生合同核查（本地归档）记录同键TopN之下的完整组保证、计算键物化及条件动态扫描过滤；不能独立视为输入行集等价，limit也不是输出行数/组数硬上界。快照/候选/上下文合法性/动态状态生命周期与固定构造尚未接入，冻结回归期间不修改实现。 |

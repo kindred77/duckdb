@@ -3,7 +3,7 @@
 - 日期：2026-12-04；分支：`cbo_20261204`
 - 当前状态：S0 已完成验收；未启动 S1，未修改产品代码。
 - 文档/构建版本：`fc61e3e74b73244d68c29795d911be62215eeb92`；产品源码内容对应 `27798ef82f0b356d1f0b8f352e1208db99b99483`。
-- 关联：[执行记录](s0_progress.md)、[基线协议](../baseline/protocol.md)、[实施方案](../implementation_plan.md)。
+- 关联：[执行记录](s0_progress.md)、[基线协议](../baseline/protocol.md)、[实施方案](../history/implementation_plan.md)。
 
 ## 1. 现场与身份
 
@@ -41,10 +41,10 @@ cmake --build build/s0-msvc-release --target shell unittest --parallel 4
 
 | 交付 | 已核实内容 | 状态 |
 | --- | --- | --- |
-| [规则清单](../rule_inventory.md) | 59 个顶层 pass 调用点、53 种类型、39 个表达式规则，以及未包裹步骤和 Join 机制 | 源码审计完成；运行覆盖待本基线和后续阶段分别验证。 |
-| [物理能力清单](../physical_capabilities.md) | 67 个分派 case、54 个 plan 文件均有归属；区分 63 个原生分派与 4 个拒绝路径 | 源码审计完成；不能把源码分派计数当全部算法组合已执行。 |
-| [接口合同](../interface_contracts.md) | 执行/诊断入口、列身份、所有权、规则/属性/成本、hook/facade/adaptive 与预算 | 已形成合同，独立审查发现项已修正并复核；不代表产品接口已实现。 |
-| [迁移清单](../migration_map.md) | 机制及 GPOS 替代，56 个来源文件 SHA256，ORCA/MD/项目依赖切断 | 静态审计完成；原始完整许可/NOTICE 与可靠 ORCA commit 未提供，保留首次源码迁入前证据门。 |
+| [规则清单](../reference/rule_inventory.md) | 59 个顶层 pass 调用点、53 种类型、39 个表达式规则，以及未包裹步骤和 Join 机制 | 源码审计完成；运行覆盖待本基线和后续阶段分别验证。 |
+| [物理能力清单](../reference/physical_capabilities.md) | 67 个分派 case、54 个 plan 文件均有归属；区分 63 个原生分派与 4 个拒绝路径 | 源码审计完成；不能把源码分派计数当全部算法组合已执行。 |
+| [接口合同](../reference/interface_contracts.md) | 执行/诊断入口、列身份、所有权、规则/属性/成本、hook/facade/adaptive 与预算 | 已形成合同，独立审查发现项已修正并复核；不代表产品接口已实现。 |
+| [迁移清单](../reference/migration_map.md) | 机制及 GPOS 替代，56 个来源文件 SHA256，ORCA/MD/项目依赖切断 | 静态审计完成；原始完整许可/NOTICE 与可靠 ORCA commit 未提供，保留首次源码迁入前证据门。 |
 
 S0 修正了设计中的一个事实表述：当前聚合框架有 COST_BASED 接口，但内置注册仅发现 mode/entropy/histogram 的 MANDATORY 使用，不能把 bool 回调接口当作已有内置成本改写案例。
 
@@ -121,6 +121,6 @@ q03 与 q11 使用同一 SQL，仅 q11 在独立 case 进程关闭 join_order/bu
 | 固定 SQL 每次结果、物理计划与 profiler 指标可复现 | 11 case、198 次结果、154 份 profile 完整；失败首轮排除。 |
 | 至少两个真实可行方案参加同语义对照 | q03/q11 的实际 Join 形态不同，结果一致。 |
 | 规划、总查询时间、内存和噪声比较口径已提前冻结 | SQL/规模/次数/门限未变；JSON 表示修订另有指纹，实际数据已记录。 |
-| 独立审查、链接/清单/源码身份检查通过 | [静态复核](../reviews/s0_static_review.md)、[运行复核](../reviews/s0_runtime_review.md) 和 [交付核验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s0/verification.json) 通过。 |
+| 独立审查、链接/清单/源码身份检查通过 | [静态复核](../history/reviews/s0_static_review.md)、[运行复核](../history/reviews/s0_runtime_review.md) 和 [交付核验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s0/verification.json) 通过。 |
 
 S0 已收口，不自动进入 S1。许可来源与 ORCA commit 的证据门、未复现的 RIGHT_ANTI 能力差异以及完整规则覆盖仍按各清单保留到相应后续阶段，不把本次小基线当产品切换门。
