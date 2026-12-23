@@ -1,6 +1,0 @@
-{
-  "base_commit": "65d157c7a2a039a969e78bfcb2ee8ac11ae91ab1",
-  "test_case": "CBO statistics exploration completion survives unrelated logical changes",
-  "test_source": "initial_red_case.cpp",
-  "scope": "Test body extracted unchanged from final source; no before-run source fingerprint claim. Definition prototype source snapshots saved before ownership correction."
-}

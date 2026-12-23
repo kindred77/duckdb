@@ -1,6 +1,6 @@
 # Task 8 / A6：列生命周期的局部变换边界
 
-状态：**列生命周期局部化已通过对应回归；Q16 完整搜索、原计划门和完整 A5/A6 仍未完成**。基线`102f3d92e8a`。见[结果与身份](acceptance/artifacts/alignment/a6_column_locality_v1/result.json)、[原始证据说明](acceptance/artifacts/alignment/a6_column_locality_v1/README.md)。
+状态：**列生命周期局部化已通过对应回归；Q16 完整搜索、原计划门和完整 A5/A6 仍未完成**。基线`102f3d92e8a`。见[结果与身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_column_locality_v1/result.json)、[原始证据说明](acceptance/artifacts/alignment/a6_column_locality_v1/README.md)。
 
 ## 框架与原生职责
 
@@ -36,7 +36,7 @@
 
 ## 远程集成纪元
 
-功能提交`304d66226e4`后正常合并远程`37dee5e58bf`，合并提交为`3450a473d73`，无冲突。远程除未配置的Rocks改动外，删除了活跃扫描比较服务中一个过时回调字段的比较；该字段不在远程提交树的表函数声明中。本切片五个源码哈希及原有用户工作保持。见[源码增量和结果](acceptance/artifacts/alignment/a6_column_locality_v1/integration_result.json)。
+功能提交`304d66226e4`后正常合并远程`37dee5e58bf`，合并提交为`3450a473d73`，无冲突。远程除未配置的Rocks改动外，删除了活跃扫描比较服务中一个过时回调字段的比较；该字段不在远程提交树的表函数声明中。本切片五个源码哈希及原有用户工作保持。见[源码增量和结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_column_locality_v1/integration_result.json)。
 
 针对活跃CBO变化重新构建九个目标，并验证23项扫描、布局、屏障、原子发布及相邻控制；全部通过。另单独核对Q16：仅两种剪枝模式的四个原完成/预算CHECK失败，四次固定根结果及身份检查通过。当前20529源码和十个运行输入的完整字节身份保持。合并后没有重跑完整CBO或原DISTINCT/AVG文件，上文708/1及公共SQL各配置结果继续绑定各自原纪元。最终A6仍须按届时完整提交树验证构建与产品门，不能把含已有未提交工作的工作区构建外推为干净提交构建。
 

@@ -22,5 +22,5 @@ Aggregate 直接复用 `ExtractAggregationStats`，消费所选孩子的域。�
 
 - 构建通过后，旧服务实际复现两项测试、112 处行为失败，均为 Aggregate 外部统计尚未接通。此前夹具私有字段访问的编译错误已单独修正，不算功能 RED。
 - 接通后定向两项通过，40 个受控组合全部覆盖；相邻原生统计、完整/计划统计、CostContext、子统计、输入上下文及聚合共 **163 项通过、0 跳过，17 秒**，与定向计数重叠。
-- 验证前后 160 份源码/测试、7 份运行文件和 22 份参考身份一致，原有 43 份工作文件保持；定向格式与 diff 检查通过。详见[结果](acceptance/artifacts/alignment/a5_4_outer_aggregate_statistics_v1/result.json)及[身份](acceptance/artifacts/alignment/a5_4_outer_aggregate_statistics_v1/identity.json)。
+- 验证前后 160 份源码/测试、7 份运行文件和 22 份参考身份一致，原有 43 份工作文件保持；定向格式与 diff 检查通过。详见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_aggregate_statistics_v1/result.json)及[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_aggregate_statistics_v1/identity.json)。
 - 未改动原生 helper、头文件、成本模型、调度或构造，非相关 Aggregate 仍使用同一服务。未机械重跑完整 CBO、默认/配置或性能门；此前 613 项完整门保留为其原验收纪元。Task 6 与 A5/A6 整体仍未完成。

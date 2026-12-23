@@ -34,13 +34,13 @@ Memo在现有父槽映射构造循环中维护是否恒等的事实，随映射�
 
 ## 本切片最终结果与剩余范围
 
-[结果及原始记录](acceptance/artifacts/alignment/a6_binding_history_v1/result.json)：4项布局/历史检查、73项相邻检查通过；完整CBO **772通过/1个原Q16失败/0跳过（169s）**。原DISTINCT为22通过/第431行失败，AVG仍在第38行失败；失败后未执行语句不计为覆盖。原断言、预算、成本权重及默认开关均未调整。本轮SAMPLE通过不关闭前一纪元已在纯原生路径复现的不一致问题。
+[结果及原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_history_v1/result.json)：4项布局/历史检查、73项相邻检查通过；完整CBO **772通过/1个原Q16失败/0跳过（169s）**。原DISTINCT为22通过/第431行失败，AVG仍在第38行失败；失败后未执行语句不计为覆盖。原断言、预算、成本权重及默认开关均未调整。本轮SAMPLE通过不关闭前一纪元已在纯原生路径复现的不一致问题。
 
 源码20540项、运行输入10项、参考7项在最终验证前后稳定，原290份工作保持。格式与证据清单独立核对；混合工作区验证不替代独立提交树验收。
 
 只关闭本切片的展开绑定代表链、事务性历史规范化和共享坐标事实。非恒等/opaque别名的完整规范化、跨阶段历史策略、全局/动态依赖与完整探索闭包继续按第1项推进；应用完成键仍按全局Memo版本清理签名缓存，统计键及来源登记仍有重复扫描，不能以本次局部通过关闭根因。历史规范化成本使Q16工作仍高于前纪元，下一步优先处理这些既有生命周期/职责缺口，再继续CTE模式、真实聚合工作量、全族迁移及完整第6项证明。
 
-远程存储更新的[集成验证](acceptance/artifacts/alignment/a6_binding_history_remote_integration_v1/result.json)无冲突：151项路径中的7项RocksDB源码变化，本切片6项源码、10项运行输入及7项参考保持，原290份工作未变；六目标预演无构建工作，合并后4项定向通过。完整772/1与原DISTINCT/AVG结果保留前述纪元，不改写为合并后重跑。
+远程存储更新的[集成验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_history_remote_integration_v1/result.json)无冲突：151项路径中的7项RocksDB源码变化，本切片6项源码、10项运行输入及7项参考保持，原290份工作未变；六目标预演无构建工作，合并后4项定向通过。完整772/1与原DISTINCT/AVG结果保留前述纪元，不改写为合并后重跑。
 
 ## 退役父节点的未展开输入
 

@@ -10,4 +10,4 @@ GPORCA 的表达式探索与变换 Job 保存其 `CGroupExpression` 成员对象
 
 完整搜索诊断的九项对照一致，成本 DAG 差异为零，可选工作 476389、必需工作 305212。原 300000 预算在两种剪枝模式下仍耗尽。此变更的效果由回滚反例验证。
 
-原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入和 16 份参考一致，原有 290 项内容保留。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_queued_expression_identity_v1/result.json)
+原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入和 16 份参考一致，原有 290 项内容保留。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_queued_expression_identity_v1/result.json)

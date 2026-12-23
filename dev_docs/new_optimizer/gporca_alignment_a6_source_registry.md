@@ -34,13 +34,13 @@
 
 为避免持续热负载，将冻结的780项完整CBO清单分成8个不重叠批次，每批先用--list-tests核对精确集合，再以1个worker、最多2个逻辑CPU和原线程上限执行；批间低于65°C才继续，运行期间5秒采样并保留89°C保护。最终分批779通过、1个原Q16失败、0跳过，全部780项均已分派；这不覆盖首次取消失败或历史原生SYSTEM SAMPLE不稳定问题。
 
-原DISTINCT仍22通过/第431行失败，AVG仍第38行失败；失败后未执行语句不计覆盖。最终结果、确切清单、温度与原始记录见[验收证据](acceptance/artifacts/alignment/a6_source_registry_v1/result.json)。
+原DISTINCT仍22通过/第431行失败，AVG仍第38行失败；失败后未执行语句不计覆盖。最终结果、确切清单、温度与原始记录见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_source_registry_v1/result.json)。
 
 只关闭本切片的全Memo来源扫描及登记/回滚/发布边界；每绑定统计键的图遍历与服务重建、完整Memo表达式/性质接口、探索闭包、成本校准和全族迁移仍按统一清单推进，完整第1–6项未关闭。混合工作区验证不代替独立提交树验收。
 
 最终验证前后20543项源码、10项运行输入和9项参考保持一致，原290份工作保持；格式及149项证据清单哈希核对通过。
 
-远程存储更新的[集成验证](acceptance/artifacts/alignment/a6_source_registry_remote_integration_v1/result.json)无冲突：11项路径中7项RocksDB源码变化，CBO源码、10项运行输入、9项参考及原290份工作保持；六目标预演无构建工作，合并后9项定向通过。779/1分批完整门和原计划门保留前述纪元，不改写为合并后重跑。
+远程存储更新的[集成验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_source_registry_remote_integration_v1/result.json)无冲突：11项路径中7项RocksDB源码变化，CBO源码、10项运行输入、9项参考及原290份工作保持；六目标预演无构建工作，合并后9项定向通过。779/1分批完整门和原计划门保留前述纪元，不改写为合并后重跑。
 
 ## TopKey 中断交付复核
 

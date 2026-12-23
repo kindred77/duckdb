@@ -35,6 +35,6 @@ I1当前实现与定向验收完成。I2仍阻塞S4，未做整阶段完成声�
 
 ## I2修复证据与阶段结论
 
-2026-12-09更新：I2公共解码边界修复已完成当前Windows定向验收。ReadString先调用ReadStream::VerifyReadSize，MemoryStream用减法检查剩余输入后才分配字符串；安全4KiB反例RED→GREEN，空串/嵌入NUL/合法4KiB及越界位置/长度溢出控制通过。公共API依赖闭包构建成功，catalog/DDL/扫描/事务/快照与原生序列化组合57项通过、0跳过。I1、I2均已处理，结合既有阶段证据及一次整体审查，S4当前Windows阶段完成。S5普通SQL DML、S6维护/资源/真实进程恢复继续活跃；S7及Windows发布交付后续推进，sanitizer、Linux和分布式按用户指令暂不执行。见[阶段验收](storage_s4.json)。
+2026-12-09更新：I2公共解码边界修复已完成当前Windows定向验收。ReadString先调用ReadStream::VerifyReadSize，MemoryStream用减法检查剩余输入后才分配字符串；安全4KiB反例RED→GREEN，空串/嵌入NUL/合法4KiB及越界位置/长度溢出控制通过。公共API依赖闭包构建成功，catalog/DDL/扫描/事务/快照与原生序列化组合57项通过、0跳过。I1、I2均已处理，结合既有阶段证据及一次整体审查，S4当前Windows阶段完成。S5普通SQL DML、S6维护/资源/真实进程恢复继续活跃；S7及Windows发布交付后续推进，sanitizer、Linux和分布式按用户指令暂不执行。见[阶段验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4.json)。
 
 未再发起整体审查；按本报告约定以安全反例及相邻回归验证修复。ReadStream默认检查对未知长度流为空操作，catalog使用精确记录长度的非拥有MemoryStream；不将该输入边界检查冒充任意对象图精确内存计费。

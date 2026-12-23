@@ -33,7 +33,7 @@ API work在完整窗口核验中穿插Native oracle请求，ReadData计时不含
 
 读取语义按[Base缓存方案](Base缓存方案.md)等待A/B选择；以下为保留每次读取的B候选边界，并非已决定优先实现B。研究完整读入字节与已认证原字节完全相等时的SHA结论复用，先检索现有ObjectCache/BufferPool的淘汰、计费和owner，不造另一套无界map。原ReadBase/IO准入和每次新字节的损坏检测保持，memcmp相等证明不能替换为路径/mtime或弱摘要；缓存不可用、失效或准入失败回原SHA通路。原型须补篡改（含mtime不变）、缺失/淘汰、低预算、并发、取消及旧快照/GC门，且不阻止原文件退役。本切片尚未实现该候选，也未修改任何缓存默认值；真实CPU收益与额外常驻内存、对照回退要独立验收，125ms的准入成本不会因此自动消失。
 
-整体P0/P1/P2与DML全量目标/条件聚合继续活跃，T4原边界和T6延期不变。F盘runs/base_read_split_*保存原始结果；源/六模块/cache/driver及小摘要在evidence/base_read_split_20261215a，[检查点](容量台阶检查点.json)的payload_read_attribution记录身份。共享远端CBO任务恢复变更集成验证已通过，不将其core单测冒称本配置执行。
+整体P0/P1/P2与DML全量目标/条件聚合继续活跃，T4原边界和T6延期不变。F盘runs/base_read_split_*保存原始结果；源/六模块/cache/driver及小摘要在evidence/base_read_split_20261215a，[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E5%AE%B9%E9%87%8F%E5%8F%B0%E9%98%B6%E6%A3%80%E6%9F%A5%E7%82%B9.json)的payload_read_attribution记录身份。共享远端CBO任务恢复变更集成验证已通过，不将其core单测冒称本配置执行。
 
 
 共享远端c9a3ab2b9bf/65cc71ec5c0已审查并正常合并：调度任务保留原应用的Native绑定游标/当前binding及尚未发布候选，Memo/作用域变更重建、完整完成才发布；原预算与停止路径保持。公共native_rule_adapter.hpp/rule_registry.hpp真实依赖闭包重建，merge_build_01六目标8步/51.903秒通过；merge_green_01为11项/13秒、0skip、冻结通过，含Base父子计时/无limiter、CBO实际源/列事实/staged/绑定与SQL多tablet。core C++仍OFF，不冒称新core游标恢复单测；源/六模块/cache与远端改动源归档base_read_split_merged_20261215a，原诊断仍绑定原冻结模块，不重复低重复/正式容量窗口。

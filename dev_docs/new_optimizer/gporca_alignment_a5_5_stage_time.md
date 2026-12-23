@@ -40,7 +40,7 @@ SearchStage.time_limit_ms 是可选阶段搜索的经过时间上限，未设置
 
 预算作用域单元边界另验零时间/零工作同时达到、真实 1 ms 后等待 2 ms、超时后的剩余工作恢复、嵌套规则 THROW 所有权、正常工作额度停止与时间停止区分、非法 timed THROW 构造后 scope 链不变，以及查询总额度零的优先级、实际中断优先于已到期的零时间限制，以及最大整数时间上限。
 
-[结果](acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_5_stage_time_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_time_v1/identity.json)。
 最终定向 **6/6、0 跳过、1 秒**；完整当前 CBO **612/612、0 跳过、134 秒**，计数重叠。
 159 份相关源码/测试、7 运行文件、21 参考在完整门前后相同，原有 43 份工作文件保留；范围格式与 diff 检查通过。
 源码身份新增原生 TimePoint/chrono 三文件，参考仍为前一切片 21 份；未新增 GPORCA/GPOS 依赖。

@@ -31,7 +31,7 @@ CTE scan 单独匹配现有 COLUMN_DATA_SCAN 实现，不开放任意 CHUNK_GET�
 
 ## 验证与剩余边界
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_client_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_client_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_client_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_client_v1/identity.json)。
 最终定向三项通过、0 跳过、1 秒；完整当前 CBO **589/589、0 跳过、133 秒**，计数重叠。
 156 份相关源码/测试、7 运行文件、17 参考在完整门前后相同，原有 43 份工作文件保留；范围格式及 diff 检查通过。
 公共入口改变已有规则/客户端输入的接纳路径，因此需要当前完整门，不能复用旧 586 门作为本纪元证据。

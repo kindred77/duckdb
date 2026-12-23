@@ -1,3 +1,0 @@
-window,llvm_observe_us,llvm_prepare_us,llvm_retire_us,builtin_observe_us,builtin_prepare_us,builtin_retire_us,llvm_total_us,builtin_total_us,reduction_pct
-a,1150,34764,202,890,20285,166,36116,21341,40.91
-b,6848,34207,155,3401,23036,161,41210,26598,35.46

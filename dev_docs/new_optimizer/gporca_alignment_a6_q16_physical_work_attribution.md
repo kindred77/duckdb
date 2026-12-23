@@ -20,7 +20,7 @@
 
 探索中关系过滤下推的生成回调消耗 62348，其中 29920 用于片段复制。列生命周期生成回调消耗 45180，其中布局读取 15315、候选构造 15323、表达式引用 7741、其余访问 5481。各子项为独占计数，已经包含在回调总量里。
 
-GPORCA 本地 `CJobGroupExpressionOptimization::EevtOptimizeSelf` 在确定子成本上下文后调用 `PccComputeCost` 并更新组的最佳代价。对应的 DuckDB 工作优先落在物理候选的输出布局读取及固定子选择后的函数与聚合成本准备，同时继续保留探索适配层的已量化缺口。第 1–6 项的整体验收、原预算门和两条原计划门仍开放。[运行结果](acceptance/artifacts/alignment/a6_q16_physical_work_attribution_v1/result.json)
+GPORCA 本地 `CJobGroupExpressionOptimization::EevtOptimizeSelf` 在确定子成本上下文后调用 `PccComputeCost` 并更新组的最佳代价。对应的 DuckDB 工作优先落在物理候选的输出布局读取及固定子选择后的函数与聚合成本准备，同时继续保留探索适配层的已量化缺口。第 1–6 项的整体验收、原预算门和两条原计划门仍开放。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_q16_physical_work_attribution_v1/result.json)
 
 ## 原生片段的类型与输出绑定读取
 

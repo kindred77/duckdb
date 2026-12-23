@@ -29,7 +29,7 @@ bind37micro 在同一进程每个长度做五轮 ABBA，每批 2048 次含 GetHa
 
 证据根目录为 F:/db_test_data/storage_tuning_20261213。A 使用 evidence/base_lazy_workspace_20261217a/base_lazy_workspace_01，源清单与 e2e5e502747 工作区核对一致。B 及恢复镜像位于 evidence/base_writer_buffer_20261217a。按顺序查 runs/base_writer_buffer_{a1,b1,b2,a2} 的 proof.csv.wide_mutations.csv、proof.csv.wide_mutation_layout.csv 和 result.json。
 
-2026-12-14，P1/T3当前Windows环境局部机制验收。证据见[检查点](默认SHA复用检查点.json)，原始数据在F:/db_test_data/storage_tuning_20261213。它接续[宿主能力接线](原生SHA复用验收.md)，不代表关键路径整体对齐。
+2026-12-14，P1/T3当前Windows环境局部机制验收。证据见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E9%BB%98%E8%AE%A4SHA%E5%A4%8D%E7%94%A8%E6%A3%80%E6%9F%A5%E7%82%B9.json)，原始数据在F:/db_test_data/storage_tuning_20261213。它接续[宿主能力接线](原生SHA复用验收.md)，不代表关键路径整体对齐。
 
 ## 公共机制与设计边界
 

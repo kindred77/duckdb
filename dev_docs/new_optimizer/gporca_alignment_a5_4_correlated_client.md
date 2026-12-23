@@ -27,7 +27,7 @@ Planner post-bind 回调发生在完整去相关化之前，不能拿所有回�
 - 初始六处真实准入失败与四处观察器夹具错误分开记录；移除不适用观察器后，六处准入失败仍复现。新增构造边界用例后，最终功能 RED 为 **两项失败、七处检查失败**；空/分组右侧负回归已通过。
 - 修复后定向 **3 项通过**；客户端/固定构造相邻 **29 项通过、0 跳过，4 秒**。
 - 由于本次修改公共准入、准备和构造能力，在稳定源码上运行完整当前 CBO：**621/621、0 跳过，167 秒**。它包含此前 Aggregate、完整 Join 外部统计和 CTE 外部中断切片；不是 A6 默认/配置或全 SQL 产品门的替代。
-- 定向、相邻及完整门前后 166 份源码/测试、7 运行文件与 26 参考身份一致，原有 43 工作文件保持，定向格式及 diff 检查通过。见[结果](acceptance/artifacts/alignment/a5_4_correlated_client_v1/result.json)和[身份](acceptance/artifacts/alignment/a5_4_correlated_client_v1/identity.json)。
+- 定向、相邻及完整门前后 166 份源码/测试、7 运行文件与 26 参考身份一致，原有 43 工作文件保持，定向格式及 diff 检查通过。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_correlated_client_v1/result.json)和[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_correlated_client_v1/identity.json)。
 
 准备阶段新增一次有界线性遍历，规划开销与新形态的实际成本排名继续由 A6 测量；此处不把通过总数或计时变化当成性能结论。
 

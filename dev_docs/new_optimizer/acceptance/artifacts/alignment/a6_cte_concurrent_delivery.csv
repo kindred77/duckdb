@@ -1,5 +1,0 @@
-mode,pass,base,peak_sample,limit,swap_sample,overlap_samples,overlap_swap,final,final_swap,g_fixed,g_direct,g_buffered,g_mat,g_rows,j_fixed,j_direct,j_buffered,j_mat,j_rows
-false,0,0,11446408,64000000,0,2,0,0,0,0,2,0,0,0,0,1,0,1,10000
-false,1,0,8691712,64000000,0,1,0,0,0,0,2,0,0,0,0,1,0,1,10000
-true,0,0,8751240,64000000,0,1,0,0,0,2,2,0,0,0,0,1,0,1,10000
-true,1,0,2973696,64000000,0,1,0,0,0,2,2,0,0,0,0,1,0,1,10000

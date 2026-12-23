@@ -4,7 +4,7 @@
 
 ## 输入和采样
 
-[测量脚本](acceptance/artifacts/alignment/a5_6_cse_client_v1/run.py)调用原生 `duckdb_query`。基线 runner 的 CLI 进程计时包含启动和渲染，无法单独计量客户端物化查询。这里复用其 profiler 设置、指标读取与产物哈希，客户端进程内单独记录查询调用的墙钟和进程 CPU。设置切换、结果校验、结果释放和日志均在计时窗外。逐次比较独立 Python oracle 的所有行和列名、列类型，投影对照保留行的多重性。
+[测量脚本](../../scripts/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/run.py)调用原生 `duckdb_query`。基线 runner 的 CLI 进程计时包含启动和渲染，无法单独计量客户端物化查询。这里复用其 profiler 设置、指标读取与产物哈希，客户端进程内单独记录查询调用的墙钟和进程 CPU。设置切换、结果校验、结果释放和日志均在计时窗外。逐次比较独立 Python oracle 的所有行和列名、列类型，投影对照保留行的多重性。
 
 A 禁用 `common_subexpressions`，B 恢复规则。A、B 均启用 `debug_enable_cbo`，使用同一个内存数据库、连接、语料和设置。数据由脚本生成并执行 `ANALYZE`，查询阶段只读。环境为单机、单线程、单逻辑 CPU、256 MB 内存上限，关闭扩展自动加载和安装。使用当前工作区已有的 Linux RelWithDebInfo 优化构建，编译命令包含 `-O3 -DNDEBUG`。工作区包含既有的独立未提交修改，本次身份按库 SHA-256 冻结。
 
@@ -14,7 +14,7 @@ A 禁用 `common_subexpressions`，B 恢复规则。A、B 均启用 `debug_enabl
 
 ## 两轮结果
 
-两轮独立进程共 552 次有效采样，全部通过值及列元数据校验。首轮和复测的最高 CPU 温度分别为 60°C 和 59°C。下表为每轮 A → B 的中位数，单位为毫秒。A/A 噪声、比较阈值、扫描、峰值和两侧物理算子序列见[结果记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/results.json)。
+两轮独立进程共 552 次有效采样，全部通过值及列元数据校验。首轮和复测的最高 CPU 温度分别为 60°C 和 59°C。下表为每轮 A → B 的中位数，单位为毫秒。A/A 噪声、比较阈值、扫描、峰值和两侧物理算子序列见[结果记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/results.json)。
 
 | 查询 | 首轮墙钟 | 复测墙钟 | 首轮规划 | 复测规划 |
 | --- | ---: | ---: | ---: | ---: |
@@ -38,7 +38,7 @@ A 禁用 `common_subexpressions`，B 恢复规则。A、B 均启用 `debug_enabl
 按[本机温控要求](hardware_safety.md)完成采样前检查和运行监控，使用全新的输出目录。脚本验证其预定的 Linux 单 CPU 配置并在加载库之前等待 60 秒。原始测量、plan profile 和身份清单写入输出目录。
 
 ```bash
-python3 dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/run.py \
+python3 scripts/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/run.py \
   --library build/reldebug/src/libduckdb.so --output /tmp/duckdb-cse-client-replay
 ```
 
@@ -47,7 +47,7 @@ python3 dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1
 在 `071a00f877e` 使用上面的脚本和同一库分别启动两次独立进程。每轮前后核对提交、
 已有工作区差异、库和脚本指纹。最高采样温度分别为 62°C 和 60°C。共 552 次采样通过
 结果及元数据校验。每组两侧实际扫描行数和行组数相同，无临时目录使用或溢写。
-[记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/visibility_replay.json)保留各轮阈值、
+[记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/visibility_replay.json)保留各轮阈值、
 计时、峰值、样本文件指纹及每侧八个 profile 一致的物理算子类型序列。
 本次比较同版 CSE 开关，不能单独归因于最后一次代码变更。
 
@@ -71,7 +71,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 
 ## 代表扫描复用后的客户端结果
 
-`a33ecb30c1e` 的[两轮复测](acceptance/artifacts/alignment/a5_6_cse_client_v1/representative_scan.json)
+`a33ecb30c1e` 的[两轮复测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/representative_scan.json)
 使用原脚本及同一协议。552 次样本通过结果和类型检查，最高采样温度分别为 62°C 和 60°C。
 物理算子类型序列、扫描行数、行组数和缓冲峰值与上节对应侧一致，均无溢写。
 
@@ -85,7 +85,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 
 ## 种子逻辑统计复用后的客户端结果
 
-`6df80c6f9db` 的[两轮独立采样](acceptance/artifacts/alignment/a5_6_cse_client_v1/seed_pair.json)
+`6df80c6f9db` 的[两轮独立采样](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/seed_pair.json)
 沿用原单线程 ABBA 协议。552 个样本的行和列元数据一致，最高观测温度均为 61°C。
 物理算子类型序列、扫描行数、行组数和峰值缓冲与代表扫描版对应侧一致，均无溢写。
 
@@ -104,7 +104,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 
 ## 聚合输入列复用后的客户端结果
 
-`cebbe704cd8` 的[两轮独立采样](acceptance/artifacts/alignment/a5_6_cse_client_v1/aggregate_inputs.json)
+`cebbe704cd8` 的[两轮独立采样](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/aggregate_inputs.json)
 沿用单线程 ABBA 协议，A 禁用 CSE，B 启用。552 个样本的行和列元数据校验通过。
 最高观测温度为 62°C、61°C。与 seed_pair.json 对应侧相比，物理算子类型序列、扫描行数、
 行组数及峰值缓冲一致，无溢写。
@@ -125,7 +125,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 ## 代表投影和过滤规则调整后的客户端复测
 
 在 `b664a826c42` 使用原脚本和相同语料，按上文重放命令分别启动两个独立进程。
-[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/scan_filter.json)
+[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/scan_filter.json)
 包含库、脚本、已有工作区差异和样本指纹。每轮前后核对身份，最高采样温度为 58°C 和 57°C。
 552 次有效样本均通过行多重集、列名与类型检查。各侧八份 profile 的物理算子类型前序序列
 一致，与 aggregate_inputs.json 对应侧的算子类型序列、扫描行数、行组数和缓冲池峰值一致。
@@ -149,7 +149,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 
 ## 只读表达式估计后的客户端复测
 
-在 `e9caf8c31f3` 按相同协议运行两个独立进程。[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/expression_estimate.json)
+在 `e9caf8c31f3` 按相同协议运行两个独立进程。[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/expression_estimate.json)
 共 552 次有效采样，逐次结果与列元数据均通过。最高采样温度分别为 59°C、61°C。
 各侧八份 profile 的算子类型前序序列一致。与 scan_filter.json 对应侧相比，算子类型序列、
 扫描行数、行组数和缓冲池峰值一致，无溢写或临时目录占用。
@@ -172,7 +172,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 ## 推迟后续阶段种子后的客户端复测
 
 在 `72c0bc3b865` 用相同脚本、语料和协议运行两个独立进程。
-[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/deferred_seed.json)
+[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/deferred_seed.json)
 共 552 次有效采样，逐次结果、列名及类型通过。最高采样温度为 59°C、60°C。
 各侧八份 profile 的物理算子类型前序序列一致。与 expression_estimate.json 对应侧相比，
 算子类型序列、扫描行数、行组数和缓冲池峰值一致，无溢写或临时目录占用。
@@ -193,7 +193,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 
 ## 输入列索引复用后的客户端复测
 
-在 `68c659ee10f` 按原协议采集[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/input_slots.json)。
+在 `68c659ee10f` 按原协议采集[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/input_slots.json)。
 552 次采样的值、类型及列名均通过，最高采样温度分别为 63°C 和 62°C。
 各侧物理算子类型前序序列、扫描行数、行组数、缓冲池峰值与 deferred_seed.json 对应侧一致，
 无溢写或临时目录占用。两轮都只比较同一版本内关闭规则 A 和开启规则 B，无法归因版本间差异。
@@ -207,7 +207,7 @@ E3 继续开放。优先在短串上分开计量落选候选的构造、登记�
 | 单行长串过滤 | 0.461 / 0.450 | +31.8% / +31.3% | 0 |
 | Unicode 留出 | 0.454 / 0.502 | −48.0% / −48.8% | 1 |
 
-[192 次 profile 计时](acceptance/artifacts/alignment/a5_6_cse_client_v1/input_slots_profile.tsv)
+[192 次 profile 计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/input_slots_profile.tsv)
 保留每次的规划分项和查询 CPU。各分项独立取中位数，不能直接相加还原总量中位数。
 Unicode 第二轮总规划从 1.445418 增至 1.947514 ms，增量超过 0.500 ms 门限 0.002096 ms。
 其中物理规划增量 0.4978 ms，逻辑规划增量 0.0020 ms。查询 CPU 降低 61.70 ms，
@@ -219,7 +219,7 @@ Unicode 第二轮总规划从 1.445418 增至 1.947514 ms，增量超过 0.500 m
 
 ## 代表输入复用组快照后的客户端复测
 
-在 11e4387d6fc 按原协议执行[两轮测量](acceptance/artifacts/alignment/a5_6_cse_client_v1/representative_columns.json)。
+在 11e4387d6fc 按原协议执行[两轮测量](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/representative_columns.json)。
 552 次采样的值、类型及列名均通过。最高采样温度为 61°C 和 60°C。与 input_slots.json
 对应侧相比，物理算子类型前序序列、扫描行数、行组数与缓冲池峰值一致，无溢写及临时目录占用。
 
@@ -239,7 +239,7 @@ Unicode 第二轮总规划从 1.445418 增至 1.947514 ms，增量超过 0.500 m
 
 ## 投影种子复用后的客户端复测
 
-在 9e240b5c03d 按原协议采集[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/projection_seed.json)。
+在 9e240b5c03d 按原协议采集[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/projection_seed.json)。
 552 次采样均通过值和列元数据校验，最高采样温度 63°C 和 61°C。各侧算子类型前序序列、
 扫描行数、行组数及缓冲池峰值与 representative_columns.json 对应侧一致。无溢写或临时目录占用。
 
@@ -259,7 +259,7 @@ Unicode 第二轮总规划从 1.445418 增至 1.947514 ms，增量超过 0.500 m
 
 ## 槽位映射合并后的客户端复测
 
-在 b9a1cc84af6 按原协议采集[两轮记录](acceptance/artifacts/alignment/a5_6_cse_client_v1/slot_direction.json)。
+在 b9a1cc84af6 按原协议采集[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/slot_direction.json)。
 552 次采样均通过结果与列元数据校验。最高采样温度分别为 61°C 和 59°C。
 各侧算子类型序列、扫描行数、行组数和缓冲池峰值与 projection_seed.json 对应侧一致，
 无溢写或临时目录占用。A 禁用共享，B 启用共享。
@@ -278,7 +278,7 @@ Unicode 第二轮总规划从 1.445418 增至 1.947514 ms，增量超过 0.500 m
 [工作量下降](gporca_alignment_a5_6_cse_planning_work.md#按属性传递方向构建槽位映射)尚未证明短查询相对开销改善。
 
 长串聚合本轮墙钟缩短 27.3% / 25.0%，历史两轮缩短 47.7% / 46.1%。
-[两版本逐算子中位数](acceptance/artifacts/alignment/a5_6_cse_client_v1/slot_direction_aggregate.tsv)
+[两版本逐算子中位数](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/slot_direction_aggregate.tsv)
 按 profile 前序位置从 0 编号，每侧各取 8 份，摘要为按文件名排序后连续拼接原始字节的 SHA-256。
 主要差异在 32768 行的 length(lower(s)) 投影。A 从 35.67 / 36.43 ms 降到 29.48 / 30.25 ms，
 B 从 17.55 / 17.67 ms 升到 21.01 / 21.23 ms。扫描均在 0.64–0.73 ms。
@@ -286,7 +286,7 @@ profile 与墙钟分开采集，版本间未交替运行。继续保留该差异
 
 ## 共享规则根条件后的客户端复测
 
-在 9af1bcbd99d 按本页协议获得[两轮结果](acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root.json)。
+在 9af1bcbd99d 按本页协议获得[两轮结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root.json)。
 552 次采样逐次验证返回值和列元数据，最高采样温度 61°C、59°C。各侧算子类型前序、
 扫描行数与行组数、缓冲池峰值与 slot_direction.json 对应侧相同，无溢写或临时目录占用。
 A 禁用共享，B 启用共享。两轮均未触发规划或墙钟回退预警。
@@ -300,7 +300,7 @@ A 禁用共享，B 启用共享。两轮均未触发规划或墙钟回退预警�
 | 单行长串过滤 | 0.432 / 0.448 | 1.459 → 1.869 | 1.457 → 2.013 |
 | Unicode 留出 | 0.433 / 0.454 | 128.587 → 65.601 | 128.783 → 65.543 |
 
-[按 ABBA 块拆分](acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root_blocks.tsv)
+[按 ABBA 块拆分](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root_blocks.tsv)
 复核两版各两轮的 samples.jsonl 摘要和采样次序后，去掉 A/A 窗口，按每块两个 B 的均值减两个 A 的均值，
 再取四块中位数。各项统一换算为毫秒，仅用于定位。上表仍按原协议比较两侧中位数。
 
@@ -309,13 +309,13 @@ A 禁用共享，B 启用共享。两轮均未触发规划或墙钟回退预警�
   两组的 planner.total_time 和 query.cpu_time 增量绝对值均小于 0.003。
   计时窗口分开采集，不能直接相减计算残差。下一步优先拆分候选发布后的物理规划和搜索，
   分别核对短串落选及过滤后共享胜出的情况。根预检减少工作单位，短查询相对开销仍未解决。
-- 两组重复聚合均达到墙钟改善阈值。[长串聚合逐算子对照](acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root_aggregate.tsv)
+- 两组重复聚合均达到墙钟改善阈值。[长串聚合逐算子对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/cse_root_aggregate.tsv)
   沿用上一节格式。计算投影本轮分别为 35.95 → 17.28 和 36.61 → 17.28 ms。
   前轮收益缩小未重现。不同版本未交替采样，不能归因于根条件。
 
 ## 聚合快照复用后的客户端复测
 
-在 7f963ed21d3 按本页协议完成[两轮复测](acceptance/artifacts/alignment/a5_6_cse_client_v1/aggregate_snapshot.json)。
+在 7f963ed21d3 按本页协议完成[两轮复测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_client_v1/aggregate_snapshot.json)。
 两轮 552 次采样均校验结果和列元数据，最高采样温度 60°C、59°C。逐轮复核 A/A 与 ABBA 次序，
 每个查询每侧的 8 份 profile 算子类型前序一致。A 关闭公共表达式共享，B 开启。下表单位为毫秒。
 

@@ -12,7 +12,7 @@ GPORCA 按实际物理阶段描述聚合工作。DuckDB 的普通哈希与完美
 
 完整 CBO 按准确测试名分九批执行 816 项，815 项通过、1 个原预算用例失败、0 项跳过。
 
-原 DISTINCT 与 AVG 验收仍在第 431 行和第 38 行失败，失败后的语句未计入覆盖。全量验证后快进同步了 RocksDB 源码、测试及存储文档。六个 CBO 构建目标预演无需重建，10 项运行文件及 29 份 GPORCA 参考一致。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_grouped_aggregate_startup_v1/result.json) · [同步校验](acceptance/artifacts/alignment/a6_grouped_aggregate_startup_v1/integration/result.json)
+原 DISTINCT 与 AVG 验收仍在第 431 行和第 38 行失败，失败后的语句未计入覆盖。全量验证后快进同步了 RocksDB 源码、测试及存储文档。六个 CBO 构建目标预演无需重建，10 项运行文件及 29 份 GPORCA 参考一致。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_aggregate_startup_v1/result.json) · [同步校验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_aggregate_startup_v1/integration/result.json)
 
 ## 串行普通哈希的首个 grouping set
 
@@ -24,4 +24,4 @@ GPORCA 按实际物理阶段描述聚合工作。DuckDB 的普通哈希与完美
 
 首批输出观测点还记录了全查询已完成的归并键查找。双线程普通布局的首批分别返回 2019 行。聚簇布局在首批前完成 2019 个查找，交错布局在常驻时观测到 8192 个原生查找，强制导出时观测到 4038 个导入查找。双线程计数包含同时完成的其他任务。单线程强制导出的两个布局在首批 2048 行前都完成 4096 个导入查找。归并启动成本还需区分必要分区和并行提前完成的工作。
 
-[实测数据](acceptance/artifacts/alignment/a6_hash_aggregate_first_output_v1/result.json) · [探针补丁](acceptance/artifacts/alignment/a6_hash_aggregate_first_output_v1/probe.patch)。在原生状态实测的探针上依次应用[键查找补丁](acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/probe.patch)及本轮补丁，使用相同的 Linux 共享库探针编译方式。
+[实测数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_aggregate_first_output_v1/result.json) · [探针补丁](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_aggregate_first_output_v1/probe.patch)。在原生状态实测的探针上依次应用[键查找补丁](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/probe.patch)及本轮补丁，使用相同的 Linux 共享库探针编译方式。

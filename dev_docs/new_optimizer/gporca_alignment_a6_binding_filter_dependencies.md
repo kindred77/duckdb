@@ -10,4 +10,4 @@ GPORCA 的 `CExpressionHandle::Attach` 直接以已有的表达式或组表达�
 
 完整 Q16 诊断的上下文工作从 138888 降至 136496，减少 2392。完整可选工作从 472329 降至 469937，必需工作为 305097。九项对照一致，包括逻辑图、规则触发、选定孩子的成本图、根计划和最终选择。两种剪枝模式仍耗尽原 300000 预算。
 
-全量 CBO 执行 819 项，818 项通过、1 个原预算用例失败、0 项跳过。[验收记录](acceptance/artifacts/alignment/a6_binding_filter_dependencies_v1/result.json)
+全量 CBO 执行 819 项，818 项通过、1 个原预算用例失败、0 项跳过。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_filter_dependencies_v1/result.json)

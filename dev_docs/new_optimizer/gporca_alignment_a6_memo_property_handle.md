@@ -1,6 +1,6 @@
 # Memo 表达式句柄与原生保证谓词读取
 
-状态：本只读性质接口切片已实现并通过所列验证；完整第1–6项继续开放。[结果及原始记录](acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)。
+状态：本只读性质接口切片已实现并通过所列验证；完整第1–6项继续开放。[结果及原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)。
 
 依据Task8第2项，对齐本地GPORCA CExpressionHandle附着GroupExpression、读取算子及孩子性质的职责，PatternLeaf继续指向组。MemoExpressionHandle借用已有冻结NativeOperatorSnapshot，使用组原始坐标及GetGroupSlotMapping提供输出和孩子布局，不重建可执行子树。它只提供逻辑读取，不混入固定CostContext的current/baseline统计。轻量布局元数据由既有性质服务复用，组依赖或回滚实例变化即撤销；即使冷读取也不复制算子。
 
@@ -14,7 +14,7 @@
 
 最终验证期间20540源码、10运行输入及3参考保持，原290份工作按字节保全，格式检查通过。单重负载、j1、双CPU亲和性、89°C守护，测试worker1/maxthreads2/retry0，无sanitizer。完整检查温度曾单次触及89°C，随后结束，未触发持续高温中断；后续编译和检查串行执行。混合工作区结果不代替独立提交树和整体审查。原SYSTEM SAMPLE不稳定记录继续保留，本次完整门通过不等于已解释该历史失败。
 
-[远程存储集成](acceptance/artifacts/alignment/a6_memo_property_handle_remote_integration_v1/result.json)无冲突：源码变化仅两份RocksDB测试，本批8份源码、10运行输入、3参考及原290份工作保持；六目标无需构建，合并后5项定向通过。完整CBO和原计划门数字保持上文纪元，不改写为合并后全量重跑。
+[远程存储集成](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_property_handle_remote_integration_v1/result.json)无冲突：源码变化仅两份RocksDB测试，本批8份源码、10运行输入、3参考及原290份工作保持；六目标无需构建，合并后5项定向通过。完整CBO和原计划门数字保持上文纪元，不改写为合并后全量重跑。
 
 ## 过滤性质按成员和槽位恢复
 

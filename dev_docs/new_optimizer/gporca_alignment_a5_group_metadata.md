@@ -24,7 +24,7 @@ TopKey 与压缩的联动还暴露了重复变换：压缩投影隔开已有剪�
 
 ## 验证
 
-[结果、身份与逐批原始证据](acceptance/artifacts/alignment/a5_group_metadata_v1/result.json)绑定 1082 源码/测试、10 运行文件与 28 参考文件。最终验证期间身份一致，原有 43 个工作区文件保留。中间诊断各自的源码纪元和范围保留；错误夹具与未成功的中间方案已单独标记，不充当行为 RED→GREEN 的证明。
+[结果、身份与逐批原始证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/result.json)绑定 1082 源码/测试、10 运行文件与 28 参考文件。最终验证期间身份一致，原有 43 个工作区文件保留。中间诊断各自的源码纪元和范围保留；错误夹具与未成功的中间方案已单独标记，不充当行为 RED→GREEN 的证明。
 
 | 检查 | 结果 |
 | --- | --- |
@@ -51,4 +51,4 @@ TopKey 与压缩的联动还暴露了重复变换：压缩投影隔开已有剪�
 
 ## 远程集成
 
-功能提交 `8217ea535c8` 后，远程已有六条 Rocks 存储提交，已正常无冲突合并。见[集成证据](acceptance/artifacts/alignment/a5_group_metadata_v1/integration.json)：26 个远程路径与冻结的 1082 源码/测试及本切片 13 个源码/测试路径均无交集；当前 Rocks 后端关闭，实际六目标命令图没有 Rocks 源文件或 include。合并后 1082/10/28 身份与已验证版本逐项相等，原有 43 文件保留，因此复用本切片验证，不宣称执行了 Rocks 后端检查。
+功能提交 `8217ea535c8` 后，远程已有六条 Rocks 存储提交，已正常无冲突合并。见[集成证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_group_metadata_v1/integration.json)：26 个远程路径与冻结的 1082 源码/测试及本切片 13 个源码/测试路径均无交集；当前 Rocks 后端关闭，实际六目标命令图没有 Rocks 源文件或 include。合并后 1082/10/28 身份与已验证版本逐项相等，原有 43 文件保留，因此复用本切片验证，不宣称执行了 Rocks 后端检查。

@@ -1,8 +1,0 @@
-src/include/duckdb/optimizer/cbo/native_operator_view.hpp
-src/optimizer/cbo/native_operator_view.cpp
-src/include/duckdb/optimizer/cbo/native_candidate_plan.hpp
-src/optimizer/cbo/native_candidate_plan.cpp
-src/include/duckdb/planner/operator/logical_join.hpp
-src/planner/operator/logical_join.cpp
-src/optimizer/cbo/native_filter_rules.cpp
-test/optimizer/cbo_rules.cpp

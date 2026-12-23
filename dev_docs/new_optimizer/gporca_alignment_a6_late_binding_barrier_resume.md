@@ -6,7 +6,7 @@
 
 交错测试在晚到绑定的孩子 Job 完成后、父组应用规则前改变 Memo。无关插入时根任务的执行次数由 5 降为 3，孩子探索仍为一次，绑定结果一致。补验含归并别名成员的父组时，按规范组证明成员身份，根任务同样从 5 次降为 3 次。修改可达孩子时仍执行两次孩子探索并读取新增绑定。全局规则的孩子也会再次探索，重新访问两个归并后的成员。44 项定向和相邻检查通过，0 跳过，涵盖串行饱和对照、阶段、归并、统计依赖、回滚和预算。
 
-Q16 完整搜索的九项候选图及成本对照一致，可选工作 361090→361101，必需工作 277446→277455。两种剪枝模式仍耗尽原 300000 产品预算。[运行结果](acceptance/artifacts/alignment/a6_late_binding_barrier_resume_v1/result.json)
+Q16 完整搜索的九项候选图及成本对照一致，可选工作 361090→361101，必需工作 277446→277455。两种剪枝模式仍耗尽原 300000 产品预算。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_late_binding_barrier_resume_v1/result.json)
 
 后续补齐了孩子依赖尚未派发的窗口。根组已列出晚到绑定时，无关插入仍导致它重新扫描成员。新增交错用例在首次让出 Group Job 后修改 Memo，稳定复现根任务执行 4 次。修复后为 3 次，孩子任务一次，绑定结果一致。尚未派发的孩子继续走正常依赖调度，已派发的孩子仍须有当前探索证明。Linux RelWithDebInfo 的规则、探索闭包、实现任务、阶段和客户端共 118 项通过，零跳过。该结果覆盖晚到绑定的调度边界，完整探索闭包及原预算门继续开放。
 
@@ -435,7 +435,7 @@ Memo 版本、逻辑修订和表达式总数。Promise 早于匹配器执行，�
 四种情况均要求根组到达 EXPLORED、合法性检查恰好一次、每个阶段不超额。
 
 含串行闭包对照、探索任务、统计、阶段及相邻回归共 529 项通过，零跳过。
-未插桩的 [72 条规划记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_member.tsv)
+未插桩的 [72 条规划记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_member.tsv)
 与修改前逐字节相同。该样本未注入中断，恢复行为由上述四组测试验证。
 
 ## 物理实现任务的预算恢复
@@ -465,7 +465,7 @@ GroupImplementationJob 和 ExpressionImplementationJob 从头遍历成员和孩�
 哈希碰撞链仍未分段，不据此承诺任意小额度都能完成。
 
 含实现、探索闭包、分阶段搜索、候选与统计的 532 项回归通过，零跳过。
-[72 条未中断的规划记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_member.tsv)
+[72 条未中断的规划记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/scan_member.tsv)
 与修改前逐字节一致，覆盖共享与剪枝开关组合。
 
 ## 物理模板工厂跨阶段续跑
@@ -588,12 +588,12 @@ c69a5846288 给每个组表达式加了一个向量。现在每个表达式只�
 常数时间。实现任务在当前子组依赖全部登记后更新游标。跨来源、逻辑成员、补偿算子和过期实现
 不能用作续读位置。已有 64 项顺序追加、尾部续读、拒绝无效位置、合组与失效测试。
 
-[探针](acceptance/artifacts/alignment/a6_origin_index/probe.cpp)在同组构造等价投影，交错登记实现。
+[探针](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_origin_index/probe.cpp)在同组构造等价投影，交错登记实现。
 每次按来源读取都与逐来源扫描全组的顺序校验值对照。分配跟踪仅统计构造期间全局标量
 operator new 请求的字节，按 delete 扣回，析构后必须归零。峰值涵盖整个测试对象，包括逻辑构造，
 不代表进程 RSS 或查询内存上限。计时关闭跟踪，发布计时从逻辑组就绪后开始，包含一次按来源遍历。
 
-[原始数据](acceptance/artifacts/alignment/a6_origin_index/measurement.tsv)每版预热一次，再按
+[原始数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_origin_index/measurement.tsv)每版预热一次，再按
 ABBA、BAAB 各跑一组，单进程单核串行，批前静置超过 60 秒。批前 32°C，批后 57°C，未热停。
 各进程取 9 轮中位数，下表为每版四个进程中位数。两版均用相同的 reldebug 构建配置。
 A 使用 c69a5846288 的头文件及动态库并定义 VECTOR_INDEX，B 使用本次头文件及动态库。
@@ -609,7 +609,7 @@ A 使用 c69a5846288 的头文件及动态库并定义 VECTOR_INDEX，B 使用�
 
 48 × 4 的纯遍历慢约 10%，但省去向量增长后发布加遍历快约 9%。256 × 4 少申请 768 次，
 按来源遍历约 21 微秒，同一库逐来源扫描全组约 7.9 毫秒。选择单 ID 存储，未测客户端加速。
-[校验脚本](acceptance/artifacts/alignment/a6_origin_index/verify.py)逐组检查分配次数、存活字节差值
+[校验脚本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_origin_index/verify.py)逐组检查分配次数、存活字节差值
 和峰值方向，耗时仅作观察。557 项回归通过，零跳过。72 条规划记录与 filter_capability.tsv 一致。
 
 将本节探针复制到 A 的同一相对目录。在各自源码目录执行编译命令，A 另加 `-DVECTOR_INDEX`。分别加载对应库。校验脚本在 B 中读取已提交的八轮数据。
@@ -732,8 +732,8 @@ Task 8.2 的 MemoExpressionHandle 在附加时通过 GetSlotMapping 判断输出
 逐段预算、唯一发布和执行结果检查。仍需单独验证超过一段的选择排序、大表达式树、
 换序映射和宽根候选构建。此次不关闭 Task 8.1、8.2 或 E1–E3。
 
-相邻回归 572 项通过，无跳过。对照 [原记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_capability.tsv)
-和[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)，
+相邻回归 572 项通过，无跳过。对照 [原记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_capability.tsv)
+和[本次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)，
 72 行中 production 有 16 行可选工作量减少 2–4，isolated 有 12 行生成工作量减少 2–3。
 其余字段均一致，包括候选数、剪枝数和选中成本。
 
@@ -780,8 +780,8 @@ Task 8.1、8.2 和 E1–E3 共用原生 CSE 规则。129、257 列投影把重�
   才移动计划与映射。恢复对象不持有调用栈中的检查回调或快照引用。
 - `[cbo_cse_resume]` 逐段检查预算、发布前的根成员数、最终唯一候选及其两列孩子投影。
   直接和分段两条路径都提取候选，逐列检查八行结果。573 项相邻回归通过，无跳过。
-- 对照[前次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)
-  与[本次记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_projection.tsv)，
+- 对照[前次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/handle_outputs.tsv)
+  与[本次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_projection.tsv)，
   72 行中 production 可选工作量和 isolated 生成工作量各有 6 行减少 1，其余字段相同。
 
 本例只要求少量标量根参与计数。密集的非叶根计数、共享位置选择、单个大表达式以及宽聚合
@@ -801,8 +801,8 @@ Task 8.1 和 E1–E3 的上一组宽输出只含两个标量根。把 128 列都
   外层已覆盖的内层位置不能再次共享，短路位置不能作为第一个求值点。
 - `[cbo_dense_cse]` 检查逐段预算、发布前根成员数、唯一候选和来源。直接生成和分段探索均
   只产生 1 或 64 个共享槽，逐列检查 128 个槽位引用和八行执行结果。574 项相邻回归通过，无跳过。
-- [旧记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_projection.tsv)与
-  [新记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/dense_projection.tsv)的 72 行中，
+- [旧记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_projection.tsv)与
+  [新记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/dense_projection.tsv)的 72 行中，
   production 可选工作量与 isolated 生成工作量各有两行减少 2、两行减少 4。其余字段一致。
 
 当前按投影根和等价类恢复，单个复杂根的深层遍历、长碰撞链和宽聚合仍需验证。
@@ -838,8 +838,8 @@ Task 8.1、8.2、E1–E3 共用投影与聚合的可恢复计数。原来聚合�
 - `[cbo_cse_wide_aggregate]` 覆盖 32 对 SUM 和 MAX，输入为 0 到 7，过滤条件为 i > 2。
   对照直接生成与分段探索，逐段检查预算和发布前的成员数，最终只有一个候选。
   逐项核对 FILTER、输出列数和执行值。无分组 SUM 为 5，偶数组为 2，奇数组为 3，MAX 均为 1。
-- 576 项相邻回归通过，无跳过。对照[旧记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/dense_projection.tsv)
-  和[新记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_aggregate.tsv)，
+- 576 项相邻回归通过，无跳过。对照[旧记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/dense_projection.tsv)
+  和[新记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/wide_aggregate.tsv)，
   72 行中 production 可选工作量与 isolated 生成工作量各有 6 行增加，增量 3、5、10 各两行。
   从路径重新访问代表表达式也计费。其余字段一致，未调整预算或成本。
 
@@ -906,7 +906,7 @@ Task 8.1、8.2 和 E1–E3 延伸到单棵树。原先可见性检查和易变�
 以 `d664422b08d` 为基线。函数、逻辑连接和普通运算符的孩子顺序与向量下标一致，路径解析可直接按下标读取并计费。
 聚合等仍按 ExpressionIterator 的顺序遍历。计数完成即释放树、偏移和哈希桶，减少与代表路径同时存活的数据。
 
-[探针与原始记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/) 中的 `resource_{memory,time}_{before,after}.tsv`
+[探针与原始记录](https://github.com/kindred77/duckdb/tree/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1) 中的 `resource_{memory,time}_{before,after}.tsv`
 覆盖嵌套深度 32–256、重复输出列 32–2048 和单函数参数 32–512，共 12 组。
 复测时在仓库根目录按专项资源限制串行运行 `bash dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/run_resource_probe.sh 新输出目录`，
 分别链接两版 reldebug 库，使用同一探针。此次库 SHA256 前缀分别为 `99739efff2d8` 和 `33f3c9fa5d0c`。
@@ -930,7 +930,7 @@ Task 8.1、8.2 和 E1–E3 延伸到单棵树。原先可见性检查和易变�
 父节点号不大于当前节点号，节点号或下标超出 uint32_t 时在转换前放弃本次 CSE。无共享类时释放索引。
 此界限覆盖普通标量出现位置，内联聚合 FILTER 的来源映射仍单独保存。路径还原仍需与深度成正比的时间。
 
-[资源记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/) 沿用上一节的探针和 12 组输入。
+[资源记录](https://github.com/kindred77/duckdb/tree/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1) 沿用上一节的探针和 12 组输入。
 基线为 f86af18ecaf 的 resource_memory_after.tsv，集成 cf44bd0e289 后的库 SHA256 前缀为
 `8d6f8283c6e1`，结果见 resource_memory_links.tsv 和 resource_time_links.tsv。
 两种分析预算下 24 行工作量、阶段数、等价类数逐项相同，返回时存活字节均下降，释放后均为零。
@@ -956,7 +956,7 @@ uint32_t，超限则放弃本次优化，因此两个计数可安全使用同一
 计数阶段和收集阶段共用当前算子的查找缓冲区，结果与待改写路径不引用该缓冲区。
 
 沿用前两节的分配探针，在 523eaae2f53 上应用本次修改，库 SHA256 前缀为 `253173be58eb`。
-[检查脚本](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/verify_resource_memory.py) 默认检查同目录的
+[检查脚本](../../scripts/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/verify_resource_memory.py) 默认检查同目录的
 `resource_memory_compact.tsv`，也可传入同构建配置下新生成的 memory.tsv。用旧 links 记录作负例可检出宽参数峰值回退。
 
 | 直接分析 | 完整路径峰值 | 父索引峰值 | 本次峰值 | 父索引至本次的分配次数 |
@@ -976,7 +976,7 @@ FILTER 来源和根工作量。单根预付完成后开始重写，消费每个�
 所有根完成时要求选中路径已清空。prepared 接管候选后释放剩余分析和投影状态，继续按原预算复核
 Memo 输入、恢复输出映射和登记。若将来在根内加入中断点，须同时保存根内重写进度或回滚已消费路径。
 
-[搜索探针和两版原始记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/) 以 bdc6a6193b8 为基线。
+[搜索探针和两版原始记录](https://github.com/kindred77/duckdb/tree/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1) 以 bdc6a6193b8 为基线。
 库 SHA256 前缀为 `26489a21b390` 和 `7e9df18afaa9`，探针为 `935ce5d2c0d4`。
 运行 run_resource_probe.sh 后，将输出目录的 memory.tsv 和 search.tsv 依次传给 verify_resource_memory.py。
 搜索模式在 Memo 输入和搜索器建好后，从首次 Explore 开始跟踪当前线程普通 new，直到搜索器和 Memo 销毁。
@@ -1649,7 +1649,7 @@ native_filter_output_columns 的常规路径沿用冻结绑定分析。原来每
 21 项、相邻回归 651 项分别通过，零跳过。
 
 合入前首轮 72 行与 wide_aggregate.tsv 相同。合入 SUM 改写匹配更新后，
-[最终规划结果](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/sum_eligibility.tsv)
+[最终规划结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/sum_eligibility.tsv)
 中 repeated_aggregate、unique_aggregate、unicode_holdout 的 12 行 production 记录仅第 5、6 列变化，
 可选工作减少 43 或 46 单位，必需工作减少 1 单位。其余 60 行逐字节一致。保留原始基线和预算门。
 
@@ -1717,7 +1717,7 @@ native_filter_output_columns 的常规路径沿用冻结绑定分析。原来每
 `[cbo_output_index]` 在 STOP_SEARCH 与 THROW 下先查 128 列投影的首列，随后每次只给一个单位查末列。
 旧实现都仅暂停两次。现在与回查倒数第二列相比，末列恰好多出 127 个单位。专项 15 项、相关回归
 22 项、相邻回归 654 项通过，零跳过。原预算下的
-[规划结果](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_output_index.tsv)
+[规划结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/filter_output_index.tsv)
 与 sum_eligibility.tsv 对照 72 行，仅 12 行 production 的 optional_work 各加 1，其他字段一致。
 
 ## 关闭上拉后的约束读取

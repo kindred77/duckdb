@@ -103,5 +103,5 @@
 - 专项验证从临时副本提取已实现的 13 个 matcher/候选用例，使用当前 CMake 编译参数编译，并与改名后的共享库及 Memo/调度器测试重新链接。过程不改源文件，不添加跳过宏，不覆盖标准 unittest 二进制。
 - 执行了定向格式化、`git diff --check` 及旧函数调用扫描；未重跑全库默认测试集。
 
-[构建日志](acceptance/artifacts/naming_linux/build.log)、[共享库日志](acceptance/artifacts/naming_linux/shared_build.log)、[专项测试日志](acceptance/artifacts/naming_linux/cbo_tests.log)、[专项验证脚本](acceptance/artifacts/naming_linux/verify_implemented.py)。
+[构建日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/naming_linux/build.log)、[共享库日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/naming_linux/shared_build.log)、[专项测试日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/naming_linux/cbo_tests.log)、[专项验证脚本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/naming_linux/verify_implemented.py)。
 从仓库根目录重新构建上述目标后，可运行该脚本；临时对象和测试程序位于 `/tmp/cbo-naming`。

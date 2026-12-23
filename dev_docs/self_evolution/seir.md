@@ -19,7 +19,7 @@ SEIR（SelfEvolution IR）就是 Program 内的声明式 Suboperator 图。它�
 
 ## 单区域回归与重测
 
-Windows x64，MSVC Release，源码 26ae195aa7c 加本次修改。沿用[双入口实验](llvm_filter.md)中的构建和输入，关闭实验 CBO，单线程。开启 LLVM 时每轮 9,058 项断言通过。关闭 LLVM 后构图和校验仍执行，7,374 项断言通过。首次运行受同期桌面负载影响，仅用于正确性。确认 IDEA 与编译任务退出后，在独立进程重跑同一份 LLVM 测试包，保留[两轮原始记录](seir_samples.csv)。
+Windows x64，MSVC Release，源码 26ae195aa7c 加本次修改。沿用[双入口实验](llvm_filter.md)中的构建和输入，关闭实验 CBO，单线程。开启 LLVM 时每轮 9,058 项断言通过。关闭 LLVM 后构图和校验仍执行，7,374 项断言通过。首次运行受同期桌面负载影响，仅用于正确性。确认 IDEA 与编译任务退出后，在独立进程重跑同一份 LLVM 测试包，保留[两轮原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/seir_samples.csv)。
 
 每轮同进程、八次交错测量，下表为 domain=2 的 ns/输入行中位数。
 

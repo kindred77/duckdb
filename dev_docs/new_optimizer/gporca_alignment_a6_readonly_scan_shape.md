@@ -8,4 +8,4 @@ GPORCA 的 `CExpressionHandle` 从附着的 Memo 表达式读取算子及已派�
 
 20 步单并发构建、51 项 CBO 定向及相邻检查、147 项默认优化器关系统计与过滤检查通过。冷读取的过滤表达式复制从 1 次降至 0 次，列统计回调验证已读到基数回调对同一份临时绑定状态的更新，冻结绑定保持原值。完整 CBO 分九批执行 803 项，802 通过、0 跳过，唯一失败为原预算门。
 
-完整搜索的九项诊断对照一致，成本 DAG 差异为零，可选工作保持 476455，必需工作从 305217 降至 305203。两种剪枝模式仍耗尽原 300000 预算。原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入、16 份参考及原有 290 项内容保持。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_readonly_scan_shape_v1/result.json)
+完整搜索的九项诊断对照一致，成本 DAG 差异为零，可选工作保持 476455，必需工作从 305217 降至 305203。两种剪枝模式仍耗尽原 300000 预算。原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入、16 份参考及原有 290 项内容保持。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_readonly_scan_shape_v1/result.json)

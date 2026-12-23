@@ -30,7 +30,7 @@ SearchStage 新增可选 cost_threshold。未设置时不改变既有默认策�
 首轮构建因 Catch 不支持未括起的连写比较而失败，修正测试表达式后才运行上述功能 RED；编译错误不计功能失败。
 另验查询总额度 0 与有/无 seed 的四组合，以及实际回调修改调用方目标、成本恰等于目标时的冻结与包含边界。
 
-[结果](acceptance/artifacts/alignment/a5_5_cost_threshold_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_5_cost_threshold_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_cost_threshold_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_cost_threshold_v1/identity.json)。
 新增四项定向测试 **4/4、0 跳过、2 秒**；阶段序列及产品入口相邻回归 **39/39、0 跳过、14 秒**，计数重叠。
 156 份相关源码/测试、7 运行文件、21 参考在相邻门前后相同，原有 43 份工作文件保留；范围格式和 diff 检查通过。
 本次成本目标仅显式设置时消费，默认未设置；定向与相邻覆盖实际控制路径和产品消费者，因此不重复完整 CBO、默认/配置或性能门。

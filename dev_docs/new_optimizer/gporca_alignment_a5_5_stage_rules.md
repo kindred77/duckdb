@@ -41,7 +41,7 @@ Engine 在任何任务/回调前复制整个阶段序列，验证全部阶段和
 - 记录的有效位图与实际事件一致；最终 winner 的统计版本有效，查询总预算未重置或耗尽。
 - 无效 RuleId、未知 RuleId、重复 RuleId 和同一 ID 改换策略均拒绝；后续阶段无效也不能先运行第一阶段。
 
-[结果](acceptance/artifacts/alignment/a5_5_stage_rules_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_5_stage_rules_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_rules_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_rules_v1/identity.json)。
 最终两项定向通过、0 跳过、1 秒；完整当前 CBO **594/594、0 跳过、114 秒**，计数重叠。
 156 份相关源码/测试、7 运行文件、20 参考在完整门前后相同，原有 43 份工作文件保留；范围格式及 diff 检查通过。
 本次修改通用 Engine/MemoSearch 与阶段接口，旧 589 门早于本次核心及 CTE Sort 修复，因此需要当前完整门；该门已包含相邻阶段、上下文、规则、取消和重入检查，没有重复一轮相邻标签。

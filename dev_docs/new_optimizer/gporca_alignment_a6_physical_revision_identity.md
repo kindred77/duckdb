@@ -1,6 +1,6 @@
 # 物理配方与 Memo 回滚状态身份
 
-状态：本切片实现及所列验证完成，完整第1–6项继续开放。[结果及原始证据](acceptance/artifacts/alignment/a6_physical_revision_identity_v1/result.json)。本项承接已提交的Memo状态身份修复，不重复其探索/请求登记工作。
+状态：本切片实现及所列验证完成，完整第1–6项继续开放。[结果及原始证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_physical_revision_identity_v1/result.json)。本项承接已提交的Memo状态身份修复，不重复其探索/请求登记工作。
 
 原生物理候选服务只观察数字Memo版本，配方也只记录该版本。只读插入观察者在前两个临时节点已加入时取得真实seed配方，然后拒绝第三节点；随后提交语义合法的另一候选，使数字版本相同、逻辑revision不同。旧配方所指表达式已不存在，GetRecipe仍接受它，provider版本仍为2。两处实际RED已转绿；最初移动参数编译错误和孩子快照布局错误均保留，不计作缺陷复现。观察者只取得配方，不插入物理Memo。
 
@@ -16,4 +16,4 @@
 
 静态核对另见StagedFilter和TopKey包装器在委托底层终结器前读取子计划；完整回调前置生命周期保护仍需实际调用反例与统一审计，不由本项两个配方RED代替。其余生命周期、原生性质接口、CTE模式、工作量模型、全族迁移和第6项覆盖继续按统一清单推进。
 
-实现提交`d98823cf964`，正常合入远程`f40870d6ee5`形成`49c18e5f128`。[集成核对](acceptance/artifacts/alignment/a6_physical_revision_identity_remote_integration_v1/result.json)确认仅七项Rocks源码变化，本切片三项源码、10运行文件及12参考不变，原有290项内容保留，六目标无需重建；保留上述冻结验证，不将其记为独立提交树验证。
+实现提交`d98823cf964`，正常合入远程`f40870d6ee5`形成`49c18e5f128`。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_physical_revision_identity_remote_integration_v1/result.json)确认仅七项Rocks源码变化，本切片三项源码、10运行文件及12参考不变，原有290项内容保留，六目标无需重建；保留上述冻结验证，不将其记为独立提交树验证。

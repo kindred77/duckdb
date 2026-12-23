@@ -1,4 +1,0 @@
-test/optimizer/cbo_physical_candidates.cpp
-src/include/duckdb/optimizer/relation_properties.hpp
-src/optimizer/relation_properties.cpp
-src/optimizer/cbo/physical_candidate.cpp

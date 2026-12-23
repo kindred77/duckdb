@@ -33,7 +33,7 @@ Native provider 仅返回要求数据；控制流仍由 `ExpressionOptimizationJ
 
 ## 验证
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_reoptimization_v1/identity.json)。
 
 - 初始两测试复现五处失败：四种正常预算组合没有重优化方案，混合图没有被拒绝；实现后通过。
 - 零/正常预算 × 剪枝开关 × 单/双 consumer × 普通/序列 producer 共 16 组合，各固定根执行三次，共 48 次。

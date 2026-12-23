@@ -6,4 +6,4 @@ GPORCA 的 `CJobGroupExploration::EevtExploreChildren` 在检查剩余成员后�
 
 现有回归补上 Group 任务次数断言，旧实现得到 3 次，修复后为 2 次；全局规则和可达孩子变化仍触发重验。构建以单作业完成，规则、探索 Job、探索闭包、调度和 Memo 共 87 项通过、0 跳过，温度监控未触发中止。
 
-Q16 完整搜索诊断的九项对照一致，活跃 Memo 均为 126 组和 215 个表达式，选中计划成本均为 164.991455078125。可选工作从 366638 增至 366651，其中上下文检查增加 14、调度减少 1；必需工作从 279242 降至 279241。原 300000 门在两种剪枝模式下均耗尽且未完成搜索。完整探索生命周期和原预算验收继续开放。[运行结果](acceptance/artifacts/alignment/a6_group_exploration_drain_completion_v1/result.json)
+Q16 完整搜索诊断的九项对照一致，活跃 Memo 均为 126 组和 215 个表达式，选中计划成本均为 164.991455078125。可选工作从 366638 增至 366651，其中上下文检查增加 14、调度减少 1；必需工作从 279242 降至 279241。原 300000 门在两种剪枝模式下均耗尽且未完成搜索。完整探索生命周期和原预算验收继续开放。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_exploration_drain_completion_v1/result.json)

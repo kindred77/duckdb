@@ -1,6 +1,6 @@
 # S2 / S3 实施跟踪
 
-2026-12-09当前状态：S2/S3当前Windows实现、定向验收和独立整体审查修复完成，见[报告](acceptance/storage_s2_s3_review.md)与[S3验收](acceptance/storage_s3.json)。审查的三项持久化/预算问题均已RED→GREEN。最后组合131项通过，唯一新增测试的ID预留基线窗口修正后定向1项（5个section）通过；产品源码未变，不冒称一次132全绿。继续S4→S5→S6，整个专项及目标不结束。Linux、真实进程崩溃、SQL接入、维护/资源稳态和S7性能不属于本阶段已验收结论。
+2026-12-09当前状态：S2/S3当前Windows实现、定向验收和独立整体审查修复完成，见[报告](acceptance/storage_s2_s3_review.md)与[S3验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3.json)。审查的三项持久化/预算问题均已RED→GREEN。最后组合131项通过，唯一新增测试的ID预留基线窗口修正后定向1项（5个section）通过；产品源码未变，不冒称一次132全绿。继续S4→S5→S6，整个专项及目标不结束。Linux、真实进程崩溃、SQL接入、维护/资源稳态和S7性能不属于本阶段已验收结论。
 
 2026-12-08；活跃。用户最新目标扩展为按优先级持续完成至S6；当前先完成S3，再按[存储计划](storage_plan.md)进入S4、S5、S6。当前分支原地、小批提交并push。起点57bfa753499；S1三项已完成，不重跑无关full、不启用sanitizer。
 
@@ -22,7 +22,7 @@ S3本阶段提供S4可直接消费的内部事务状态；完成后继续S4 SQL�
 
 2026-12-09 S3审查修复最终验证范围：三项发现均已完成对应行为RED，I1/I2已绿色归档，I3初步47项相关通过；补入前语句占用预算和实际计数正向控制后，冻结修复进行一次S2/S3组合验收。影响面为公共主键编码合同、整个Base/Delta元数据Reservation、事务Stage与读目标生成，超过存储领域10%；单独47项未覆盖native facade、真实WAL故障、全部元数据规模/页codec与协议调用边界，因此复用此前128项组合范围并补新增tags。旧128项对应修复前源码，不能证明本次公共预算/编码变化；不重复旧ABBA性能实验，不执行全库SQL full或sanitizer。构建shell、test及两个迁移bundle，合并远端CBO接线提交后的实际源码同批验证。任何FAIL保留现场修复，不机械重跑整批。
 
-- S2当前Windows实现和定向验收完成：共享列页codec、Base v1文件读写、投影/绝对rowset范围、持久化/私有owner和资源边界均已实现。详见[S2验收](acceptance/storage_s2.json)。S2/S3组合独立整体审查在S3结束时进行，不把本阶段定向测试冒充最终整体审查。
+- S2当前Windows实现和定向验收完成：共享列页codec、Base v1文件读写、投影/绝对rowset范围、持久化/私有owner和资源边界均已实现。详见[S2验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s2.json)。S2/S3组合独立整体审查在S3结束时进行，不把本阶段定向测试冒充最终整体审查。
 - S3当前Windows阶段完成，目标保持持续推进至S6；S4接入SQL仍待实施，内部facade不代表SQL后端已可用。
 
 ## S2 / S3 接口衔接决定
@@ -78,7 +78,7 @@ WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IO
 
 构建影响：port_win.h为native Rocks公共平台头，需按真实Ninja依赖闭包重编Windows native库（重型-j8/link2）；这是必要构建，不是full测试的理由。定向验证新Windows边界、两个真实WAL故障、既有Rocks/Shared LZ4/Base/事务及相邻原生控制即可；本批不启动数据库full或sanitizer。
 
-本批构建实际583步/267秒完成；Windows/WAL四项全部通过，随后120项组合回归通过，见[WAL检查点](acceptance/storage_s3_wal_checkpoint.json)。保留现场的三份proof：before-append事务2重开REJECTED/version0且blocked_appends=1；after-durable-sync事务2重开COMMITTED/version2且durable_sync_errors=1；Native manager事务1重开COMMITTED/version1且durable_sync_errors=1，原回调返回UNKNOWN和同一ID。两个故障点的可见状态及Base保留符合合同。此处已补真实native IOStatus错误证据，目录持久化、元数据规模/所有权审计和整体review仍为S3活跃必要门，S4—S6继续按原计划接续。
+本批构建实际583步/267秒完成；Windows/WAL四项全部通过，随后120项组合回归通过，见[WAL检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3_wal_checkpoint.json)。保留现场的三份proof：before-append事务2重开REJECTED/version0且blocked_appends=1；after-durable-sync事务2重开COMMITTED/version2且durable_sync_errors=1；Native manager事务1重开COMMITTED/version1且durable_sync_errors=1，原回调返回UNKNOWN和同一ID。两个故障点的可见状态及Base保留符合合同。此处已补真实native IOStatus错误证据，目录持久化、元数据规模/所有权审计和整体review仍为S3活跃必要门，S4—S6继续按原计划接续。
 
 新增3项原生接口测试RED0/3后转绿；56项存储控制及116项组合回归通过（s3-native-transaction-green、s3-facade-checkpoint-native）。这些测试在真实DuckDB Context/MetaTransaction旁调用manager回调，覆盖只读零写、提交收据、回滚/租约释放、冲突状态、外来owner及漏登记写标志拒绝。尚未注册StorageExtension，也没有宣称普通SQL已通过该后端；真正ATTACH/catalog/SQL接线属于接续S4。当前仍须完成S3的WAL故障、目录持久化/规模预算审计及整体review，再继续S4—S6。
 
@@ -86,15 +86,15 @@ WAL故障取证进行中：真实FSWritableFileWrapper在Append前持续返回IO
 
 2026-12-09正向替代实现：保留原生forward迭代。首次值立即解码；后续覆盖值使用原生BufferAllocator持有编码页，每个目标槽只持最终候选，完全被覆盖的页立即释放；末尾按仍被引用的页分组解码。候选槽/对象/最终分组按每读取行384字节计入既有有界metadata owner，编码载荷由宿主实际分配记账，不重复Reserve。候选只在有覆盖时分配；单版本读取继续原生正向迭代和即时解码。不存在逐查询/类型分支，四类型共用codec/scatter，逻辑ID/版本/范围及单catalog事务合同不变；未来分布式仍由每个tablet范围的本地scan执行，候选不进入跨节点计划。新增`delta_deferred_peak_bytes`仅表示同时保留的候选编码载荷，不冒称RSS。首次RED为9页而非期望2页；实现后29项通过，ABBA×3热点153.342→52.283µs、解码589905→131090字节、scatter9→2，单版本30.320→29.828µs。部分页被覆盖/全部页被覆盖/NULL/提交后读取新增用例先RED（scatter9而非6），随后启用`delta_defer_overwrites=true`默认继续验收；false为一行回退。此前逆向迭代及其旧开关已删除，历史负收益证据保留；这是替换失败实现路径，不否定已证方向。当前尚待默认路径组合/容量验证与最终整体review。
 
-默认正向延迟解码已通过128项组合（0跳过）；随后仅增加资源测试与峰值断言，3项热点/部分覆盖/资源测试通过。128次更新的同一行读取访问130条记录，但只解码/复制2次，候选编码峰值不超过65545字节；输出释放后宿主用量回到读取前基线。最终当前二进制ABBA×3热点150.578→51.952µs（2.90x内部供数），单版本29.287→29.761µs，与首轮-1.6%相反方向，本轮+1.6%落在样本变化范围，未证明可归因超噪声退化；不宣称单版本提升或精确RSS下降。全部24行CSV/源码与二进制身份见[正向检查点](acceptance/storage_s3_forward_checkpoint.json)。主体运行时必要证据已补，S2/S3整体独立审查仍为完成门，未勾选S3完成。最新构建包含已合入的CBO child statistics/admission代码，不追认旧检查点测试到新源码。
+默认正向延迟解码已通过128项组合（0跳过）；随后仅增加资源测试与峰值断言，3项热点/部分覆盖/资源测试通过。128次更新的同一行读取访问130条记录，但只解码/复制2次，候选编码峰值不超过65545字节；输出释放后宿主用量回到读取前基线。最终当前二进制ABBA×3热点150.578→51.952µs（2.90x内部供数），单版本29.287→29.761µs，与首轮-1.6%相反方向，本轮+1.6%落在样本变化范围，未证明可归因超噪声退化；不宣称单版本提升或精确RSS下降。全部24行CSV/源码与二进制身份见[正向检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3_forward_checkpoint.json)。主体运行时必要证据已补，S2/S3整体独立审查仍为完成门，未勾选S3完成。最新构建包含已合入的CBO child statistics/admission代码，不追认旧检查点测试到新源码。
 
 热点Delta审计仍活跃：新增真实解码页数/字节与scatter值数计数，64KiB字符串经过8次更新的读取先RED（实际9页，期望1页）。按键从新到旧遍历、事务私有overlay优先后，热点及NULL/旧快照/读己之写均正确，29项定向通过。保留同一测试进程ABBA×3、每形态8次预热/256次读取与单版本对照CSV：热点中位151.745µs→34.554µs，解码589905→65545字节，scatter9→1；单版本对照30.217µs→31.768µs，约5.13%退化，各组有同向证据。测试数据、日志与分析保留在`s3-hot-delta-abba*`。因此`StorageOptions.delta_latest_first=false`仍为默认，反向迭代只供受控取证，不能按热点收益掩盖对照退化；不声称RSS精确下降或整查询4.39倍。该方向的解码/复制收益已证，不能因这一实现的逆向迭代代价否定方向。下一候选是复用原生正向迭代，对被覆盖值延迟解码并用有界owner只保留最终候选，需先证明单版本保底不退化及热点临时内存有界。它仍是S3必要审计，不转移成S7已完成项，也不关闭S3。
 
-保持forward默认的最终构建后，38项存储/事务/facade/WAL/Windows控制通过；同一当前二进制显式切换两侧的第二次ABBA仍复现热点150.841→35.092µs、单版本29.868→32.127µs（约7.57%退化），因此不是以第一次噪声任意搁置。先前127项组合属于切回默认之前的源码，不追认为当前127项通过。见[热点审计证据](acceptance/storage_s3_hot_delta_checkpoint.json)，包含当前源码/二进制身份与全部24行计数和计时。不再重复未受影响协议回归或full。
+保持forward默认的最终构建后，38项存储/事务/facade/WAL/Windows控制通过；同一当前二进制显式切换两侧的第二次ABBA仍复现热点150.841→35.092µs、单版本29.868→32.127µs（约7.57%退化），因此不是以第一次噪声任意搁置。先前127项组合属于切回默认之前的源码，不追认为当前127项通过。见[热点审计证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3_hot_delta_checkpoint.json)，包含当前源码/二进制身份与全部24行计数和计时。不再重复未受影响协议回归或full。
 
 元数据规模审计：检索SnapshotCore、StorageSnapshot/Transaction、ReadData、PreparedWriteBatch及DuckDB现有外部catalog入口，确认原生Rocks snapshot已经提供按需读取的一致版本，当前问题来自适配层强制遍历全库。新增16表/8KiB快照预算用例已RED（`s3-metadata-scale-red`），目标是让开启事务和访问单表不依赖全库元数据总量。复用既有native snapshot与有界Reservation，改为按表/tablet惰性加载；枚举只返回有界ID集合，不填充全部对象缓存。快照仍注册提交版本水位，供S6保护尚未惰性读取的历史Base，不能只依靠已加载文件pin。当前未引入FE或第二套元数据权威。
 
-元数据检查点已转绿：16表用例先0通过/1失败；宽表容量用例在建表准入缺失处失败；8个Base文件的manifest用例在Prepare未拒绝处失败。现在按需加载同native snapshot下的表/tablet，按解码对象/校验节点/副本预算计费；建表在分配校验树和私有schema副本前准入，Prepare在发布前校验新增manifest可读容量。原有两个1KiB紧预算fixture改为2KiB，以容纳真实解码schema；PK长度相应300→700、1100→2200，保留值扫描成功/目标副本超限、持久目标不可读拒绝的原断言。提交冲突所需原版本信息在锁外准备为有界fence向量，锁内只读最新权威版本，不重新加载快照缓存。最终源码126项组合通过、0跳过，见[元数据检查点](acceptance/storage_s3_lazy_metadata_checkpoint.json)。测试包装器一次因复用历史日志名而未保存新结果，历史日志未覆盖，改用唯一名称重新取得上述证据；不以丢失结果的执行宣称通过。热点Delta临时内存审计及S2/S3整体review仍活跃。
+元数据检查点已转绿：16表用例先0通过/1失败；宽表容量用例在建表准入缺失处失败；8个Base文件的manifest用例在Prepare未拒绝处失败。现在按需加载同native snapshot下的表/tablet，按解码对象/校验节点/副本预算计费；建表在分配校验树和私有schema副本前准入，Prepare在发布前校验新增manifest可读容量。原有两个1KiB紧预算fixture改为2KiB，以容纳真实解码schema；PK长度相应300→700、1100→2200，保留值扫描成功/目标副本超限、持久目标不可读拒绝的原断言。提交冲突所需原版本信息在锁外准备为有界fence向量，锁内只读最新权威版本，不重新加载快照缓存。最终源码126项组合通过、0跳过，见[元数据检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3_lazy_metadata_checkpoint.json)。测试包装器一次因复用历史日志名而未保存新结果，历史日志未覆盖，改用唯一名称重新取得上述证据；不以丢失结果的执行宣称通过。热点Delta临时内存审计及S2/S3整体review仍活跃。
 
 目录持久化检查点：新增3项 `[rocks_native_durability]` 测试先得到0通过/3失败，接入后与WAL故障及Windows边界共7项通过。通过现有CompositeEnvWrapper包装原生FileSystem的Directory，目录同步同时执行宿主DirectorySync，保留传入Env的线程/时钟与故障注入行为；覆盖Fsync及FsyncWithDirOptions，不将Windows原生空实现当作持久化证明。初始化目录同步失败保留现场；Flush失败阻断新事务，已确认COMMITTED收据不改写。当前源码构建成功，`s3-directory-checkpoint-native` 123项组合回归通过、0跳过。未执行full/sanitizer，未新增真实断电证据。S3元数据规模/临时所有权审计与整体review仍未完成。
 

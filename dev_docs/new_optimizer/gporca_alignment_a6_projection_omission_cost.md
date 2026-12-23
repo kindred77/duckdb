@@ -14,7 +14,7 @@ RED 在零/正常预算下观察到六项真实断言失败：物理投影数为
 
 ## 当前验证与剩余门
 
-[结果与源码身份](acceptance/artifacts/alignment/a6_projection_omission_cost_v1/result.json)、[两纪元原始证据](acceptance/artifacts/alignment/a6_projection_omission_cost_v1/README.md)。七份相关源文件通过官方格式检查。
+[结果与源码身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_projection_omission_cost_v1/result.json)、[两纪元原始证据](acceptance/artifacts/alignment/a6_projection_omission_cost_v1/README.md)。七份相关源文件通过官方格式检查。
 
 | 验证 | 结果 |
 | --- | --- |

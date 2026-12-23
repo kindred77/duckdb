@@ -1,6 +1,0 @@
-src/include/duckdb/optimizer/column_lifetime_analyzer.hpp
-src/optimizer/column_lifetime_analyzer.cpp
-src/include/duckdb/planner/operator/logical_join.hpp
-src/planner/operator/logical_join.cpp
-src/optimizer/cbo/native_filter_rules.cpp
-test/optimizer/cbo_rules.cpp

@@ -19,7 +19,7 @@ GPORCA 的 `CPhysicalCTEProducer` 负责向孩子传递要求，consumer 的属�
 
 ## 验证范围
 
-最终定向 **3 项**、相邻 **55 项通过，0 跳过**（计数重叠，12 秒）。验证期间相关 123 份源码、7 份运行文件、13 份参考指纹一致，原有 43 份工作文件保留；见[验证证据](acceptance/artifacts/alignment/a5_4_cte_execution_v1/result.json)。首个实际 CTE 服务 RED 为 3 项测试、9 处失败事件（含 2 处未捕获的缺少服务异常），与前述夹具错误分开记录。
+最终定向 **3 项**、相邻 **55 项通过，0 跳过**（计数重叠，12 秒）。验证期间相关 123 份源码、7 份运行文件、13 份参考指纹一致，原有 43 份工作文件保留；见[验证证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_execution_v1/result.json)。首个实际 CTE 服务 RED 为 3 项测试、9 处失败事件（含 2 处未捕获的缺少服务异常），与前述夹具错误分开记录。
 
 - 默认去相关化后的 LATERAL 查询，包含重复外层键、NULL、空列表与列表内 NULL；HASH/NL 两种固定算法分别核对完整 8 个元组，绑定器销毁后同一物理根执行三次。
 - CTE 工作表与扫描引用保持同一 owner，全部 Join 均保持指定内核，未选算法不会被旧规划器重新选入。

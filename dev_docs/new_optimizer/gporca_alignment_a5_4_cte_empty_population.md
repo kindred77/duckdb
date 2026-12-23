@@ -25,7 +25,7 @@
 | 所有权 | 结果与预备图释放后 BufferManager 回到固定图创建前基线；独立 oracle 在基线与 collector 安装前创建 |
 | 旧辅助函数合同 | 默认源人口仍为 200000；未知统计标记和严格已知内存拒绝沿用既有检查 |
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_empty_population_v1/identity.json)。
 新测试首次实际行为运行 **1/1、0 跳过、1 秒**；既有 CTE 联动 **37/37、0 跳过、13 秒**，范围不重叠，共 38 项。
 159 份相关源码/测试、7 运行文件、21 参考在验证前后相同，原有 43 份工作文件保持；范围格式与 diff 检查通过。
 相对 A5.5 验收纪元只改变本测试源码及 test bundle；没有新生产缺陷、生产修改或功能 RED。

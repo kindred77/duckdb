@@ -20,10 +20,10 @@ S2 阶段退出门已通过；S3、S4 尚未验收。以下仅证明规则与逻
 
 ## 已执行验证
 
-- 先前注册/traits/标量切片：标准 `[cbo]` 63 用例 / 736 断言；完整默认回归 9347 passed、218 require skipped、19 partially skipped，131 秒，退出 0。范围和源码/二进制指纹见 [registry_verification.json](artifacts/s2/registry_verification.json)。
-- 原生聚合服务：3 新用例 / 49 断言；从 12 个既有 SQL 文件精确登记运行，11 完成、1 require tpcds skipped，2725 断言，另有 2 个既有 mode skip；见 [文件清单](artifacts/s2/aggregate_native_tests.txt) 与 [运行日志](artifacts/s2/aggregate_native_green.log)。
-- 最新 CBO 专项：70 用例 / 821 断言全部通过，包含多节点提交的真实取消与内部错误回滚；见 [candidate_plan_green.log](artifacts/s2/candidate_plan_green.log)。
-- 前一切片默认回归：9354 passed、218 require skipped、19 partially skipped，164 秒，退出 0，运行期间源码/二进制未变化。状态和指纹见 [candidate_plan_verification.json](artifacts/s2/candidate_plan_verification.json)，不能复用此前切片的默认回归来证明当前版本。
+- 先前注册/traits/标量切片：标准 `[cbo]` 63 用例 / 736 断言；完整默认回归 9347 passed、218 require skipped、19 partially skipped，131 秒，退出 0。范围和源码/二进制指纹见 [registry_verification.json](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s2/registry_verification.json)。
+- 原生聚合服务：3 新用例 / 49 断言；从 12 个既有 SQL 文件精确登记运行，11 完成、1 require tpcds skipped，2725 断言，另有 2 个既有 mode skip；见 [文件清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s2/aggregate_native_tests.txt) 与 [运行日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s2/aggregate_native_green.log)。
+- 最新 CBO 专项：70 用例 / 821 断言全部通过，包含多节点提交的真实取消与内部错误回滚；见 [candidate_plan_green.log](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s2/candidate_plan_green.log)。
+- 前一切片默认回归：9354 passed、218 require skipped、19 partially skipped，164 秒，退出 0，运行期间源码/二进制未变化。状态和指纹见 [candidate_plan_verification.json](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s2/candidate_plan_verification.json)，不能复用此前切片的默认回归来证明当前版本。
 - 使用 `.cache/prepare-venv` 执行定向格式检查及 `git diff --check`；typos 不可用，明确跳过拼写检查。
 
 原生规则第一轮为 83 用例 / 1222 断言，默认回归 9367 passed，218 require skipped，19 partially skipped，194 秒，退出 0（`native_rules_verification.json`）。

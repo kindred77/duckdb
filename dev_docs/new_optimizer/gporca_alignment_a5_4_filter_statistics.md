@@ -23,6 +23,6 @@
 - 扩展用例复现纯 NULL 参数的 4 处失败；补齐 SQL NULL 语义后，null-safe 域外比较又复现 4 处失败，原生归一化复用修复该路径。
 - 本地条件更新后的 NDV 用于后续参数条件：12 行、NDV 4 的输入先经另一列的 IN 条件保留 6 行，再得到原生 `ceil(6/3.5)=2`，交换条件顺序结果不变。
 - Engine 夹具验证 current 为 0 行且语义上界为 0、baseline 为 1 行，完整快照对及原始输出绑定同时保留。该夹具是框架可行性证据，不是相关 SQL 固定物理执行证据。
-- 最终定向 **3 项**、相邻 **222 项通过，0 跳过**（计数重叠）；最终验证期间相关 96 份源码、7 份运行文件、11 份参考身份一致，原有 43 份工作文件保留。见 [验证证据](acceptance/artifacts/alignment/a5_4_filter_statistics_v1/result.json)。
+- 最终定向 **3 项**、相邻 **222 项通过，0 跳过**（计数重叠）；最终验证期间相关 96 份源码、7 份运行文件、11 份参考身份一致，原有 43 份工作文件保留。见 [验证证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_filter_statistics_v1/result.json)。
 
 本切片不关闭其他相关节点、CTE producer/consumer 要求回推、producer 重优化/等待、重扫/物化构造与资源 owner，也不替代 A6 默认/配置、完整 SQL、资源/取消或性能门。原有 BoundColumnRef depth 和原生物理能力拒绝保留。

@@ -1,6 +1,6 @@
 # 规则完成检查前移与静态根适用性
 
-状态：本切片已验证；完整 A5/A6、Task 8–10 继续开放。见[验收记录](acceptance/artifacts/alignment/a6_dispatch_precheck_v1/result.json)。
+状态：本切片已验证；完整 A5/A6、Task 8–10 继续开放。见[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_dispatch_precheck_v1/result.json)。
 
 已完成应用的精确读集检查现在发生在变换 Job 创建前。只有无动态 Promise、无规则/策略/外部局部限额的布局或过滤性质规则执行这项前置检查；新成员、别名、输入性质变化仍使其失效。同一 Memo 版本内记录本次验证结果，避免分派与执行重复读取；阶段重置清除检查点。旧 Job 的版本与孩子闭包保护保留。
 
@@ -12,4 +12,4 @@
 
 独立发布验证暂存三份本任务的待完成 Join 源码/测试，发布后按字节恢复；其失败和全族范围继续跟进。规则定义与私有检查点布局变化，旧覆盖诊断程序须重编译，不能混用历史二进制。20535项源码、10项运行输入在独立验证期间稳定，原290份工作保留；完整提交树构建及最终整体审查仍待完成。
 
-推送时远程已更新至 `a40199d1efc`，已无冲突合并 RocksDB 资源/维护/行组默认值改动；12份源码差异均归远程存储路径，当前CBO构建目标无需重编，10项已验收运行输入字节不变。合并后50项规则/生命周期及公共SQL回归通过，原290份工作保留。见[集成记录](acceptance/artifacts/alignment/a6_dispatch_precheck_remote_integration_v1/result.json)；不将此前完整746项纪元改写为合并后全量验收，也不宣称本机已验证远程RocksDB平台范围。
+推送时远程已更新至 `a40199d1efc`，已无冲突合并 RocksDB 资源/维护/行组默认值改动；12份源码差异均归远程存储路径，当前CBO构建目标无需重编，10项已验收运行输入字节不变。合并后50项规则/生命周期及公共SQL回归通过，原290份工作保留。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_dispatch_precheck_remote_integration_v1/result.json)；不将此前完整746项纪元改写为合并后全量验收，也不宣称本机已验证远程RocksDB平台范围。

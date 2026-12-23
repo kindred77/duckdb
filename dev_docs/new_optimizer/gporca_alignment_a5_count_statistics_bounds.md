@@ -12,7 +12,7 @@
 
 ## 验证
 
-实际结果及日志见[验收证据](acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/result.json)。共享头文件改动后 24 个目标重建通过；新增用例 1/1，定向/相邻 45/45、13 秒，原生统计 SQL 14/14、2 秒，完整 CBO **655/655、0 跳过、158 秒**。原生聚合范围 206 通过、3 条件跳过（两个 longdouble、一个 TPCH），49 秒；公共 SQL 2/2，禁用优化器、warnings-as-errors、序列化配置各 2/2，原冗余排序配置门 1/1。
+实际结果及日志见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/result.json)。共享头文件改动后 24 个目标重建通过；新增用例 1/1，定向/相邻 45/45、13 秒，原生统计 SQL 14/14、2 秒，完整 CBO **655/655、0 跳过、158 秒**。原生聚合范围 206 通过、3 条件跳过（两个 longdouble、一个 TPCH），49 秒；公共 SQL 2/2，禁用优化器、warnings-as-errors、序列化配置各 2/2，原冗余排序配置门 1/1。
 
 本纪元 AVG 盈利性第 38 行仍失败，DISTINCT 21 通过/2 个计划断言失败；没有修改原断言。781 源码/测试、8 运行文件、26 参考文件全阶段一致，原有 43 份工作文件保留检查通过。
 
@@ -22,7 +22,7 @@
 
 ## 远程集成
 
-首次 push 时远程继续增加 Rocks pending payload/batch 与 pending source 读入/退休提交，已正常合并。[集成核对](acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径。当前后端禁用且不在 Ninja 活跃闭包，合并前后 781/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，不声称运行该独立后端门。
+首次 push 时远程继续增加 Rocks pending payload/batch 与 pending source 读入/退休提交，已正常合并。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_count_statistics_bounds_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径。当前后端禁用且不在 Ninja 活跃闭包，合并前后 781/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，不声称运行该独立后端门。
 
 后续[未使用聚合状态切片](gporca_alignment_a5_unused_aggregate.md)已验证状态下降的原生清理，当前完整 CBO 663/663；其他消费者上下文与完整规则审计继续保留。
 
@@ -88,7 +88,7 @@ COALESCE，分别直接使用、嵌入 AND 或 CASE。每阶段 63、64、65 单
 表达式和统计按相同下标移动，最后分别缩短。所有参数保证为 NULL 时仍保留最后一项，首个保证非 NULL
 的参数之后全部丢弃，缺少任一统计时仍放弃清理。原生传播和 CBO 恢复共用这段逻辑。
 
-[原始样本、探针和比较脚本](acceptance/artifacts/alignment/a5_coalesce_compaction/) 以 8a596712411
+[原始样本、探针和比较脚本](https://github.com/kindred77/duckdb/tree/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_coalesce_compaction) 以 8a596712411
 为基线，库 SHA256 前缀分别为 `4641e914ba91` 和 `672c1f548186`。在仓库根目录按专项资源限制运行
 `bash dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_coalesce_compaction/run.sh 已创建的空目录`。
 用同目录的 compare.py 传入生成的 measure.tsv 对比基线。每版覆盖 512、2048、8192 个整数参数，

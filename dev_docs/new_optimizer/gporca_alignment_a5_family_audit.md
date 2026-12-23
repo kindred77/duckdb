@@ -15,7 +15,7 @@
 > [冻结扫描、规则完成记录与绑定别名切片](gporca_alignment_a6_scan_search_progress.md)已补四处真实缺口；18项底层及相邻控制、三份公共SQL的默认/三配置检查通过。完整CBO **705通过/1失败、0跳过**：原有702项及三个新底层测试通过，新增Q16完整搜索门仍红，原Q16第431行和AVG第38行计划门也保留。优先评估完整FilterRegion绑定乘积与原生全片段遍历的控制流程，保持原合法候选域，再继续原定成本校准、全族/规则/入口及A6验收；完整A5/A6未关闭。
 
 
-状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
+状态：**Task 8 未完成**。库存基线以 `8820d787095` 纪元源码核对，替代对 389 旧纪元注册数的依赖；不改写旧结果，不改动工作区已有 S5 文档。见[源码绑定库存](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_family_scope_v1/inventory.json)。这是静态证据，合并后[406 目标重建与完整 CBO 验证](gporca_alignment_a5_4_quantified_mark_scan_integration.md)已通过；此库存自身仍只提供静态证据。
 
 ## 当前分派归属与阻断项
 
@@ -235,7 +235,7 @@ physical_candidate.cpp 的匿名命名空间捕获及 shell.cpp 的函数属性�
 
 两个版本各通过同一组 21 项，零跳过。范围为 CSE 候选、分析、身份、排序规则、客户端，
 固定 CTE 策略、投影省略和过滤搜索进度。各自重新编译规划探针，
-[48 条基线](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/nested_occurrences.tsv)
+[48 条基线](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/nested_occurrences.tsv)
 均逐字节匹配。两批用例重复，不能累计。这里验证了通用入口集成，未运行 RocksDB。
 扩展回调的实际命中、重绑与事务覆盖见存储专项。CBO 三种扫描的受控对照如下。
 
@@ -1381,8 +1381,8 @@ CBO 上一致。物理计划中事实表分别出现 1、2、2 次。追加 1000
 
 6df0b0a981d 工作区，原 test/optimizer/aggregate_reuse.test 的 SHA256 为
 `b526519deef6686dc73cbbaf4cc4be1bace747d6e592ef0a2d74153d7b66d963`。
-沿用[强制 CBO 配置](acceptance/artifacts/alignment/a5_aggregate_contexts_v1/cbo_sql_config.json)和原 300000 预算。
-[32 项记录](acceptance/artifacts/alignment/a6_aggregate_reuse_checks.csv)按源行关联。原文件未改，整份仍失败。
+沿用[强制 CBO 配置](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_contexts_v1/cbo_sql_config.json)和原 300000 预算。
+[32 项记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_aggregate_reuse_checks.csv)按源行关联。原文件未改，整份仍失败。
 保留 31 条设置与建数语句，单独运行全部 8 条结果查询，原期望均通过，包括第 225 行的 (1,60)、(3,180)。
 计划检查取原文件至首次失败的结果，第 217 行起每条 EXPLAIN 单独带上此前全部设置和建数语句，
 9 条中 4 条通过、5 条失败。合计 24 条计划检查中 18 条通过。
@@ -1767,7 +1767,7 @@ N 原生、A 开启 CBO 均执行 `SELECT count(*) n, sum(i*x)::BIGINT z FROM (F
 B 开启 CBO，前置 `WITH s AS MATERIALIZED (Q)`，两处 FROM 读取 s。每组 NAB 预热后 ABBA 两轮，
 最后一次 N 只核对计划。逐次对照 Python 整数求和，窗口为 400000 行、2666666666600000，
 连接为 8000 行、399804000，24 次均相符。仅核对这两个汇总值，未证明任意逐行等价。
-[逐次 profile 摘要](acceptance/artifacts/alignment/a6_shared_inputs.csv)中 A/B 各四次热态中位数如下。
+[逐次 profile 摘要](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_shared_inputs.csv)中 A/B 各四次热态中位数如下。
 
 | 输入 | 扫描行 A → B | 算子 CPU ms A → B | 查询 ms A → B | 峰值缓冲字节 A → B |
 |---|---:|---:|---:|---:|
@@ -1816,7 +1816,7 @@ S5 历史规则 41，53faaf9a024 加本轮修改。沿用 SharedScanProgress、S
 用 a5_6_cse_client_v1/run.py 的 Client、SETTINGS 同进程关闭 profile，固定维表 1 万行，
 每规模单独建库，单线程 256MB，预算 300000，ABBA 预热一轮再测四轮。每次验证类型、行数与
 加权和。令 m 为事实表行数除以 100，期望 4m、m × (100 × (m − 1) + 2)。
-[逐次客户端结果](acceptance/artifacts/alignment/a6_shared_join_client.csv) 的墙钟中位数如下。
+[逐次客户端结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_shared_join_client.csv) 的墙钟中位数如下。
 
 | 事实表行数 | 原型 A → B ms | 最终 A → B ms |
 |---|---:|---:|
@@ -1827,7 +1827,7 @@ S5 历史规则 41，53faaf9a024 加本轮修改。沿用 SharedScanProgress、S
 搜索门槛采用本次有收益的保守规模，冻结扫描估计之和乘以减少的分支数至少 800 万行才
 继续生成多扫描候选，未知时放弃。此值是当前规划开销下的经验门槛，不证明普遍盈亏点。
 20 万行最终 A、B 区间 79.89–81.42、80.36–84.04 ms，差异仍有噪声，未认定提速。
-[profile 的 join_admitted](acceptance/artifacts/alignment/a6_shared_inputs.csv) 使用 800 万行，
+[profile 的 join_admitted](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_shared_inputs.csv) 使用 800 万行，
 热态 run 3–10。A → B 扫描 1602 万 → 801 万，HASH_JOIN 两次 → 一次，两个 CTE_SCAN
 直接分发，算子 CPU 44.04 → 24.64 ms，峰值 162519872 → 158257584 字节，均零 spill。
 原生对照仅核对结果和计划。该组支持限定域准入，未涵盖高并发和不同列宽。

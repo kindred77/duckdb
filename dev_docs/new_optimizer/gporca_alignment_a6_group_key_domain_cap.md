@@ -14,4 +14,4 @@ GPORCA 的 `CLogicalGbAgg::PstatsDerive` 将孩子统计交给 `CGroupByStatsPro
 
 提前停止成本现在反解均匀分布下达到目标组数所需的输入行数，按每个 driver 的整向量粒度计算。未知组数或目标组数达到所估总组数时计入全量扫描成本。相同四线程候选的估计输入量降为 8192 行，原 SQL 用例通过。单线程的两个周期输入都在首个 2048 行向量结束。前 180000 行均为同一键的偏斜用例实际读取了 180224 行。均匀模型尚未校准有序偏斜。该估计用于聚合本身的读取与处理工作，整体代价仍计入所选孩子的完整成本。
 
-102 项定向回归和 4 项默认执行 SQL 通过。全量 CBO 共 817 项，816 通过、1 项原 Q16 预算用例失败、0 项跳过。Q16 完整诊断的九项对照一致，两种剪枝模式仍耗尽原 300000 预算。原 DISTINCT 和 AVG 验收分别在第 431 行和第 38 行失败。[验收记录](acceptance/artifacts/alignment/a6_group_key_domain_cap_v1/result.json)
+102 项定向回归和 4 项默认执行 SQL 通过。全量 CBO 共 817 项，816 通过、1 项原 Q16 预算用例失败、0 项跳过。Q16 完整诊断的九项对照一致，两种剪枝模式仍耗尽原 300000 预算。原 DISTINCT 和 AVG 验收分别在第 431 行和第 38 行失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_key_domain_cap_v1/result.json)

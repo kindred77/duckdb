@@ -1,4 +1,0 @@
-src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp
-src/optimizer/cbo/native_rule_fragment.cpp
-src/optimizer/cbo/native_filter_rules.cpp
-test/optimizer/cbo_native_rules.cpp

@@ -1,2 +1,0 @@
-src/optimizer/cbo/native_rule_fragment.cpp
-test/optimizer/cbo_fragments.cpp

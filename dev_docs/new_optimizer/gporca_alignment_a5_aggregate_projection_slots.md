@@ -14,7 +14,7 @@
 
 既有 57 项加新用例共 58 项定向/相邻检查通过，包含无变化不发布、冻结/独立策略、volatile、局部额度及恢复。此前四个完整九入口搜索语义范例的工作量仍为 654158、654158、2017528、13011，groups/expressions/records 也保持一致。高预算完整空间检查依然只证明测试范围，不能据此声称生产默认预算穷尽。
 
-实际日志与来源身份见[验收结果](acceptance/artifacts/alignment/a5_aggregate_projection_slots_v1/result.json)。生产修改后 7 个目标重建通过；补充测试后两个目标重建通过。定向/相邻 **58/58、0 跳过、19 秒**；完整 CBO **669/669、0 跳过、171 秒**。公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3，原冗余排序门 1/1。原 AVG 第 38 行和 DISTINCT 两个计划断言保持失败，DISTINCT 21 通过/2 失败；失败后语句仍不算已验证。
+实际日志与来源身份见[验收结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_projection_slots_v1/result.json)。生产修改后 7 个目标重建通过；补充测试后两个目标重建通过。定向/相邻 **58/58、0 跳过、19 秒**；完整 CBO **669/669、0 跳过、171 秒**。公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3，原冗余排序门 1/1。原 AVG 第 38 行和 DISTINCT 两个计划断言保持失败，DISTINCT 21 通过/2 失败；失败后语句仍不算已验证。
 
 803 份源码/测试（新增实际 PhysicalProjection 检查所用头文件身份）、8 个运行文件、26 份参考文件在验证各阶段保持一致，原有 43 份工作文件保留检查通过。仅新增 SQL 的 NULL 期望排序修正后重新冻结身份，C++ 及运行文件与 58 项检查保持一致。共享原生服务未改，沿用已发布的原生裁剪 24 项与聚合 206 项范围证据。格式检查通过。
 

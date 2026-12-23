@@ -1,6 +1,6 @@
 # S5 普通SQL DML与upsert实施跟踪
 
-2026-12-09；当前Windows阶段完成。S4已完成当前Windows阶段验收，见[验收](acceptance/storage_s4.json)。执行[存储计划](storage_plan.md)S5，后续继续S6、S7及Windows交付；用户明确暂不做sanitizer、可能触发安全管控的操作、Linux验证和分布式相关工作。
+2026-12-09；当前Windows阶段完成。S4已完成当前Windows阶段验收，见[验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4.json)。执行[存储计划](storage_plan.md)S5，后续继续S6、S7及Windows交付；用户明确暂不做sanitizer、可能触发安全管控的操作、Linux验证和分布式相关工作。
 
 ## 复用审计与状态
 
@@ -22,7 +22,7 @@
 
 ## 当前检查点与验证范围
 
-2026-12-09更新：S5当前Windows阶段完成。普通SQL INSERT/UPDATE/DELETE、PK修改/重插、ON CONFLICT及原生通用MERGE已接入同一事务；真实MySQL链路、默认/CBO、晚失败完整回滚均有证据。独立审查的一项共享事务Important已修复：事务范围可取消写入准入、固定语句overlay、catalog缓存同步及保留owner计费；共享INSERT/UPDATE/DDL/MERGE、等待取消、嵌套自等待、跨批视图和私有Base/Delta跨rollback释放控制通过。扩展组合65通过/1个手动生命周期fixture失败，补齐StatementEnd后该1项通过，格式化后5项通过；不宣称一次66项全绿。见[阶段验收](acceptance/storage_s5.json)和[审查处理](acceptance/storage_s5_review.md)。S6/S7及Windows交付继续活跃，用户排除的sanitizer、Linux、分布式及高风险操作未执行。
+2026-12-09更新：S5当前Windows阶段完成。普通SQL INSERT/UPDATE/DELETE、PK修改/重插、ON CONFLICT及原生通用MERGE已接入同一事务；真实MySQL链路、默认/CBO、晚失败完整回滚均有证据。独立审查的一项共享事务Important已修复：事务范围可取消写入准入、固定语句overlay、catalog缓存同步及保留owner计费；共享INSERT/UPDATE/DDL/MERGE、等待取消、嵌套自等待、跨批视图和私有Base/Delta跨rollback释放控制通过。扩展组合65通过/1个手动生命周期fixture失败，补齐StatementEnd后该1项通过，格式化后5项通过；不宣称一次66项全绿。见[阶段验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s5.json)和[审查处理](acceptance/storage_s5_review.md)。S6/S7及Windows交付继续活跃，用户排除的sanitizer、Linux、分布式及高风险操作未执行。
 
 以下为历史实施检查点，旧“阻塞/进行中”不代表最新结论。
 

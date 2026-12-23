@@ -4,7 +4,7 @@
 
 状态：本切片实现及回归完成；**原共享 DISTINCT、AVG 计划门及完整 A5/A6 仍未完成**。基线 `2b2b27fc9b7`。仅修改 CBO 定价准备、C++ 回归及新增公共 SQL；原生 RBO/执行内核、公共头文件、成本系数和产品预算未改。
 
-证据见[结果与范围](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/result.json)、[实际 RED](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/red_tests_actual/tests.log)、[最终验证](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/validation_complete.json)及[归档说明](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/README.md)。
+证据见[结果与范围](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/result.json)、[实际 RED](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/red_tests_actual/tests.log)、[最终验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/validation_complete.json)及[归档说明](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/README.md)。
 
 ## 缺口与修复
 
@@ -37,10 +37,10 @@
 | 高基数主样本 | 84473184 | 84556001.346 | 原始 |
 | 高基数留出 | 169130166 | 169682122.262 | 原始 |
 
-数值为模型工作量，不是毫秒。完整产品四组均报告 COMPLETED，消耗约 7164–7396 可选工作，三个聚合候选、pruned=0；两阶段返回成本均保持原始方案。见[实际搜索及阶段记录](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/diagnostic/observations.json)。因此当前不能把结果归为预算耗尽，也不能宣称产品已获得旧实测的共享收益。
+数值为模型工作量，不是毫秒。完整产品四组均报告 COMPLETED，消耗约 7164–7396 可选工作，三个聚合候选、pruned=0；两阶段返回成本均保持原始方案。见[实际搜索及阶段记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/diagnostic/observations.json)。因此当前不能把结果归为预算耗尽，也不能宣称产品已获得旧实测的共享收益。
 
 下一步先核对两种搜索空间的候选准入、请求/阶段身份、生成时机和父组任务恢复，证明同请求的较便宜方案在完整 Memo 中如何处理，再定位联合流程差异；不能只凭跨搜索空间的价差断定是剪枝错误。暂不重复尚未改变选择结果的性能批次，也不强选共享方案或抬高产品预算。
 
 完整 Task 8 全族/规则/入口迁移、Task 9 框架/产品/资源验收及 Task 10 校准与最终审计继续开放。
 
-交付时正常合并远程未启用的 Rocks 存储更新；本切片三份源码及十个运行输入未变。见[合并身份核对](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/integration.json)。保留验证纪元，不声称运行了 Rocks 构建或合并后全套验收。
+交付时正常合并远程未启用的 Rocks 存储更新；本切片三份源码及十个运行输入未变。见[合并身份核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/integration.json)。保留验证纪元，不声称运行了 Rocks 构建或合并后全套验收。

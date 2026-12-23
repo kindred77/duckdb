@@ -10,4 +10,4 @@ GPORCA 的 `CJobGroupExpressionExploration::EevtExploreChildren` 在子组任务
 
 完整 CBO 按准确测试名分九批执行 810 项，809 项通过、1 个原预算用例失败、0 项跳过。
 
-原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败，失败后的语句未计入覆盖。完整运行后快进同步了 RocksDB 源码、测试及存储文档。六个 CBO 构建目标预演无需重建，10 项运行文件及 25 份 GPORCA 参考一致。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_inflight_child_continuation_v1/result.json) · [同步校验](acceptance/artifacts/alignment/a6_inflight_child_continuation_v1/integration/result.json)
+原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败，失败后的语句未计入覆盖。完整运行后快进同步了 RocksDB 源码、测试及存储文档。六个 CBO 构建目标预演无需重建，10 项运行文件及 25 份 GPORCA 参考一致。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inflight_child_continuation_v1/result.json) · [同步校验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inflight_child_continuation_v1/integration/result.json)

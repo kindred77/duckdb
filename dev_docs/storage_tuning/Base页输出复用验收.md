@@ -1,6 +1,6 @@
 # Base页输出复用与直接解码验收
 
-2026-12-14，P1/T3局部切片。小证据见[检查点](Base页输出复用检查点.json)，原始数据保留在F:/db_test_data/storage_tuning_20261213。关键路径整体尚未对齐。
+2026-12-14，P1/T3局部切片。小证据见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Base%E9%A1%B5%E8%BE%93%E5%87%BA%E5%A4%8D%E7%94%A8%E6%A3%80%E6%9F%A5%E7%82%B9.json)，原始数据保留在F:/db_test_data/storage_tuning_20261213。关键路径整体尚未对齐。
 
 ## 机制与边界
 

@@ -1,7 +1,7 @@
 # Task 8：原生 DISTINCT 聚合候选的生成边界
 
 状态：边界修复切片已验证；完整聚合族、Task 8 与 A5/A6 继续开放。
-基线 `7485ab9199d`；[结果与范围](acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/result.json)、[源码与运行身份](acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/identity.json)。
+基线 `7485ab9199d`；[结果与范围](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/result.json)、[源码与运行身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/identity.json)。
 
 ## 问题及修复
 
@@ -31,4 +31,4 @@ DISTINCT 规则现在按实际 Memo 节点/深度限制复制片段，并把同�
 
 ## 远程集成
 
-功能提交 `2292a81a334` 首次 push 因远程前进而拒绝，随后正常合并 `a2bce9846f4`、`4bf4346ef68`，无冲突。远程八个路径仅涉及 Rocks base 文件元数据和存储文档；当前后端 OFF，ninja 未包含对应源码。合并后全部活跃源码、运行、参考与用户工作保持身份完全一致，因此未机械重建/重测，也不将未运行的 Rocks 测试计通过。见[集成记录](acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/integration.json)。
+功能提交 `2292a81a334` 首次 push 因远程前进而拒绝，随后正常合并 `a2bce9846f4`、`4bf4346ef68`，无冲突。远程八个路径仅涉及 Rocks base 文件元数据和存储文档；当前后端 OFF，ninja 未包含对应源码。合并后全部活跃源码、运行、参考与用户工作保持身份完全一致，因此未机械重建/重测，也不将未运行的 Rocks 测试计通过。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_generation_bounds_v1/integration.json)。

@@ -1,3 +1,0 @@
-id,status,eligible_rows,maintenance_ns,validation_native_ns,validation_fixed_ns,estimated_savings_ns,validation_rows
-Q267,7,200000000,118549400,41637500,8586800,8586211881,1048576
-Q268,7,200000000,42321300,19113300,5031900,3461082764,1048576

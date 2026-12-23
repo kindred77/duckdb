@@ -1,7 +1,7 @@
 # Task 8：原生聚合等价候选与共享输入准备
 
 状态：**基础候选接入切片已验证；完整聚合族、Task 8、A5/A6 未关闭**。
-基线 `3e2611a06ba`；[验收结果](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/result.json)、[源码/运行/参考身份](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/identity.json)。
+基线 `3e2611a06ba`；[验收结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/result.json)、[源码/运行/参考身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/identity.json)。
 
 ## 框架与原生职责
 
@@ -65,7 +65,7 @@ Memo 的 occurrence 检查、token 和等价合并限制均未修改，也没有
 
 ## 远程集成
 
-功能提交 `d7ebaf0ff4e` 首次 push 因远程前进而拒绝；已正常合并 `b968f45b265`，无冲突。远程差异仅九个 Rocks 扫描/测试及存储文档文件；当前后端 OFF，ninja 不含对应源码。合并后 728/8/26 和原有用户工作保持身份完全一致，632 门仍绑定相同活跃代码与运行文件。未机械重建/重复测试，也未把未运行的 Rocks 测试计通过，见[集成记录](acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/integration.json)。
+功能提交 `d7ebaf0ff4e` 首次 push 因远程前进而拒绝；已正常合并 `b968f45b265`，无冲突。远程差异仅九个 Rocks 扫描/测试及存储文档文件；当前后端 OFF，ninja 不含对应源码。合并后 728/8/26 和原有用户工作保持身份完全一致，632 门仍绑定相同活跃代码与运行文件。未机械重建/重复测试，也未把未运行的 Rocks 测试计通过，见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_aggregate_alternatives_v1/integration.json)。
 
 第二次 push 又遇远程前进，随后正常合并 `c08e010cfaa`（Rocks 多 rowgroup 基础文件及相关存储文档，共六个路径），并已 push `3e2aa679064`。对应后端仍 OFF，合并后全部验证/用户保留身份再次完全一致；未运行的后端测试不计通过。集成记录保留两次合并的独立范围。
 

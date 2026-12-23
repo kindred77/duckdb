@@ -1,7 +1,7 @@
 # Task 8 / A6：AVG+SUM 候选与成本审计
 
 状态：本次只补诊断、固定图验证和证据，不修改生产成本模型或强制选择方案。完整 A5/A6 未完成。
-基线 `954c15fd849`；[完整成本树](acceptance/artifacts/alignment/a5_avg_sum_cost_audit_v1/costs.json)、[验收范围](acceptance/artifacts/alignment/a5_avg_sum_cost_audit_v1/result.json)。
+基线 `954c15fd849`；[完整成本树](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_sum_cost_audit_v1/costs.json)、[验收范围](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_sum_cost_audit_v1/result.json)。
 
 对 `avg_rewrite_profitability.test:38` 的 nullable 分组数据，原生 AVG 分解及公共聚合消除阳性对照得到 SUM+COUNT 共享状态。两组完整结果为 `(1,15,30)` 和 `(2,NULL,NULL)`，类型为 INTEGER/DOUBLE/HUGEINT。
 
@@ -154,7 +154,7 @@ SMALLINT 的原生累加器和终结精度不同，沿用原路径。普通除�
 
 基线 `d2d72b18df2`，i9-10850K，Linux x86_64，reldebug 动态库 SHA256
 `2a1778b6c064d07a9c9c5883d5e862fe6bbae53ee329310a1d1d18d519cfcf3d`，测前测后校验一致。
-[逐轮比值及状态计数](acceptance/artifacts/alignment/a5_avg_balance_v1/balance.csv)记录单线程本地诊断。
+[逐轮比值及状态计数](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/balance.csv)记录单线程本地诊断。
 使用前述 SELECT 搜索入口，从胜者上下文的可执行根中，分别固定最低成本的原生两状态 A 和
 SUM、COUNT 两状态 B。对照组两次独立构造 A。每对使用相同物理聚合（5 普通哈希，6 完美哈希），
 模型给出的初始化、更新、合并、终结次数分别相同。两种实现保留真实上层投影。
@@ -231,7 +231,7 @@ Allocator::AllocateData，内外两层只计一次。ExpressionState::AddChild �
 父投影的代价依赖子算子，因此下界剪枝和完整前沿都保留完美哈希与普通来源之间的选择。
 用两种到达顺序、两种剪枝设置验证父级可选回局部较贵的普通来源。
 
-[留出样本](acceptance/artifacts/alignment/a5_avg_balance_v1/dense_holdout.csv)采用单线程 INTEGER 表，
+[留出样本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/dense_holdout.csv)采用单线程 INTEGER 表，
 从 i=0 起按 i % groups 分组，11 的倍数置 NULL，其余取 (13 × i) % 127。每组比较 AVG(x)
 与伴随聚合共享状态前后两棵固定计划，预算 300000，关闭剪枝。预热后做六轮 ABBA/BAAB，
 各样本每次分别执行 20、8、4、2、4、4 遍。时间列取中位数，比值取各轮配对总时间比的中位数。
@@ -284,7 +284,7 @@ control 的 split 列重复执行原计划，best_cost 仍为全部候选的最�
 另开进程启用剪枝核对最优成本。五行输入的两根成本为 26.009765625 和 34.015625，
 更新行数为 5 和 10。两种剪枝模式均保留原生 AVG。
 
-[两轮固定计划记录](acceptance/artifacts/alignment/a5_avg_balance_v1/scalar.csv)
+[两轮固定计划记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/scalar.csv)
 使用单核、单线程、256 MB，独立运行两轮，每轮静置 60 秒，最高采样温度均为 51°C。
 首组沿用五行可空 INTEGER 数据。其余从 i=0 起，4 的倍数取 NULL，其余为 (i % 4) × 3。
 留出组改为 8 的倍数取 NULL，其余为 (i % 8) × 17 − 29。每次执行检查唯一一行的 DOUBLE 值，
@@ -315,7 +315,7 @@ SUM 和 COUNT 都用连续状态段。模型把一次指针写入和一次更新
 拆分后新增的更新与省下的指针写入抵消。已有 SUM 或 COUNT 时，拆分后两种方案均更新两个状态，
 拆分方案省下指针写入，旧模型从很小的输入起就选择共享。
 
-[伴随聚合回放](acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_companions.csv)
+[伴随聚合回放](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_companions.csv)
 沿用上一节数据、固定图、预热、执行次数和配对方法，增加同一列的 SUM 或 COUNT。
 每次同时检查 AVG 的 DOUBLE 值和伴随结果的类型与值。control 两侧均执行原生图，
 best_pruned 记录正常竞争的最优成本。下表为两轮拆分相对原生的墙钟比值。
@@ -335,7 +335,7 @@ best_pruned 记录正常竞争的最优成本。下表为两轮拆分相对原�
 无分组聚合使用独立的 CostOperation，保留原 DISTINCT 及内存计价。父级投影依赖来源，
 前沿支配和下界剪枝均区分无分组、完美哈希及普通来源，覆盖两种到达顺序。
 
-[修改后定价](acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_companion_costs.csv)
+[修改后定价](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_companion_costs.csv)
 12 组均重新构造两份固定计划并检查执行结果，剪枝开关最低成本一致。5 行、128 行保留 AVG，
 其余样本共享。32768 行的 COUNT 仍接近持平。两种伴随状态的模型成本相同而实测收益不同，
 指针写入与不同更新回调的单位工作仍需分开校准。本次只校准单线程启动项。
@@ -355,7 +355,7 @@ CostAggregateStateWork、函数属性和两阶段搜索，更新注册表含 LIM
 两轮未固定核的预查存在调度波动，仅用于定位。正式重放前后核验程序、输入脚本与库的哈希。
 测量后快进的远端提交仅涉及 Rocks 存储与文档，未用于本次计时。
 
-[配对记录](acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_accumulation.csv) 中 stable 为改前 INTEGER，
+[配对记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/scalar_accumulation.csv) 中 stable 为改前 INTEGER，
 post 为改后 INTEGER，wide 为改后 BIGINT。各两轮，每图预热一次，六组交替 ABBA、BAAB，
 每格重复次数见 repetitions，检查结果值和类型。control 两侧同图，不参与选胜验证。
 near、check 和 holdout 按上节 1/8 NULL 留出分布，其余沿用 1/4 NULL 或原五行。
@@ -384,7 +384,7 @@ AVG 换成 SUM，按原启动差 7.2 微秒和大样本 1048576 行的两轮中�
 
 ## 两组输入的固定计划复核
 
-以 902a2b41356 工作树重编固定计划驱动，[两轮记录](acceptance/artifacts/alignment/a5_avg_balance_v1/grouped_pair.csv)
+以 902a2b41356 工作树重编固定计划驱动，[两轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_avg_balance_v1/grouped_pair.csv)
 按上文 ABBA/BAAB 方法取样，单线程绑定 CPU 0、256MB、预算 300000。驱动、动态库及 shell 前后哈希一致。
 original 使用原收益文件五行四列，查询第 38 行及将 SUM 换成 COUNT 的对照。
 其余输入从 i=0 起，INTEGER 键为 i%2，x 为 i%4=0 时 NULL、否则 3×(i%4)。
@@ -404,7 +404,7 @@ control 两侧均跑原 AVG，best_pruned 仍指全部候选。剪枝开关下�
 
 ### 两组与密集样本同版对照（680b4a96942）
 
-[两轮固定执行](acceptance/artifacts/alignment/a6_avg_680b4a9.csv)沿用上节单线程、256 MB、
+[两轮固定执行](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_avg_680b4a9.csv)沿用上节单线程、256 MB、
 预算 300000 和每轮六组 ABBA/BAAB。与主文档 820ed4a7832 同一 shell 和库。
 两次单进程重编驱动及测量各采样约 20 秒，最高 64°C、63°C，输入及二进制前后哈希一致。
 a6group 复用上节输入，a6dense 将分组和分布交叉，驱动 SHA256 依次为
@@ -441,7 +441,7 @@ two 每轮六组配对均慢，bigger 均快。sparse32 和 many 的单组比值
 保留方案的 AVG 无按组更新回调，sum_no_overflow 有。拆分后 sum_no_overflow 与 count 都有。
 临时驱动对后者的 count 回调包一层计数并转发，或仅把该回调置空，外层顺序开、关、关、开。
 内部沿用每轮六组 ABBA/BAAB 和逐次结果核对。第一次新增输出干扰末行 WIN 解析，
-已按 WIN 字段读取并从头重跑，首次数据未计入。[逐槽记录](acceptance/artifacts/alignment/a6_cluster_permutation.csv)
+已按 WIN 字段读取并从头重跑，首次数据未计入。[逐槽记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cluster_permutation.csv)
 的 count_cluster_rows 是所在轮次和样本的总数，各槽重复显示，不相加。驱动 SHA256
 `0f7d855d72fbd9510060a4ad71cd2c0f592add1190d8a9908db6281f2b75e842`。
 
@@ -457,7 +457,7 @@ two 每轮六组配对均慢，bigger 均快。sparse32 和 many 的单组比值
 普通哈希限单分组集、无 DISTINCT，用估计输出组数。执行仍按实际数据决定是否回退。
 这是估算，无法预测组序、偏斜、混合批次和重试退避。H=1 未改执行策略，H>1 未验。
 
-[同协议复验](acceptance/artifacts/alignment/a6_avg_clustered.csv)中 26 次产品选胜与两种剪枝最低价一致。
+[同协议复验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_avg_clustered.csv)中 26 次产品选胜与两种剪枝最低价一致。
 两轮各有 large、holdout、two、sparse2 从拆分转为保留，固定执行每次分别节省约
 689–922、207–215、509–525、486–616 微秒。其余选择、全部候选的哈希实现类型不变。
 32 和 128 组仍拆分。当前两组误选到此关闭，未测整体查询收益。保留原五行计划门。
@@ -499,7 +499,7 @@ libduckdb.so `74107bdf1fa8795e52a0faed71141a726994129472c033e30228c7f7bf39d488`�
 原测试文件 `be9d1b62a28744899956e4c28918da38c70af73b3ac5644bbd03cf8bce8a83b3`。
 两批输入及二进制前后校验相同，最高采样均 50°C。
 
-[逐条结果](acceptance/artifacts/alignment/a6_avg_remaining.csv)中 line 为原 query 行号。
+[逐条结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_avg_remaining.csv)中 line 为原 query 行号。
 直接绑定 SELECT，沿用前文两阶段搜索组件。在未剪枝的获胜上下文中分别选择保留全部 AVG
 与完全拆分为 SUM 和 COUNT 的最低价可执行根。核对实际调用，包含 sum_no_overflow 和 count_star。
 十条均有成对根，剪枝开关下最低价一致，均保留 AVG。control 的两个执行槽均固定为同一个保留根，

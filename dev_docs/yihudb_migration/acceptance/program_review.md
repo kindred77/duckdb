@@ -9,6 +9,6 @@
 
 同一审查者复核上述两项已解决，指出utf8proc将CR/LF/tab计为零宽、但表格渲染为空格的后续问题；补反例后统一按一个空格计宽，维持换行折叠和有界包裹。无另行派发逐任务review。
 
-最终Release定向：54项原生通过、0跳过（52项程序用例与2项原生事务对照），7项真实CLI通过，2项许可复制通过；包含独立MySQL客户端、显式开启新CBO的查询、客户端取消/超时及连接复用。原始日志及二进制/源码身份见[客户端回执](client.json)。
+最终Release定向：54项原生通过、0跳过（52项程序用例与2项原生事务对照），7项真实CLI通过，2项许可复制通过；包含独立MySQL客户端、显式开启新CBO的查询、客户端取消/超时及连接复用。原始日志及二进制/源码身份见[客户端回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/client.json)。
 
 限制：真实Linux、交互终端视觉/编辑/密码/粘贴未运行；未跑full或sanitizer。现有release许可测试的Windows/MSYS平台失败及runner旧fixture失败未宣称通过，见[遗留待办](../遗留待办.md)。当前环境MySQL程序交付不代表RocksDB存储子计划已实施。

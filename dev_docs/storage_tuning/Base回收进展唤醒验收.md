@@ -16,6 +16,6 @@
 
 A 1项/35秒，B及相邻31项/125秒、0skip、冻结通过，涵盖共享文件最后引用、回收pins/认证/损坏、DROP、后台无worker落地/重开/read-only排除、显式维护合并/并发停止/UNKNOWN、压力与表定义等待。另原mutation_profile_smoke/rocks_2双写双读短混合1项/4秒、冻结及CSV通过；不把2秒负载窗口当长期稳定性。每个GC窗口8个物理文件按次归零，旧快照和重开值保持；native预留两侧均1358954496B，host预留在离散进展点分别另记，不当RSS或峰值比较。新增控制只增加调用内计数变量，无新常驻资源。
 
-夹具首次两次编译失败保留：未限定的StorageOptions类型名冲突，以及FileSystem::Write要求可变缓冲而局部string为const；修复仅fixture，第三次4步/43.846秒构建通过，不当产品RED。候选生产函数六目标6步/20.062秒真实重建。证据在 `F:/db_test_data/storage_tuning_20261213/runs/base_gc_progress_*`，A/final源码、六模块/cache/runner身份分别归档 `evidence/base_gc_progress_{a,final}_20261215a`，小摘要见[检查点](Base回收进展唤醒检查点.json)。
+夹具首次两次编译失败保留：未限定的StorageOptions类型名冲突，以及FileSystem::Write要求可变缓冲而局部string为const；修复仅fixture，第三次4步/43.846秒构建通过，不当产品RED。候选生产函数六目标6步/20.062秒真实重建。证据在 `F:/db_test_data/storage_tuning_20261213/runs/base_gc_progress_*`，A/final源码、六模块/cache/runner身份分别归档 `evidence/base_gc_progress_{a,final}_20261215a`，小摘要见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Base%E5%9B%9E%E6%94%B6%E8%BF%9B%E5%B1%95%E5%94%A4%E9%86%92%E6%A3%80%E6%9F%A5%E7%82%B9.json)。
 
 P0长期混合维护债务/自动Native调度、更广容量仍开放；本次没有证明所有SST历史字节擦除。P1供数/DML与非PK条件/聚合、P2写入维护和发布对齐继续，原Base缓存A/B、T4与T6决策边界保持。

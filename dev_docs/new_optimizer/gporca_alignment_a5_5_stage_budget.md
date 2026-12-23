@@ -46,7 +46,7 @@ GetRemainingWork 在阶段作用域内取查询剩余额度与阶段剩余额度
 - 有限局部额度下实际中断和重入错误保持原异常，已有完整 seed 不变，退出后查询剩余额度不再受局部 scope 限制；这不是失败 Engine 重用。
 - 既有策略快照回归增加回调修改后续输入额度，仍消费已冻结的原策略。
 
-[结果](acceptance/artifacts/alignment/a5_5_stage_budget_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_5_stage_budget_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_budget_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_budget_v1/identity.json)。
 新增五项预算用例及阶段联动共 13 项通过、0 跳过、2 秒；完整当前 CBO **599/599、0 跳过、126 秒**，计数重叠。
 156 份相关源码/测试、7 运行文件、20 参考在完整门前后相同，原有 43 份工作文件保留；范围格式及 diff 检查通过。
 本次修改共享预算及 Engine 正常停止语义，影响所有候选工厂、规则、原子提交、Job、剪枝及客户端，旧 594 门早于本批核心；因此运行一次当前完整门，没有重复 148/37 等相邻门或默认/配置/性能门。

@@ -14,7 +14,7 @@
 
 ## 新纪元证据
 
-[构建/运行结果](acceptance/artifacts/alignment/a5_4_cte_empty_integration_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_empty_integration_v1/identity.json)。
+[构建/运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_empty_integration_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_empty_integration_v1/identity.json)。
 
 - 86 个构建目标全部完成，返回 0，未触发温控中止；源码构建后再启动运行验证。
 - 完整当前 `[cbo]` **613/613、0 跳过、152 秒**，含新增空人口用例的 144 次固定根与 24 次正常客户端执行。

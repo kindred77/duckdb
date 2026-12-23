@@ -8,4 +8,4 @@ GPORCA 的 `CExpressionHandle::DeriveOutputColumns` 从输入组的派生关系�
 
 29 个串行构建步骤完成，37 项定向检查通过。完整 Q16 的可选工作从 380311 降至 372056，减少的 8255 个单位全部来自生成工作。必需工作从 298347 降至 296487。九项候选图、成本与选择对照一致。原 300000 预算仍保留初始方案，关闭剪枝时已完成的表达式优化从 50 增至 56，开启剪枝时从 48 增至 53。
 
-全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。[验收记录](acceptance/artifacts/alignment/a6_memo_slot_mapping_v1/result.json)
+全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_slot_mapping_v1/result.json)

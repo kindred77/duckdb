@@ -1,6 +1,6 @@
 # 连续 Base selection 复用范围读取
 
-2026-12-14；P1/T3 最终端点预检版本通过局部验收，整体 P0/P1/P2 仍 active。首版与复核证据全部保留在[检查点](连续Base选择读取检查点.json)，不把早期实现成绩套给最终版本。
+2026-12-14；P1/T3 最终端点预检版本通过局部验收，整体 P0/P1/P2 仍 active。首版与复核证据全部保留在[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E8%BF%9E%E7%BB%ADBase%E9%80%89%E6%8B%A9%E8%AF%BB%E5%8F%96%E6%A3%80%E6%9F%A5%E7%82%B9.json)，不把早期实现成绩套给最终版本。
 
 BaseSegmentReader::ReadSelected 原先对连续选择也逐列逐行二分页目录、构造分组 map；单列 532480 行实际产生 532480 次逐行页定位，分组约 7.13/7.21 ms。检索并复用既有 ReadRange、原生 Vector/Append、ScanReadMetrics 和现有测试，不新增引擎、缓存、生产开关或持久格式。
 

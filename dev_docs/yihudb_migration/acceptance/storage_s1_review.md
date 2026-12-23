@@ -6,6 +6,6 @@
 
 发现一个Important问题：Blob路径只检查压缩类型，未检查blob_compression_opts.level，允许LZ4 level=9进入本构建未提供的HC编码器，静默生成未压缩输出。已在原生bundle添加真实DB测试，先复现3通过/1失败，再复用CheckCompressionSupportedWithManager校验Blob类型和级别。Blob始终使用builtin manager，不依赖自定义SST manager。修复后12项合同/依赖测试通过，包含level=9拒绝、默认/0/-1的真实压缩Blob写入、flush和读回。
 
-审查者复核了该修复、测试及RED/GREEN日志，确认Important已解决；无其他Critical/Important，未提出需延期的Minor。最终合并回归及来源哈希见[验收记录](storage_s1.json)。
+审查者复核了该修复、测试及RED/GREEN日志，确认Important已解决；无其他Critical/Important，未提出需延期的Minor。最终合并回归及来源哈希见[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s1.json)。
 
 明确未验收：Base reader/writer、DataChunk输入输出、SQL catalog/事务/快照/compaction、崩溃恢复、资源上限、Linux及分布式运行时、存储性能和RSS收益。对应S2—S7继续活跃。

@@ -1,6 +1,6 @@
 # Memo组的逻辑性质依赖生命周期
 
-状态：第1、2项交界的组级失效切片已实现并通过下列验证；完整第1–6项及原产品门保持开放。见[结果与原始记录](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)。
+状态：第1、2项交界的组级失效切片已实现并通过下列验证；完整第1–6项及原产品门保持开放。见[结果与原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)。
 
 本地GPORCA的 `CGroup::Insert` 标记新增逻辑算子；`FResetStats` 在当前组或可达输入变化时重置组统计，先解析重复组，处理循环并遍历全部逻辑孩子。`CGroupExpression::PostprocessTransform` 和 `CMemo::ResetStats` 分别在对应变换后和阶段统计派生前调用该检查。与此对照，旧 `NativeFilterProperties::Refresh` 因任意Memo版本变化清空全部依赖、安全性和约束事实，包括无关插入。
 
@@ -20,4 +20,4 @@ Memo组现拥有原始组实例身份、逻辑依赖版本和反向逻辑父依�
 
 统计提供者的全局失效、其他原生往返适配、完整候选/剪枝证明、CTE模式、工作量校准及全族迁移仍需继续；不据此关闭第1、2或6项。
 
-远程并发集成：提交c65a2a3aeed后，无冲突合入截至cdba3fb691a的11个存储/测试/文档文件，合并为78f324c30505。本切片输入与原290份工作不重叠，排除文档后的8项源码差异已登记；六目标预演无需重建，10个运行输入未变，合并后5项定向通过。见[集成记录](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)。未重复完整CBO，也不代替存储专项验收。
+远程并发集成：提交c65a2a3aeed后，无冲突合入截至cdba3fb691a的11个存储/测试/文档文件，合并为78f324c30505。本切片输入与原290份工作不重叠，排除文档后的8项源码差异已登记；六目标预演无需重建，10个运行输入未变，合并后5项定向通过。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)。未重复完整CBO，也不代替存储专项验收。

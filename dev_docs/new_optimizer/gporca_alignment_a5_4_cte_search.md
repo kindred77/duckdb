@@ -38,7 +38,7 @@ CTE scan 的原生源顺序及 batch-index 能力依赖执行模式，保持未�
 
 ## 验证
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_search_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_search_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_search_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_search_v1/identity.json)。
 
 - 首轮两个测试共三处功能 RED：成本操作未实现、两预算均无 CTE 方案。补齐后通过。
 - 源能力负回归在两个预算各复现一次错误声明，接口收紧后通过。一次字段名编译错误已纠正，不计功能 RED。

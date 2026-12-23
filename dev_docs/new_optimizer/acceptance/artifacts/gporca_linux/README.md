@@ -10,7 +10,7 @@
 
 ## 文件指纹与使用
 
-[source_comparison.json](source_comparison.json) 记录 S0 的全部 56 个来源文件、本机原始字节哈希及比较结果。26 项相同，30 项不同；LF→CRLF 后仍未匹配。后续使用对应机制时按本机源码重新审计，不将旧文件行号或旧哈希作为本次迁入的证据。
+[source_comparison.json](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/gporca_linux/source_comparison.json) 记录 S0 的全部 56 个来源文件、本机原始字节哈希及比较结果。26 项相同，30 项不同；LF→CRLF 后仍未匹配。后续使用对应机制时按本机源码重新审计，不将旧文件行号或旧哈希作为本次迁入的证据。
 
 当前只读取框架机制，尚未复制衍生产品代码。每次实际迁入同步登记原路径、原哈希、目标路径、复用部分、切断依赖及适用版权；保留修改说明。新 CBO 继续使用 DuckDB 原生算子/规则及 C++17，不链接整套 gpopt/gpos/naucrates。
 
@@ -20,7 +20,7 @@
 
 | 保存件 | 来源 | SHA-256 |
 | --- | --- | --- |
-| [COPYRIGHT](source/COPYRIGHT) | 本机父仓库根原始字节 | `d5e142ad646b17e279fd4dfbb1e034a8e195e486c7b3f5672d06b2881618255d` |
-| [LICENSE-2.0.txt](source/LICENSE-2.0.txt) | [Apache 官方全文](https://www.apache.org/licenses/LICENSE-2.0.txt) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
+| [COPYRIGHT](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/gporca_linux/source/COPYRIGHT) | 本机父仓库根原始字节 | `d5e142ad646b17e279fd4dfbb1e034a8e195e486c7b3f5672d06b2881618255d` |
+| [LICENSE-2.0.txt](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/gporca_linux/source/LICENSE-2.0.txt) | [Apache 官方全文](https://www.apache.org/licenses/LICENSE-2.0.txt) | `cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30` |
 
 本地 optimizer 核心中未发现单独 NOTICE；这仅描述本地来源树，不声称上游所有发行版本均无 NOTICE。若后续引入其他来源或发现附加声明，须同步保存。实际衍生文件保留其原始版权、适用归属及显著修改说明；发布前审计将所需声明和完整许可纳入产品分发，不以本证据目录替代最终分发登记。

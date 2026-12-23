@@ -8,4 +8,4 @@ GPORCA 在 `CJobGroupExpressionOptimization::EevtOptimizeSelf` 把选定的子�
 
 修改后首列和末列的工作量相同，范围仍为 [-2, 1]，关闭统计传播也能从单独的范围读取获得同一结果。45 项定向和相邻检查通过，0 跳过，包含原生选中子统计、完美哈希固定执行和 LIMITED_DISTINCT 候选。
 
-Q16 完整搜索的九项候选及成本对照一致。可选工作 366651→361453，其中生成工作 221505→216307，必需工作 279241→277494。原 300000 产品预算在两种剪枝模式下仍耗尽。[运行结果](acceptance/artifacts/alignment/a6_aggregate_dense_range_reuse_v1/result.json)
+Q16 完整搜索的九项候选及成本对照一致。可选工作 366651→361453，其中生成工作 221505→216307，必需工作 279241→277494。原 300000 产品预算在两种剪枝模式下仍耗尽。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_aggregate_dense_range_reuse_v1/result.json)

@@ -10,4 +10,4 @@ GPORCA 的 `CEngine::InsertXformResult` 消费带来源的变换结果，将结�
 
 首个节点插入前的中断检查由 13 次降至最多 6 次。ROW_NUMBER、TopKey、Memo 及原生规则共 146 项定向和相邻测试通过，0 跳过。
 
-Q16 完整搜索的九项候选及成本对照一致。可选工作前后均为 366651，必需工作前后均为 279241。 原 300000 门在两种剪枝设置下仍耗尽。其余适配层迁移和原预算验收继续开放。[运行结果](acceptance/artifacts/alignment/a6_row_number_single_capture_v1/result.json)
+Q16 完整搜索的九项候选及成本对照一致。可选工作前后均为 366651，必需工作前后均为 279241。 原 300000 门在两种剪枝设置下仍耗尽。其余适配层迁移和原预算验收继续开放。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_row_number_single_capture_v1/result.json)

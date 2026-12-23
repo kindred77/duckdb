@@ -1,5 +1,0 @@
-run,window,full_observe_us,full_prepare_us,full_retire_us,compact_observe_us,compact_prepare_us,compact_retire_us,full_total_us,compact_total_us,reduction_pct,compact_shared_net_us,compact_min_margin_us
-nn17,a,16,42050,1,12,8529,1,42067,8542,79.69,-40614,-108995
-nn17,b,1098,39438,0,12,8382,1,40536,8395,79.29,-23827,-106109
-nn18,a,361,42089,1,479,7735,1,42451,8215,80.65,75342,2631
-nn18,b,3317,41111,1,464,8123,0,44429,8587,80.67,81955,732

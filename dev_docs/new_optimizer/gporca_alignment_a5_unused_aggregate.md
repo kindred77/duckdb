@@ -18,7 +18,7 @@
 
 十种独立/冻结/全局禁用/零额度配置，32/128/512 三个局部额度停止与同预算恢复，64 列的完整结果检查，原生第 100 个 checkpoint 中断与新副本恢复均通过。默认空回调没有泄漏前一实例的 checkpoint。七种类型/布局语义配置包含重复别名、空输入、相同/不同 FILTER、仍需保留的 COUNTstar、VARCHAR LIST 和零聚合状态的分组输出；这些额外配置以禁用优化后的固定逻辑选择核对完整结果/类型，不冒充上面的固定物理图证据。
 
-实际日志及来源身份见[验收结果](acceptance/artifacts/alignment/a5_unused_aggregate_v1/result.json)。共享原生接口改动后 13 个目标重建通过；测试补充后两个目标重建通过。单项 1/1，定向/相邻 **52/52、0 跳过、19 秒**；原生列裁剪 24/24、4 秒；完整 CBO **663/663、0 跳过、172 秒**。原生聚合范围 206 通过、3 条件跳过（两个 longdouble、一个 TPCH）、55 秒；公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3；原冗余排序配置门完整 1/1。
+实际日志及来源身份见[验收结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_unused_aggregate_v1/result.json)。共享原生接口改动后 13 个目标重建通过；测试补充后两个目标重建通过。单项 1/1，定向/相邻 **52/52、0 跳过、19 秒**；原生列裁剪 24/24、4 秒；完整 CBO **663/663、0 跳过、172 秒**。原生聚合范围 206 通过、3 条件跳过（两个 longdouble、一个 TPCH）、55 秒；公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3；原冗余排序配置门完整 1/1。
 
 802 份源码/测试、8 个运行文件、26 份参考文件在各阶段前后一致，原有 43 份工作文件保留检查通过。AVG 盈利性原第 38 行仍失败；DISTINCT 21 通过/2 个计划断言失败，失败后的语句仍不算已验证。
 
@@ -28,4 +28,4 @@
 
 ## 远程集成
 
-首次 push 时远程增加 Rocks pending base flush 等提交，已正常合并。[集成核对](acceptance/artifacts/alignment/a5_unused_aggregate_v1/integration.json)记录 12 个 Rocks/测试/存储文档路径；后端禁用且不在 Ninja 活跃闭包。合并前后 802/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，没有机械重建或声称运行独立后端测试。
+首次 push 时远程增加 Rocks pending base flush 等提交，已正常合并。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_unused_aggregate_v1/integration.json)记录 12 个 Rocks/测试/存储文档路径；后端禁用且不在 Ninja 活跃闭包。合并前后 802/8/26 身份及原有工作保留检查完全一致，沿用本纪元结果，没有机械重建或声称运行独立后端测试。

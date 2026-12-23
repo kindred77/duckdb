@@ -1,7 +1,7 @@
 # S0 运行证据独立复核
 
 - 日期：2026-12-04；只读复核，不改文件、不重跑构建或测试。
-- 范围：[有效汇总](../acceptance/artifacts/s0/runtime_verified/summary.json)、原始结果/profile/schema/EXPLAIN、[派生分析](../acceptance/artifacts/s0/analysis.json)、测试日志、源码及构建身份和最终基线报告。
+- 范围：[有效汇总](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s0/runtime_verified/summary.json)、原始结果/profile/schema/EXPLAIN、[派生分析](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s0/analysis.json)、测试日志、源码及构建身份和最终基线报告。
 - 结论：运行证据复核通过，无运行验收阻塞；不代表新 CBO 已实现或已通过产品切换验收。
 
 ## 核验结果

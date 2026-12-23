@@ -18,6 +18,6 @@
 
 ## 修复与阶段结论
 
-2026-12-09更新：S5当前Windows阶段完成。普通SQL INSERT/UPDATE/DELETE、PK修改/重插、ON CONFLICT及原生通用MERGE已接入同一事务；真实MySQL链路、默认/CBO、晚失败完整回滚均有证据。独立审查的一项共享事务Important已修复：事务范围可取消写入准入、固定语句overlay、catalog缓存同步及保留owner计费；共享INSERT/UPDATE/DDL/MERGE、等待取消、嵌套自等待、跨批视图和私有Base/Delta跨rollback释放控制通过。扩展组合65通过/1个手动生命周期fixture失败，补齐StatementEnd后该1项通过，格式化后5项通过；不宣称一次66项全绿。见[阶段验收](storage_s5.json)和[审查处理](storage_s5_review.md)。S6/S7及Windows交付继续活跃，用户排除的sanitizer、Linux、分布式及高风险操作未执行。
+2026-12-09更新：S5当前Windows阶段完成。普通SQL INSERT/UPDATE/DELETE、PK修改/重插、ON CONFLICT及原生通用MERGE已接入同一事务；真实MySQL链路、默认/CBO、晚失败完整回滚均有证据。独立审查的一项共享事务Important已修复：事务范围可取消写入准入、固定语句overlay、catalog缓存同步及保留owner计费；共享INSERT/UPDATE/DDL/MERGE、等待取消、嵌套自等待、跨批视图和私有Base/Delta跨rollback释放控制通过。扩展组合65通过/1个手动生命周期fixture失败，补齐StatementEnd后该1项通过，格式化后5项通过；不宣称一次66项全绿。见[阶段验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s5.json)和[审查处理](storage_s5_review.md)。S6/S7及Windows交付继续活跃，用户排除的sanitizer、Linux、分布式及高风险操作未执行。
 
 事务操作短锁与不可变读视图使shared reader不遍历writer正在修改的映射；Delta记录发布后const共享，只复制有界metadata并保留原owner。写准入在BuildPipelines，不在执行worker等待或元数据EXPLAIN阶段施工，DDL复用同协调器。执行线程登记用于拒绝嵌套自等待，登记表及视图表分配前计费、销毁后释放。原反例与顺序读视图反控均RED→GREEN；未使用sanitizer或并发std::map竞争实验。一次整体审查的Important已处理，不再发起复审。

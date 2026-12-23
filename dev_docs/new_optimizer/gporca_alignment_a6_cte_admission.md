@@ -37,7 +37,7 @@
 
 固定候选计时、当前证据及归档见 [a6_cte_admission_v1](acceptance/artifacts/alignment/a6_cte_admission_v1/README.md)。历史 v2 计时保持原纪元。剩余 Q16/AVG 计划门、上述留出准入/模式定价和内存峰值校准、完整 Task 8 全族/规则/入口、Task 9–10 及 A5/A6 整体继续开放。
 
-交付时正常合并远程独立 Rocks 更新；当前构建图未配置 Rocks，本切片三份源码、十个运行文件的变更标记及原有工作保持不变。见[集成身份核对](acceptance/artifacts/alignment/a6_cte_admission_v1/integration.json)。保留原验证纪元，不宣称 Rocks 构建或合并后完整重验。
+交付时正常合并远程独立 Rocks 更新；当前构建图未配置 Rocks，本切片三份源码、十个运行文件的变更标记及原有工作保持不变。见[集成身份核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_admission_v1/integration.json)。保留原验证纪元，不宣称 Rocks 构建或合并后完整重验。
 
 ## 物化 CTE 的首块预留
 
@@ -1191,7 +1191,7 @@ Pipeline::CanUseExternalInput、SelectExternalInputCandidates 和 PhysicalCTE::G
 
 - 新增 cbo_cte_nested_sinks。65536 行、单线程和双线程、固定计划各执行两次。修复前预测 0 个直接读者，
   实际 2 个，修复后相符。计价不写表，运行时工作表空，结果为 257 和 509，条件内存仍保留。
-- 复用 [原协议](acceptance/artifacts/alignment/a6_cte_admission_v1/benchmark/frozen_protocol.json) 的 distinct 下两个 narrow 输入，
+- 复用 [原协议](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_admission_v1/benchmark/frozen_protocol.json) 的 distinct 下两个 narrow 输入，
   将旧探针提取和构造改用 ExtractPhysicalTree、WithLogicalView 和当前 Plan，输出每个候选的交付与内存。
   单线程、256MB、聚合搜索不剪枝 2000000、产品默认 300000。修复前后各跑一次 preflight，
   每个样本的原始、共享及产品固定图各执行两次，核对完整类型、结果和收集器根身份。未重跑计时，成本单位不是时间。
@@ -1317,7 +1317,7 @@ Linux reldebug 单任务构建，48 项通过，零跳过。成本单位不代�
   增加 bridge 时条件保留从 2R 到 3R，条件峰值另增一个 32 块向量窗口，双线程再加一块向量。
   必需峰值仍为两个连接构建块。释放结果后 COLUMN_DATA 相对基线只含一或两份工作表及两个构建块，
   释放预编译计划后回到基线。该对照验证保留与回退计费，不能将条件预留当作同时驻留实测。
-- [SQL 入口记录](acceptance/artifacts/alignment/a6_cte_relay_peak.csv)改用 range(200000) t(i)，
+- [SQL 入口记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_relay_peak.csv)改用 range(200000) t(i)，
   其余查询形态沿用固定测试。开发 CBO 预算 300000、256MB，每个组合独立进程两次，
   reverse=1 时先读 b 再读 a。16 次结果均为 (0,65536,131072)。JSON operator 中 a、b 均物化，
   bridge 均为 STREAMING_FANOUT。system.peak_buffer_memory 的两级最大值为 4456992 B，
@@ -1329,7 +1329,7 @@ Linux reldebug 单任务构建，48 项通过，零跳过。成本单位不代�
 
 15fecd44ebe 工作树，沿用上节 SQL 入口和列定义，只将 range 改为 2000000 行。
 每次独立进程，内存 12MB，私有临时目录上限 96MB，原生及开发 CBO 各 16 次，预算 300000。
-[逐次记录](acceptance/artifacts/alignment/a6_cte_relay_spill.csv)中 relay 表示增加 bridge，reverse
+[逐次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_relay_spill.csv)中 relay 表示增加 bridge，reverse
 表示前两个输入交换。两组前后核对 shell 和动态库哈希，分别为
 2e25d8bc789147be887e3afe006b74626dc132a0d6520a154d6d098b898f91cd 和
 f766eb1a8c84e0900ef6fadc4d92f0a964d44657feffe2f25fb51095c52d5f2a。
@@ -1349,7 +1349,7 @@ f766eb1a8c84e0900ef6fadc4d92f0a964d44657feffe2f25fb51095c52d5f2a。
 ### 受限内存下的物理输入顺序
 
 复用上节三级输入的 16 份 JSON，另在相同二进制上对原生入口禁用 join_order 和
-build_side_probe_side，新增 8 次均通过结果和临时占用释放检查。[按物理树归并](acceptance/artifacts/alignment/a6_cte_relay_order.csv)
+build_side_probe_side，新增 8 次均通过结果和临时占用释放检查。[按物理树归并](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_relay_order.csv)
 取两个左深 CROSS_PRODUCT 从左到右的 STREAMING_LIMIT 偏移，0 来自 a，其余来自 b。
 bridge_input 和 last_input 为各生产者直接孩子的 intermediate_rows。修正前节反序最大写入值，
 单线程第二轮为 20054016 B。
@@ -1370,7 +1370,7 @@ bridge_input 和 last_input 为各生产者直接孩子的 intermediate_rows。�
 ### 缓冲窗口与共享存储的提前停止边界
 
 851e71d580a 工作树，复用上节 SQL、二进制及资源限制，启用 PhysicalOperator 内存日志。
-[16 次事件记录](acceptance/artifacts/alignment/a6_cte_spool_events.csv)只取末级 b。
+[16 次事件记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_spool_events.csv)只取末级 b。
 SpoolCreated 列为创建时缓冲批数，零表示未创建。ConsumerUnregistered 在回收后记录剩余批数，
 不代表累计写入。最后一次注销后均归零，返回值及临时占用释放均通过。
 
@@ -1396,13 +1396,13 @@ SpoolCreated 列为创建时缓冲批数，零表示未创建。ConsumerUnregist
 同一交换重置后两者重新阻塞，提交数据并结束生产后各自完整读取一次。单任务增量构建及
 新例与交叉复核约 170 秒，最高 74°C，6 项通过，零跳过。覆盖重新执行，不承诺任意位置倒读。
 
-沿用[冻结协议](acceptance/artifacts/alignment/a6_cte_admission_v1/benchmark/frozen_protocol.json)
+沿用[冻结协议](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_admission_v1/benchmark/frozen_protocol.json)
 及上文峰值驱动，关闭 profiler，恢复三棵固定图的两轮七组 ABBA。条件搜索环境沿用
 268435456 B，连接设置仍为 256 MB，留出共享预留 286786720 B 超过二者。
 动态库 SHA256 为 fcf9b1fb0a7ca81c726bdfd87e1c00919da6803f208fbe30fb5d7d68173e907c，
 驱动 SHA256 为 c5f76db277bdd4278e9cce1fc49987336062abbe36d798de19431a7533d25334。
 两组预检各 6 次、正式各 130 次，收集器根身份、完整结果和类型均通过。
-[224 次计时](acceptance/artifacts/alignment/a6_cte_narrow_305ec1f.csv)中 0 为原始、1 为共享、
+[224 次计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_narrow_305ec1f.csv)中 0 为原始、1 为共享、
 2 为产品选中的固定根。包含结果物化，未计规划。单线程，采样约 205 秒，最高 67°C。
 源码差异和输入哈希前后相同。其他构建及测试进程检查从主样本静置期开始，计时期间未发现冲突。
 
@@ -1443,7 +1443,7 @@ ResolveExternalInputs 还会纳入运行时过滤边并在判环后撤销直接�
 
 ### 双连接溢写与小额预留
 
-[逐轮数据](acceptance/artifacts/alignment/a6_cte_concurrent_reservations.csv)中 mode 为 CBO 开关。
+[逐轮数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_concurrent_reservations.csv)中 mode 为 CBO 开关。
 同实例两连接分别准备三层物化 CTE，再同步执行。两线程、两核、24 MB 内存、96 MB 临时空间，
 每条 15 秒，搜索预算 300000。两百万行 BIGINT 均匀输入与九成归零输入的行数、和、零值数分别为
 (2000000,1999999000000,1) 和 (2000000,199999000000,1800001)。每种模式两轮。
@@ -1493,7 +1493,7 @@ limfixed.8fRfiY 校验 33705 份输入，串行构建及定向回归最高 77°C
 生产者只须等这些读者初始化，不必等它们完成其他构建。保留全图调度、其他交换判环、
 聚合本身及子计划的内存核算。原生默认计划不设置固定数量。
 
-[双样本预检](acceptance/artifacts/alignment/a6_cte_grouped_admission.csv)沿用原冻结协议。
+[双样本预检](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_grouped_admission.csv)沿用原冻结协议。
 directprobe.fqpAcy 与 directprobe.Kb5gga 的驱动源码 SHA256 均为
 206e7b617a83d55cc491002c5298738cda32d27d735788b673435cf2195f8e68。两版各 12 次固定执行，
 三种根各回放两次，核对类型、完整结果和收集器根身份。原 8388608 行主样本保持共享。
@@ -1512,7 +1512,7 @@ dgcheck.NU2hdi 含 [cbo] 1360 项和原生物化环 3 项，1363/1363，零重�
 复用 cte_peaks.Ba4h2c 驱动，改为每次执行检查固定数量、直接交付、零缓冲、零物化及工作表空。
 fixedpeak.fiI637 驱动 SHA256 为 ebb30aa64cb5e0319341b0b4010fc6c42055ace434793a914d449ce427eb2bc1。
 H=1，单线程，原始、共享、产品各独立进程，规划后开启 JSON profiling，每个固定根执行两次。
-[逐次记录](acceptance/artifacts/alignment/a6_cte_grouped_peak.csv)中原始根无交换，相关列留空。
+[逐次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_grouped_peak.csv)中原始根无交换，相关列留空。
 12 次完整结果、类型及根身份检查通过，8 次共享执行均满足固定交付合同。最高 61°C。
 
 产品两例均选共享。8388608 行样本全池峰值 161784320 B，临时目录峰值 0。
@@ -1523,7 +1523,7 @@ H=1，单线程，原始、共享、产品各独立进程，规划后开启 JSON
 
 #### 固定分组与混合自连接并发
 
-[四轮观测](acceptance/artifacts/alignment/a6_cte_concurrent_delivery.csv)复用双连接溢写驱动的同步准备和
+[四轮观测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_concurrent_delivery.csv)复用双连接溢写驱动的同步准备和
 1 ms 采样，以及 cte_delivery_fallback.test 的两个查询。分组输入直接从 range 生成，保留原表达式。
 同一实例两个连接、两线程、64 MB 内存、256 KB 算子限额、96 MB 临时空间，禁用 join_order 和
 build_side_probe_side，预算 300000，每条 15 秒。mode 表示开发 CBO 开关，g 为分组，j 为自连接，

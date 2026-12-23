@@ -38,7 +38,7 @@ OOM 来自原生分配，不是 mock 成本拒绝、预算截断或人为抛错�
 
 ## 验证与范围
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_runtime_memory_v1/identity.json)。
 最终两项定向通过，完整当前 CBO **586/586、0 跳过、144 秒**，原生 CTE 定向 **16/16、0 跳过、4 秒**。
 原生门包括 15 份 SQL 和一项流式 API；没有以 CBO 固定图单独替代默认原生路径。
 156 份相关源码/测试、7 运行文件、17 参考在两门前后相同，原有 43 份工作文件保留，范围格式及 diff 检查通过。

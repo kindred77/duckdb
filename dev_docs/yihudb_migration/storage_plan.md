@@ -1,6 +1,6 @@
 # Base文件与Delta RocksDB迁移实施计划
 
-2026-12-13退出门核对：编号2/3/4/5的当前Windows实施及控制已具独立证据，完整RG列fold已按用户确认改为单RG单文件并复制未更新列；本计划下方旧笼统checkbox不能用来重复触发已证测试。原facts Capture/Archive/import/replay消费门已核对完成；原OperationId/显式维护边界已获用户确认、并行SQL明确后置；原接口实现及受影响Windows控制已完成；后续最终综合交付均以[主跟踪当前面板](主跟踪文档.md)及[本次逐项核对](acceptance/storage_2345_requirements_audit.json)为准。未关闭整个S6/S7，未测试范围不冒称完成。
+2026-12-13退出门核对：编号2/3/4/5的当前Windows实施及控制已具独立证据，完整RG列fold已按用户确认改为单RG单文件并复制未更新列；本计划下方旧笼统checkbox不能用来重复触发已证测试。原facts Capture/Archive/import/replay消费门已核对完成；原OperationId/显式维护边界已获用户确认、并行SQL明确后置；原接口实现及受影响Windows控制已完成；后续最终综合交付均以[主跟踪当前面板](主跟踪文档.md)及[本次逐项核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_2345_requirements_audit.json)为准。未关闭整个S6/S7，未测试范围不冒称完成。
 
 2026-12-13现行执行口径：按主跟踪C1—C8及已确认T0—T9迁移原已实现能力。本文旧阶段计数保留各自源码身份，不能覆盖最新原设计纠正；下方公共身份/Delta/S6接口已同步当前实现。原真实并行SQL source未完成，用户已确认另立后续任务；不将它视为已实现能力缺失，本轮继续原已实现能力迁移及整体S6/S7受影响验收。
 
@@ -59,12 +59,12 @@
 **Interfaces:** `RowIdentity`可编码/解码且不等于物理地址；`SnapshotDescriptor`不含指针；`BaseFileRef`携带完整性/格式信息；`CommitOutcome {COMMITTED, REJECTED, UNKNOWN, transaction_id, commit_version}`。后续任务只依赖这些值合同，不私自增加全局registry。
 
 - [x] 在合同文档逐项审计旧storage/src、storage_common与DuckDB的FileSystem/列段编码/压缩/allocator/buffer、CRoaring、lz4、crypto；说明直接复用/扩展/不能复用的证据。比较旧codec封装、原生列段可拆部分和Parquet读写，选择支持独立读/投影/校验及列段替换的Base容器；首个新容器版本固定为1，不读旧开发格式。
-- [x] 按原设计纠正Delta：固定4096行范围累计列页，跨提交保留未修改行；按table/tablet/rowgroup/列序号/chunk定位，复用原编码与真实合并主体。删除每行operation、独立rowset/layout epoch和生命周期列；发布后位置保持不变，改变位置由重写生成新group并原子更新PK。当前Windows证据见[固定累计页](acceptance/storage_original_fixed_delta_checkpoint.json)及主跟踪C2/C7。
+- [x] 按原设计纠正Delta：固定4096行范围累计列页，跨提交保留未修改行；按table/tablet/rowgroup/列序号/chunk定位，复用原编码与真实合并主体。删除每行operation、独立rowset/layout epoch和生命周期列；发布后位置保持不变，改变位置由重写生成新group并原子更新PK。当前Windows证据见[固定累计页](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_original_fixed_delta_checkpoint.json)及主跟踪C2/C7。
 - [x] 原生合同验证命名空间、紧凑group/ordinal定位、临时SQL目标、反向/溢出/未知版本拒绝及SnapshotDescriptor编码不含本地地址；删除重插的新位置/旧目标与回滚未发布位置复用见C7生命周期证据，不恢复独立incarnation字段。
 - [x] 提取RocksDB实际编译源、cmake/build必需输入及完整许可，保留原dd25101f来源和修改清单，无.git/示例/旧产物；统一CRT/RTTI和LZ4，禁全局FORCE污染其他扩展。必要依赖单独明确，不读取E盘库/头作为产品依赖。
 - [x] 构建rocksdb扩展及`yihudb_rocks_tests_loadable_extension`，运行`[rocks_contracts]`并检查开关OFF的原生配置不需新依赖；显式提交S1。此时未承诺ATTACH/SQL可用，不能把扩展加载smoke当存储完成。
 
-**当前Windows验收：** 三项交付完成；合并远端CBO后69项原生、7项CLI、2项许可复制及实际扩展加载通过。独立整体审查的Blob能力校验问题已RED→GREEN修复并复核。见[验收记录](acceptance/storage_s1.json)与[审查报告](acceptance/storage_s1_review.md)。S2—S7未完成，未宣称SQL后端或性能验收。
+**当前Windows验收：** 三项交付完成；合并远端CBO后69项原生、7项CLI、2项许可复制及实际扩展加载通过。独立整体审查的Blob能力校验问题已RED→GREEN修复并复核。见[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s1.json)与[审查报告](acceptance/storage_s1_review.md)。S2—S7未完成，未宣称SQL后端或性能验收。
 
 ### S2：不可变Base列式文件与DataChunk边界
 
@@ -77,7 +77,7 @@
 - [x] 完成当前平台FileSystem写入/文件sync及目录持久化合同，必要扩展其最小通用能力；private owner析构只清理自己未发布文件，不能删未知目录。尚未持久化的Finish产物不得标为可提交。用测试FS记录/拒绝缺失durability步骤。
 - [x] 运行两个tag及相邻Vector/文件控制；计数证明未读未投影列、成功后才发布metrics，记录BufferManager/租约峰值与释放基线。显式提交S2。
 
-**当前Windows验收：** Base/DataChunk/持久化/投影和资源边界已实现，87项原生组合、7项CLI及实际LOAD通过，测试诊断增强后27项存储定向再次通过。见[S2验收](acceptance/storage_s2.json)。S2/S3组合整体独立review在S3结束时执行；Linux/真实断电未验收。
+**当前Windows验收：** Base/DataChunk/持久化/投影和资源边界已实现，87项原生组合、7项CLI及实际LOAD通过，测试诊断增强后27项存储定向再次通过。见[S2验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s2.json)。S2/S3组合整体独立review在S3结束时执行；Linux/真实断电未验收。
 
 ### S3：Delta域、快照与本地原子事务
 
@@ -101,7 +101,7 @@
 - [x] scan统一Base+Delta+本事务前语句overlay，投影/支持的TableFilter推下、其余原生残余计算；统计与剪枝分别处理陈旧/缺失，避免Base旧边界误裁剪Delta更新值。不把metadata count当向量性能主成绩。
 - [x] 运行三个SQL文件及`[rocks_catalog]`，验证默认/CBO入口通过当前Catalog回调，不通过关CBO规避缺口；需要通用callback修复先协调最小公共接线，不重写其规则。显式提交S4。
 
-**当前Windows阶段验收：** I1/I2审查问题已修复，最终定向57项通过、0跳过，见[验收](acceptance/storage_s4.json)。S5/S6继续实施，未宣称完整存储后端或其他平台完成。
+**当前Windows阶段验收：** I1/I2审查问题已修复，最终定向57项通过、0跳过，见[验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4.json)。S5/S6继续实施，未宣称完整存储后端或其他平台完成。
 
 ### S5：普通SQL写入与upsert
 
@@ -113,11 +113,11 @@
 - [x] 用S1稳定RowIdentity从原生虚拟列定位目标；表达式/类型转换由DuckDB执行。相同行被多输入命中按原生语义处理，不擅自last-row-wins。未支持形态提前明确拒绝，禁止借用DuckTableEntry错误cast。
 - [x] 运行DML/upsert/事务文件和`[rocks_dml_identity]`；增加同statement扫描写入不反馈测试、重排/布局变化仍正确；P3 MySQL服务端以显式ATTACH新后端验证同一路径，不另写SQL执行器。显式提交S5。
 
-**当前Windows阶段验收：** 普通SQL DML/upsert与MySQL同路径已验证，共享事务审查问题已修复，见[S5验收](acceptance/storage_s5.json)。S6/S7继续活跃。
+**当前Windows阶段验收：** 普通SQL DML/upsert与MySQL同路径已验证，共享事务审查问题已修复，见[S5验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s5.json)。S6/S7继续活跃。
 
 ### S6：Base合并、回收、资源与故障恢复
 
-- [x] P0-1当前Windows定位收敛切片：恢复tablet/rowgroup/ordinal，复用持久发号并实现多group追加/封存，统一codec及读写/维护/回收/恢复消费者，删除旧rowset/epoch类型和可变布局API；显式格式升级/打开前拒绝旧目录。多group同ordinal、PK重插、不复用、旧prepared/快照/UNKNOWN及真实SQL跨组验证通过，见[检查点](acceptance/storage_rowgroups_checkpoint.json)。位置重排/split未实现，不冒称验收；S6其余项目保持未勾选。
+- [x] P0-1当前Windows定位收敛切片：恢复tablet/rowgroup/ordinal，复用持久发号并实现多group追加/封存，统一codec及读写/维护/回收/恢复消费者，删除旧rowset/epoch类型和可变布局API；显式格式升级/打开前拒绝旧目录。多group同ordinal、PK重插、不复用、旧prepared/快照/UNKNOWN及真实SQL跨组验证通过，见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_rowgroups_checkpoint.json)。位置重排/split未实现，不冒称验收；S6其余项目保持未勾选。
 
 **Files:** 当前实现位于`storage/{storage_domain.cpp,storage_data.cpp,base_maintenance.cpp,reclamation.hpp,native_resources.cpp}`及既有Base文件/资源原语；控制在`test/rocksdb/{test_delta_transaction.cpp,test_scan_cursor.cpp,test_wal_faults.cpp,test_native_resources.cpp}`和现有Rocks SQL文件，不新增计划占位模块。
 
@@ -171,9 +171,9 @@ Files：既有base_maintenance.hpp/.cpp及既有test_native_resources.cpp/test_w
 
 Task 1接线说明：ExecuteOperation只覆盖当前catalog中的一个StorageTransaction；调用方在进入接口前依据完整逻辑请求计算32字节摘要，不能使用每次执行新发的内部ID或回调执行后的物理WriteBatch作为摘要。本接口检查ID与该请求摘要的绑定，prepare仅使用传入事务完成请求；不增加自动SQL重放、跨catalog原子性或调用方任意外部副作用的保证。Native现有写入始终同步，收据confirmation继续使用同一ForegroundWriteOptions(true)，未新增异步持久化选项。
 
-Task1当前Windows结果：[收据检查点](acceptance/storage_operation_receipt_checkpoint.json)，最终36项通过/0跳过，161输入匹配。原API缺失及无修改请求真实RED分开保存，未将各阶段计数加总；Task2及最后综合交付继续。
+Task1当前Windows结果：[收据检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_operation_receipt_checkpoint.json)，最终36项通过/0跳过，161输入匹配。原API缺失及无修改请求真实RED分开保存，未将各阶段计数加总；Task2及最后综合交付继续。
 
-Task2当前Windows结果：[显式维护检查点](acceptance/storage_explicit_maintenance_checkpoint.json)，实际取消RED→GREEN、同ID/同scope并发及真实WAL控制完成；最终C++24/SQL11分别通过，161输入匹配。Task1原目录选择错误已更正并在当前纪元补齐实际11 SQL，不把先前计数改大。Task3整体迁移综合核对继续，已确认范围不再重复提问。
+Task2当前Windows结果：[显式维护检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_explicit_maintenance_checkpoint.json)，实际取消RED→GREEN、同ID/同scope并发及真实WAL控制完成；最终C++24/SQL11分别通过，161输入匹配。Task1原目录选择错误已更正并在当前纪元补齐实际11 SQL，不把先前计数改大。Task3整体迁移综合核对继续，已确认范围不再重复提问。
 
 Task3生命周期差项（2026-12-13，当前Windows修复验证完成）：8KiB控制元数据下保留一个活跃table，连续create/Stop/DROP第三个临时table无法准入，8秒内旧控制不释放，实际RED。恢复原tablet退役时维护状态释放：沿现RunFiles阶段以原64项量级有界续扫空闲控制；仅Native精确TABLE_METADATA缺失可证明表已退役，错误/恢复栅栏不作缺失。队列中/在途/Stop等待者不清理，重查同一owner再移除，外部Wait持有的shared owner继续计费。表已不存在时Stop幂等返回，不重建已退休控制；活跃表的非法tablet仍拒绝。仅私有HasTable点查用于资源生命周期，不新增公共SQL、持久字段、worker或额度。先真实RED再同scope/取消/UNKNOWN/GC相邻验证，不重跑规模矩阵。
 

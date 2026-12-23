@@ -12,9 +12,9 @@ GPORCA的CExpressionHandle通过附着的Group/GroupExpression读取共享的统
 
 此切片不删除全局统计探索保护，也不关闭完整第1/2项。相关变化后的冷证明仍需要图构造，服务内部保留完整内容索引用于精确复用；完整Memo性质接口、局部探索完成证明、全族迁移及原预算门仍待后续对齐，不把一次缓存命中视为根因全部关闭。
 
-[本轮结果与证据](acceptance/artifacts/alignment/a6_statistics_dependency_handles_v1/result.json)包含RED、两次一致构建、新用例、相邻门、完整788项的精确八批范围、Q16完整打印对照、原预算两种剪枝及DISTINCT/AVG原门。20543源码身份、10运行文件和9参考文件在验证前后相同，原有290项工作逐字保留。所有重负载串行、j1/两CPU，启动前实际低于65°C，连续两次5秒采样达到89°C则终止自有进程树。初次新增用例启动被66°C检查拒绝，未启动测试；降温后完成。完整门无热中止。SYSTEM SAMPLE及TopKey取消的历史间歇问题仍开放，本轮通过不能关闭它们。
+[本轮结果与证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_dependency_handles_v1/result.json)包含RED、两次一致构建、新用例、相邻门、完整788项的精确八批范围、Q16完整打印对照、原预算两种剪枝及DISTINCT/AVG原门。20543源码身份、10运行文件和9参考文件在验证前后相同，原有290项工作逐字保留。所有重负载串行、j1/两CPU，启动前实际低于65°C，连续两次5秒采样达到89°C则终止自有进程树。初次新增用例启动被66°C检查拒绝，未启动测试；降温后完成。完整门无热中止。SYSTEM SAMPLE及TopKey取消的历史间歇问题仍开放，本轮通过不能关闭它们。
 
-实现提交`6293d338e2b`。[远程集成检查](acceptance/artifacts/alignment/a6_statistics_dependency_handles_remote_integration_v1/result.json)确认正常合并`d187262134c`无冲突：三项迁移文档及三项Rocks源码/测试变化，五项本切片源码、10运行文件、9参考身份及原有290项内容保持，六目标预演无构建工作。完整门与原失败保留上述验收纪元，不将合并核对写成重新完整验收。
+实现提交`6293d338e2b`。[远程集成检查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_dependency_handles_remote_integration_v1/result.json)确认正常合并`d187262134c`无冲突：三项迁移文档及三项Rocks源码/测试变化，五项本切片源码、10运行文件、9参考身份及原有290项内容保持，六目标预演无构建工作。完整门与原失败保留上述验收纪元，不将合并核对写成重新完整验收。
 
 ## 统计依赖的别名映射和输入登记
 

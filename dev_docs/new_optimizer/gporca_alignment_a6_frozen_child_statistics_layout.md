@@ -10,6 +10,6 @@ GPORCA 的 `CExpressionHandle::DeriveUsedColumns` 从组的派生性质读取标
 
 原 300000 预算下，关闭和开启剪枝时完成的表达式优化任务分别从 42 和 38 个增至 48 个。两种模式仍耗尽预算并返回初始方案。
 
-合入远端扫描统计更新前，全量 CBO 执行 822 项，821 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件第 431 行和 AVG 文件第 38 行仍失败。[验收记录](acceptance/artifacts/alignment/a6_frozen_child_statistics_layout_v1/result.json)
+合入远端扫描统计更新前，全量 CBO 执行 822 项，821 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件第 431 行和 AVG 文件第 38 行仍失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_frozen_child_statistics_layout_v1/result.json)
 
 合入更新后重新构建，36 项物理候选与 profiling 定向回归通过。CBO 开关两种模式的实表查询都返回正确结果，并报告一个实际产出数据的扫描线程。完整 Q16 诊断输出与合入前逐字节一致。

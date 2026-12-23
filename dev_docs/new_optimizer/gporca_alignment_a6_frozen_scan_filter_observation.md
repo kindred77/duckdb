@@ -10,4 +10,4 @@ GPORCA 的 `CExpressionHandle::Pop` 从已绑定的表达式或组表达式读�
 
 完整 Q16 诊断的九项对照一致，可选工作 472329，必需工作 305097。两种剪枝模式仍耗尽原 300000 预算。回归记录的是规则中的复制次数，运行耗时仍待测量。
 
-全量 CBO 执行 818 项，817 项通过、1 个原预算用例失败、0 项跳过。原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败。同步存储文档和 RocksDB 测试后，六个 CBO 构建目标预演无需重建。验收核对了十项运行文件、29 份 GPORCA 参考和原有的 290 份本地工作。[验收记录](acceptance/artifacts/alignment/a6_frozen_scan_filter_observation_v1/result.json)
+全量 CBO 执行 818 项，817 项通过、1 个原预算用例失败、0 项跳过。原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败。同步存储文档和 RocksDB 测试后，六个 CBO 构建目标预演无需重建。验收核对了十项运行文件、29 份 GPORCA 参考和原有的 290 份本地工作。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_frozen_scan_filter_observation_v1/result.json)

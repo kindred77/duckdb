@@ -1,7 +1,0 @@
-{
-  "source_commit": "3f6331fa04f",
-  "source_path": "src/optimizer/cbo/statistics_provider.cpp",
-  "source_sha256": "5a99ec6cfb08ae6ee153fe88331a811daa35086ce2123364dc74f9add92d504d",
-  "override": "Only prior CaptureCatalogs method renamed CaptureSources, compiled against actual current header. Current Memo, derivation and provider remainder retained. Default invalid registration stamp causes recapture on global changes as in the old method. Query-local counterfactual, not old submitted-tree build or general rollback control.",
-  "purpose": "Compare mandatory registration work and exact printed Q16 candidate/cost graph without copying private State or changing production budgets"
-}

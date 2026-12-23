@@ -31,7 +31,7 @@ ReadData 新建 Delta 接收 Vector、StageGroupData 解码旧累计 Delta 时�
 
 ## 恢复与证据
 
-A2 完成后，已逐 SHA 恢复原源码和两个镜像，刷新源码 mtime，再真实重建原实现，避免存储对象文件停留在候选。候选源码/镜像只保留在 F 盘归档，不在仓库保留废弃分支或开关；恢复后的检查结果登记[检查点](Delta临时向量检查点.json)。
+A2 完成后，已逐 SHA 恢复原源码和两个镜像，刷新源码 mtime，再真实重建原实现，避免存储对象文件停留在候选。候选源码/镜像只保留在 F 盘归档，不在仓库保留废弃分支或开关；恢复后的检查结果登记[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Delta%E4%B8%B4%E6%97%B6%E5%90%91%E9%87%8F%E6%A3%80%E6%9F%A5%E7%82%B9.json)。
 
 根目录：`F:/db_test_data/storage_tuning_20261213`。原始 run 为 `runs/delta_empty_vector_*`；原 A、组合 B、隔离 C 归档分别为 `evidence/delta_empty_vector_{before,candidate,read_only}_20261215a`。原始结果不覆盖，不把功能 GREEN 写成性能通过。
 

@@ -8,4 +8,4 @@ GPORCA 的 `CJobGroupExploration::FScheduleGroupExpressions` 从已调度成员�
 
 快进同步前冻结的 809 项 CBO 用例分九批运行，808 通过、1 个原预算失败、0 跳过。DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败之后的语句未计入覆盖。同步前的完整验证覆盖 20547 项源码、10 项运行输入及 25 份 GPORCA 参考，保留原有 290 项工作内容。
 
-首次快进合入涉及存储与公共文件系统，Linux 上串行重编 54 步，复跑 68 项探索检查和 Q16 三种模式，结果与同步前一致。随后快进合入的提交只涉及 RocksDB 和存储文档，六个 CBO 构建目标的预演无需重建，10 项运行输入保持一致。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_inflight_group_closure_v1/result.json) · [同步验证](acceptance/artifacts/alignment/a6_inflight_group_closure_v1/integration.json)
+首次快进合入涉及存储与公共文件系统，Linux 上串行重编 54 步，复跑 68 项探索检查和 Q16 三种模式，结果与同步前一致。随后快进合入的提交只涉及 RocksDB 和存储文档，六个 CBO 构建目标的预演无需重建，10 项运行输入保持一致。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inflight_group_closure_v1/result.json) · [同步验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inflight_group_closure_v1/integration.json)

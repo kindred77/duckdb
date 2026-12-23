@@ -27,7 +27,7 @@
 
 最终定向 **3/3、0 跳过**，完整 CBO **622/622、0 跳过、160 秒**；较旧 621 门增加一个真实测试。原生 SQL **23/23、0 跳过、6 秒**在前一阶段通过；后续仅测试源码和 C++ 测试 bundle 改变，生产源码及其他六个运行文件逐一核对不变，保留各自身份，不重写旧证据。
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/result.json)、[最终身份](acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/identity.json)、[原始失败](acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/baseline_red.log)、[可重建原始失败测试的补丁](acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/red_test.patch)。最终各门期间 208 源码、7 运行文件、26 参考一致；42 个原始工作文件字节不变，另一个用户头文件的原始改动经三次正常合并保留且可反向恢复。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/result.json)、[最终身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/identity.json)、[原始失败](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/baseline_red.log)、[可重建原始失败测试的补丁](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_source_requirements_v1/red_test.patch)。最终各门期间 208 源码、7 运行文件、26 参考一致；42 个原始工作文件字节不变，另一个用户头文件的原始改动经三次正常合并保留且可反向恢复。
 
 原始失败补丁采用无上下文格式，在结果记录的 base_commit 上使用 `git apply --unidiff-zero`。
 

@@ -4,7 +4,7 @@
 
 > 执行方式：按 executing-plans 在当前分支逐项实施；不启动子代理、不另建工作树。本文属于当前迁移专项。
 
-日期：2026-12-10。原源码冻结在 `a81b9c3987193bceab22da8cbc02a3735b1caa6d`；最初核对只有源码证据；后续列统计存储API切片已有下方单独结果，不能倒填为原审计时已完成。原文件与 Git blob 的规范化字节一致，见[审计证据](acceptance/storage_original_planning_audit.json)。
+日期：2026-12-10。原源码冻结在 `a81b9c3987193bceab22da8cbc02a3735b1caa6d`；最初核对只有源码证据；后续列统计存储API切片已有下方单独结果，不能倒填为原审计时已完成。原文件与 Git blob 的规范化字节一致，见[审计证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_original_planning_audit.json)。
 
 ## 已确认的遗漏
 
@@ -28,7 +28,7 @@
 
 ## 实施步骤与验证
 
-1. [x] 当前Windows切片已验证分析累积与持久 codec，见[证据](acceptance/storage_original_analyzed_statistics_checkpoint.json)。原实施要求：先在现有 Rocks Catch bundle 写原合同反例，再用 Native Vector 迭代器读取 DataChunk；复用原 codec/校验、宿主预留和现有持久元数据入口。候选文件为 `storage/column_statistics.*`、公开存储统计头及 `test/rocksdb` 现有注册，不搬旧 ColumnBatch 执行表示。验证 NULL/空表、四类当前支持类型、长字符串、NaN/正负零、精确 NDV 及耗尽未知、错误输入和损坏记录。
+1. [x] 当前Windows切片已验证分析累积与持久 codec，见[证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_original_analyzed_statistics_checkpoint.json)。原实施要求：先在现有 Rocks Catch bundle 写原合同反例，再用 Native Vector 迭代器读取 DataChunk；复用原 codec/校验、宿主预留和现有持久元数据入口。候选文件为 `storage/column_statistics.*`、公开存储统计头及 `test/rocksdb` 现有注册，不搬旧 ColumnBatch 执行表示。验证 NULL/空表、四类当前支持类型、长字符串、NaN/正负零、精确 NDV 及耗尽未知、错误输入和损坏记录。
 2. [x] 显式 Analyze/GetColumnStatistics 存储API及本轮发布边界通过：pending/Base两种输入的WAL故障、旧快照/owner、同表和其他表冲突、读中取消、Native拒绝和私有overlay均有实际控制。新增SQL入口非原工程功能，不列为本轮退出门。原实施要求：复用当前 cursor、snapshot、事务 writer gate 和原子提交域，先验证有界扫描/取消/并发写冲突、发布失败不安装、旧快照及重开、新鲜度失效；不得按 chunk 发布。原生 `plan_vacuum.cpp`/`physical_vacuum.cpp` 只支持DuckDB表；本轮不为新增SQL入口改通用执行器。
 3. [x] 原Native列统计消费者已接入并核对：rocks_scan.statistics按绑定view消费，传统StatisticsPropagator与CBO NativeStatisticsProvider均调用同一回调；原SQL列顺序、copy owner、旧/新鲜度及默认/CBO查询控制通过。此项不代表完整facts归档或成本比较关闭。原实施要求：优先 `TableFunction.statistics/statistics_extended`，使用同一 RocksScanBind view 与不可变 owner；复用 Native BaseStatistics、NumericStats/StringStats/DistinctStatistics 及现有 CBO StatisticsProvider，准确表示 NDV 精确/未知和边界可信度。验证真实 SQL 与默认/CBO 计划，不以手工注入统计或读取 wrapper 测试冒充接线完成。
 4. [x] 当前Windows原规划事实归档及producer→consumer退出映射完成，见文末。原实施要求：恢复规划事实归档。先核对 Native StatisticsProvider 已有 BaseStatistics BinarySerializer 快照元数据、TableFunction serialize/deserialize 与逻辑计划序列化的实际边界。共享owned载体/原子导入/真实消费及身份/batch/early证明已有文末证据；原Live源事实特殊保留、源synopsis优先降级和标量数组准入口径已有文末证据；退出前补最终producer→consumer逐项映射，禁止造只供测试调用的Rocks私有重放器。已注册普通候选保留，不改变成本常数或另建优化器。
@@ -47,7 +47,7 @@
 
 ### 当前发布边界检查点与迁移边界纠正
 
-[完整证据](acceptance/storage_analyzed_publication_checkpoint.json)。新WAL与交错控制2项通过、0跳过、1秒；预定相邻11项为10通过/1准入夹具失败/0跳过、9秒。唯一失败是夹具误以为一份普通租约占满节点；原Native按共享128MiB额度准入并发，改用既有三个租约占120MiB的原控制后，失败项通过、0跳过，不重复10个已通过项。各纪元冻结输入/实际产物保持；只有test_wal_faults.cpp和测试bundle发生变化，生产代码、参数与资源边界不改。复用原CheckpointLocalFileSystem增一个Base读取暂停点，无产品钩子。改动行格式和diff检查通过。
+[完整证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_analyzed_publication_checkpoint.json)。新WAL与交错控制2项通过、0跳过、1秒；预定相邻11项为10通过/1准入夹具失败/0跳过、9秒。唯一失败是夹具误以为一份普通租约占满节点；原Native按共享128MiB额度准入并发，改用既有三个租约占120MiB的原控制后，失败项通过、0跳过，不重复10个已通过项。各纪元冻结输入/实际产物保持；只有test_wal_faults.cpp和测试bundle发生变化，生产代码、参数与资源边界不改。复用原CheckpointLocalFileSystem增一个Base读取暂停点，无产品钩子。改动行格式和diff检查通过。
 
 原源码a81b9c39871的Tablet::Analyze在扫描后持原writer核对取消与DB sequence、再单Put发布；新控制对应此原合同。只读核对原translator_duckdb/src的全部cpp/h/hpp，大小写不敏感搜索analyze/vacuum无生产入口，旧translator测试通过显式Tablet::Analyze提供列统计。Ruling：撤销历史计划把“新增SQL ANALYZE入口”列为迁移必做的推断——用户要求迁移并禁止擅自扩设计，原API/Native消费者已恢复，不能自行新增SQL命令或修改SQL事务语义。将来明确要求SQL入口时另行确认；原facts Capture/Archive/import/replay仍是本轮必做，未以此移出范围。
 
@@ -66,7 +66,7 @@
 
 先以原Catch bundle增加Native身份控制，不新增产品ID字段/API/格式：两个独立DB在相同catalog编号和相同初始descriptor下，GetDbIdentity必须不同；普通单批写不改变persistent identity，关闭/重开persistent identity保持、GetDbSessionId改变，序列及数据保持。该控制用于排除catalog.identity或运行时指针作唯一源身份的错误路线；Native IDENTITY复制语义须按其原文限定，不冒称全局cluster/replication身份。只构建测试bundle+repo、执行这一精确定向；无全域/规模重复。
 
-身份控制1项通过、0跳过：等同catalog descriptor的两个独立Native DB身份不同，单Put后身份不变，重开持久身份/sequence/数据保持、会话ID变化；原测试bundle原生构建通过，改动行格式/diff检查通过。[证据](acceptance/storage_planning_source_identity_checkpoint.json)。此为原生能力控制，没有新增产品ID、格式、SQL、优化器或归档接口；复制DB可保留persistent ID是vendor明确边界，未据此宣称全局cluster/replication身份。下一切片按实际回调接原模式和有界记录，不走新增完整计划重建路线。
+身份控制1项通过、0跳过：等同catalog descriptor的两个独立Native DB身份不同，单Put后身份不变，重开持久身份/sequence/数据保持、会话ID变化；原测试bundle原生构建通过，改动行格式/diff检查通过。[证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_source_identity_checkpoint.json)。此为原生能力控制，没有新增产品ID、格式、SQL、优化器或归档接口；复制DB可保留persistent ID是vendor明确边界，未据此宣称全局cluster/replication身份。下一切片按实际回调接原模式和有界记录，不走新增完整计划重建路线。
 
 ### 原模式恢复实施任务（接前述原步骤4/5）
 
@@ -90,7 +90,7 @@ GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产
 
 本切片尚未恢复 Base/Delta/synopsis 和 staged 布局归档；真实 scan-work 回调在 Capture 标不完整，Archive 明确拒绝缺失布局，不能回退实时观察。完整事实归档任务仍未完成，不据本切片关闭 C4。先缺公共入口编译 RED，再新 SQL 控制及必要原统计/scan-work 相邻；公共头和新增构建注册重建实际依赖闭包，不重复旧容量/恢复/全领域矩阵。
 
-当前切片结果：[检查点证据](acceptance/storage_planning_facts_scope_checkpoint.json)。公共入口缺失编译 RED 已观察；端点类型反例实际 RED（编码器隐式转型导致畸形记录被接受），加源 schema 精确类型证明后，最终16项通过、0跳过、3秒。包含两项新 SQL 捕获/回放及14项原行数/列统计、普通/staged work、绑定/过滤/策略相邻；177项源码/输入/实际产物冻结前后保持。公共头实际 host/rocks/test/program 构建闭包 exit0；改动行格式及 diff 检查通过。预编译语句重绑定、已捕获 unknown、缺请求/源变化、畸形/重复/超限导入原子拒绝均验证，无新增 SQL/持久格式/优化器或资源池。
+当前切片结果：[检查点证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_facts_scope_checkpoint.json)。公共入口缺失编译 RED 已观察；端点类型反例实际 RED（编码器隐式转型导致畸形记录被接受），加源 schema 精确类型证明后，最终16项通过、0跳过、3秒。包含两项新 SQL 捕获/回放及14项原行数/列统计、普通/staged work、绑定/过滤/策略相邻；177项源码/输入/实际产物冻结前后保持。公共头实际 host/rocks/test/program 构建闭包 exit0；改动行格式及 diff 检查通过。预编译语句重绑定、已捕获 unknown、缺请求/源变化、畸形/重复/超限导入原子拒绝均验证，无新增 SQL/持久格式/优化器或资源池。
 
 下一步直接扩展既有 ScanWorkState 的原 Base/Delta/visible/synopsis 源记录，接同一作用域；归档再按已冻结列/谓词/额外 early 依赖计算普通和 staged work，删除临时缺布局拒绝占位。先新增实际消费者反例，再恢复完整归档，不重复本轮已经通过的身份/容量/恢复矩阵。完整步骤4/5和C4继续活跃。
 
@@ -102,7 +102,7 @@ GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产
 
 原 LoadArchive 在成功 clone/swap 后即置 started，禁止同一作用域再次导入；此前适配只在第一次绑定后锁定，违反原一次安装合同。本轮先补实际反例并观察 RED，再恢复成功导入立即锁定；非法/超限导入仍不锁定，允许在尚未成功安装时纠正输入。16种布局结构/预算反例、发布证明拒绝、外置Base+Delta+bitmap与实际CBO SQL纯归档消费均纳入本轮定向，不新增设计决策。
 
-本轮结果：[原始布局检查点](acceptance/storage_planning_layout_checkpoint.json)。真实 CBO Capture 完整性及成功导入后二次导入两个反例均实际 RED→GREEN。修复后17项通过、0跳过、4秒；177项源码/输入/实际产物冻结保持，所用公共头闭包与改动行格式/diff检查通过。外置Base 6000物理行、Delta及bitmap下5999可见行，普通/过滤/staged九项工作量与捕获完全一致；环境剪枝策略反转仍只消费归档，真实CBO SQL返回5998/payload且实时统计观察为0。16类畸形/超限布局导入原子拒绝、修正后可安装，发布版本变化在消费前拒绝，已捕获unknown不重新观察。
+本轮结果：[原始布局检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_layout_checkpoint.json)。真实 CBO Capture 完整性及成功导入后二次导入两个反例均实际 RED→GREEN。修复后17项通过、0跳过、4秒；177项源码/输入/实际产物冻结保持，所用公共头闭包与改动行格式/diff检查通过。外置Base 6000物理行、Delta及bitmap下5999可见行，普通/过滤/staged九项工作量与捕获完全一致；环境剪枝策略反转仍只消费归档，真实CBO SQL返回5998/payload且实时统计观察为0。16类畸形/超限布局导入原子拒绝、修正后可安装，发布版本变化在消费前拒绝，已捕获unknown不重新观察。
 
 下一项保留完整请求/批大小/额外early依赖的归档证明与Native绑定重验，以及原C3/C7等消费者验收；本轮只关闭临时缺布局占位，C4与全项目标继续活跃。远端3f6331fa04f的四个CBO生产/头及优化器测试/文档已审查，无存储或规则交集；正常合并并只补实际集成所需控制，不重复完整领域或规模矩阵。
 
@@ -116,7 +116,7 @@ GetSourceIdentity切片17项通过、0跳过、2秒，173输入/源码/实际产
 
 验证只跑新重开批策略反例、原Scope/布局归档及staged相关定向，公共头重建实际依赖闭包；不重复容量/恢复长测。非法批数组和失败后修正导入应拒绝，改变环境策略仍纯归档，恢复原批策略可重放。
 
-本切片结果：[批容量证明证据](acceptance/storage_planning_batch_checkpoint.json)。同源/同快照重开1024→512未拒绝的目标反例RED→GREEN；最终10项通过、0跳过、2秒，177项源码/输入/产物冻结保持，实际公共头闭包及改动行格式/diff检查通过。五类畸形/超限批数组导入原子拒绝后可修正；恢复1024且metadata4→8MiB而实际容量相同时接受，证明确认的是Native批容量而非原始配置。改参数及materialized可达CTE真实结果分别5997起三行/5998起两行，Archive实时统计观察为0；不新增query/predicate请求键，也不冻结错误的查询结果。
+本切片结果：[批容量证明证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_batch_checkpoint.json)。同源/同快照重开1024→512未拒绝的目标反例RED→GREEN；最终10项通过、0跳过、2秒，177项源码/输入/产物冻结保持，实际公共头闭包及改动行格式/diff检查通过。五类畸形/超限批数组导入原子拒绝后可修正；恢复1024且metadata4→8MiB而实际容量相同时接受，证明确认的是Native批容量而非原始配置。改参数及materialized可达CTE真实结果分别5997起三行/5998起两行，Archive实时统计观察为0；不新增query/predicate请求键，也不冻结错误的查询结果。
 
 下一项：复用OptimizerExtension的pre-optimize根入口，按Native GetTopNFilterTargets/GetPushdownFilterTargets资格和lineage、可达CTE收集原additional-early上界，并接同一源记录和Native冻结绑定重验。先写实际TopN/计算列/CTE依赖变化反例；不把当前缺失登记为空，不新增Native优化器或runtime hint旁路。完整原C4步骤4/5和其他专项任务继续活跃。
 
@@ -130,7 +130,7 @@ ORDER BY id LIMIT 1捕获后改为ORDER BY value LIMIT 1仍被Archive接受的�
 
 实现核对与反例：Windows测试模块和loadable Rocks DLL的回调地址不同，改用get_table_entry返回的Rocks catalog权威识别实际源，四项接线控制已通过；禁止用地址或函数名充当可移植身份。新增真实SQL矩阵覆盖纯ORDER、计算lineage未知、可达/unused CTE及关闭optimizer，均已通过。冻结staged计划额外验证当前绑定的依赖证明；旧计划依赖变化、不同但等价snapshot绑定的错误依赖以及预算失败仍沿用旧证明均已观察RED。修复后预算失败清除查询源证明，保留普通work，资源恢复后可重新准备；不允许借旧original对象替代当前绑定证明。
 
-本轮结果：[额外early检查点](acceptance/storage_planning_early_checkpoint.json)。四个真实缺口均实际RED→GREEN：TopN依赖变化未拒绝、旧冻结计划未核验新证明、准备预算失败沿用旧证明、鲜绑定借旧original证明绕过验证。最终25项通过、0跳过、44秒；178项源码/输入/实际产物冻结保持，实际公共头闭包及改动行格式/diff通过。三项新注册控制包含七种SQL矩阵：纯ORDER、未知计算lineage、可达/unused CTE、关闭optimizer、PK最后的物理排列及同源两alias；有普通work保底、预算恢复及匹配/错误新绑定控制。六类非法依赖导入原子拒绝、缺请求拒绝，Archive观察为0。
+本轮结果：[额外early检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_early_checkpoint.json)。四个真实缺口均实际RED→GREEN：TopN依赖变化未拒绝、旧冻结计划未核验新证明、准备预算失败沿用旧证明、鲜绑定借旧original证明绕过验证。最终25项通过、0跳过、44秒；178项源码/输入/实际产物冻结保持，实际公共头闭包及改动行格式/diff通过。三项新注册控制包含七种SQL矩阵：纯ORDER、未知计算lineage、可达/unused CTE、关闭optimizer、PK最后的物理排列及同源两alias；有普通work保底、预算恢复及匹配/错误新绑定控制。六类非法依赖导入原子拒绝、缺请求拒绝，Archive观察为0。
 
 按原始freeze.json更正上两轮文档计数181→177（对应layout remote和batch final）；原JSON、通过/跳过数和冻结结果未变。本轮仍按实际178计。完整C4不提前关闭：下一步对照原CPlanningFacts，检查Live的ScanSource特殊保留、源synopsis/layout保留降级和计数准入口径，补仅缺失的原消费者证据；不机械重跑上述25项或已通过规模/恢复矩阵。
 
@@ -144,7 +144,7 @@ ORDER BY id LIMIT 1捕获后改为ORDER BY value LIMIT 1仍被Archive接受的�
 
 原Measure明确计入Base/Delta/synopsis数组元素；属性映射等标量数组只计payload/allocation，不将原MAX_ENTRIES误解为仅map键数。下一步同一源保留超限先去synopsis再去可选布局，消费准入后的结果，不能Capture用完整Live成本而Archive用降级成本。保留原16MiB/64MiB/65536上限与宿主预算，不新增旁路或资源池。先定向反例和有必要的模式/成本/未知相邻，不重复完整领域或容量/恢复长测。
 
-本切片结果：[Live与源降级检查点](acceptance/storage_planning_live_degradation_checkpoint.json)。真实Live源保留反例与同一作用域65536-entry容量反例均RED→GREEN；第三源保留2048个Base页但无synopsis，第四源保留captured-unknown布局，作用域仍完整。Capture/Archive普通与过滤work的九个字段、known/unknown一致，四表真实SQL行数一致，Archive实时统计观察为0。最终七项通过、0跳过、3秒，178项源码/输入/产物冻结保持；实际闭包构建、改动行格式和diff检查通过。
+本切片结果：[Live与源降级检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_live_degradation_checkpoint.json)。真实Live源保留反例与同一作用域65536-entry容量反例均RED→GREEN；第三源保留2048个Base页但无synopsis，第四源保留captured-unknown布局，作用域仍完整。Capture/Archive普通与过滤work的九个字段、known/unknown一致，四表真实SQL行数一致，Archive实时统计观察为0。最终七项通过、0跳过、3秒，178项源码/输入/产物冻结保持；实际闭包构建、改动行格式和diff检查通过。
 
 夹具过程单独保留：纯flush和大批rewrite不会凭物理page_rows重建旧逻辑网格；窄表逐行rewrite先触维护预算，均不计目标RED。最终改用64列、250/234/32/32行的真实表和原有逐行rewrite，保留相同数组条目压力、降低重写行数；仅夹具预算调整，产品上限不变。过滤控制经既有storage predicate回调接线，synopsis缺失时过滤work仍未知，不将普通work存在误要求为过滤work存在。
 
@@ -154,13 +154,13 @@ ORDER BY id LIMIT 1捕获后改为ORDER BY value LIMIT 1仍被Archive接受的�
 
 schema列/tablet ID、batch容量和additional-early标量数组恢复原payload/allocation计费，不额外占entries；源键、Base/Delta/synopsis元素及原有结构/字节上限保持。Dependencies准备和导入MeasureRecord同口径。真实64列250/250/10/10行临界形态已先RED（第三源synopsis被提前去掉）再GREEN；原250/234/32/32降级形态仍保持先去synopsis、后布局未知，不能借修正计数取消原数组条目上限。
 
-[本轮证据](acceptance/storage_planning_scalar_entries_checkpoint.json)：五项定向通过、0跳过、5秒；同一注册测试含上述两种真实布局形态，Capture/Archive普通/过滤work、未知状态、SQL行数一致且Archive实时观察为0。178项冻结保持，实际目标闭包及改动行格式/diff检查通过。首次generator共用目录导致重复建表属于夹具失败，改为独立路径后才确认目标RED。与前轮七项分纪元保留、不叠加计数。
+[本轮证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_scalar_entries_checkpoint.json)：五项定向通过、0跳过、5秒；同一注册测试含上述两种真实布局形态，Capture/Archive普通/过滤work、未知状态、SQL行数一致且Archive实时观察为0。178项冻结保持，实际目标闭包及改动行格式/diff检查通过。首次generator共用目录导致重复建表属于夹具失败，改为独立路径后才确认目标RED。与前轮七项分纪元保留、不叠加计数。
 
 原Live特殊源保留、synopsis/layout降级和本次标量准入口径已恢复。下一步仅对照原producer→consumer逐项整理退出映射及尚缺的实际控制，再决定C4步骤4/5/6能否关闭；不重新开发已验证的归档框架，不重复容量/恢复/CBO长测。其他迁移任务仍按主施工队列，设计边界不变。
 
 ### 原facts生产者到消费者退出映射（2026-12-13，当前Windows）
 
-原步骤4/5/6已逐项核对，不再循环列为待开发归档框架。[逐项源码/证据映射](acceptance/storage_planning_consumer_exit_checkpoint.json)包含以下链路：
+原步骤4/5/6已逐项核对，不再循环列为待开发归档框架。[逐项源码/证据映射](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_planning_consumer_exit_checkpoint.json)包含以下链路：
 
 | 原合同 | 当前生产者 → 实际消费者 | 行为证据 |
 | --- | --- | --- |

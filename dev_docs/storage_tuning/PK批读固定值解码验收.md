@@ -26,7 +26,7 @@
 
 128键单轮少26μs（7.27%），单键少1μs（0.87%）；未做源码平衡ABBA，不宣称稳定端到端提速或SQL PK已对齐。接受依据为实际执行的容器/复制层删除及语义/预算门，不把SST pin自身或memtable fallback需要的string也算成消除。对所有成功位置读，原完整批仍返回相同标量；旧wrapper及CF数组构造已从本helper删除，大批的CF数组仍由库分配，小批复用库的32项栈数组。原保守预算保留，未声明RSS降低。
 
-原始F盘runs/pk_pinned_*及构建日志保留；evidence/pk_pinned_20261215a包含旧合同源/模块、最终源/六模块/配置/两driver和summary。before六模块与既有selected_target_20261215a/aggregate_merged逐SHA一致，复用该归档不重复覆盖；[检查点](PK批读固定值解码检查点.json)列全部14组和身份。回退为恢复LookupRowLocations的原vector<string>包装，string_view只读接口可保留；不需要格式转换。
+原始F盘runs/pk_pinned_*及构建日志保留；evidence/pk_pinned_20261215a包含旧合同源/模块、最终源/六模块/配置/两driver和summary。before六模块与既有selected_target_20261215a/aggregate_merged逐SHA一致，复用该归档不重复覆盖；[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/PK%E6%89%B9%E8%AF%BB%E5%9B%BA%E5%AE%9A%E5%80%BC%E8%A7%A3%E7%A0%81%E6%A3%80%E6%9F%A5%E7%82%B9.json)列全部14组和身份。回退为恢复LookupRowLocations的原vector<string>包装，string_view只读接口可保留；不需要格式转换。
 
 推送前发现共享远端ac5d3745de5的新物化CTE非空统计映射，涉及核心公共头，需审查/合并和相应CTE/聚合/原目标门后单列集成身份；原前后性能身份保持。P0公平性/容量、其他P1供数与资格成本、P2维护及原待确认事项继续开放。
 

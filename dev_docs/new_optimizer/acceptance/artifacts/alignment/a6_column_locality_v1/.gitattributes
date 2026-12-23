@@ -1,7 +1,0 @@
-*.log -text -whitespace
-*.patch -text -whitespace
-*.txt -text -whitespace
-*.sql -text -whitespace
-*.before -text -whitespace
-*.cpp -text -whitespace
-*.hpp -text -whitespace

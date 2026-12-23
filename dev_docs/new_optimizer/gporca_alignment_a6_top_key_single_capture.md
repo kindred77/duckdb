@@ -8,4 +8,4 @@ GPORCA 的 `CEngine::InsertXformResult` 读取规则产生的结果，并携带�
 
 单份候选对同一聚合参数绑定数据复制 2 次，生成工作低于 50。TopKey 原生入口与固定根执行、Memo 及相邻规则共 141 项通过，0 跳过。
 
-Q16 完整搜索的九项对照一致。可选工作前后均为 366651。必需工作前后均为 279241。 原 300000 门在两种剪枝模式下仍耗尽，完整适配与验收范围继续开放。[运行结果](acceptance/artifacts/alignment/a6_top_key_single_capture_v1/result.json)
+Q16 完整搜索的九项对照一致。可选工作前后均为 366651。必需工作前后均为 279241。 原 300000 门在两种剪枝模式下仍耗尽，完整适配与验收范围继续开放。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_top_key_single_capture_v1/result.json)

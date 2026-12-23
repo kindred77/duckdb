@@ -1,6 +1,6 @@
 # 当前Q16搜索工作基线与回调归因
 
-状态：只读诊断完成；原300000产品预算仍失败，第1–6项继续开放。[结果及原始材料](acceptance/artifacts/alignment/a6_q16_current_work_v1/result.json)。
+状态：只读诊断完成；原300000产品预算仍失败，第1–6项继续开放。[结果及原始材料](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_q16_current_work_v1/result.json)。
 
 [后续物理候选归因](gporca_alignment_a6_q16_physical_work_attribution.md)在 366651 工作量的新纪元补齐两种原预算截断及物理准备、收尾观测。下文保留当时的基线。
 

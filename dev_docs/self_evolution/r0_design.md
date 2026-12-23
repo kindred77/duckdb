@@ -1,6 +1,6 @@
 # R0 架构审计与详细设计评审稿
 
-[阶段检查点](implementation_plan.md#产品架构重构) · [目标依赖图及验收](architecture_refactoring.md) · [逐文件迁移表](r0_inventory.csv)
+[阶段检查点](implementation_plan.md#产品架构重构) · [目标依赖图及验收](architecture_refactoring.md) · [逐文件迁移表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/r0_inventory.csv)
 
 以 `ebd6e8bbfd2` 为冻结点。建议先解决产品构建的所有权，再迁移调用契约、构图和发现。评审范围为 R1–R4 的实现边界，R5–R9 只约定依赖和退出条件。
 
@@ -83,7 +83,7 @@ std::optional<idx_t> RankProjection(const ProjectionWindow &window);
 | 排序与窗口 | 宿主排序、TopN、排名及切片专用入口 | 已登记族按窗口复查，其余原生排序 | aggregate_experiment、observed_maintenance |
 | 扫描及页 | LowerScan、Parquet 列与字典解码 | 编译扫描与两个宿主页族分账，未启用原生读取 | workload_inventory、checked_cast |
 
-维护族逐项以冻结点的 [MaintenanceFamily](../../src/include/duckdb/selfevol/catalog/kernel_catalog.hpp) 除 COUNT 外的枚举和 [adaptive_pages](adaptive_pages.csv) 两族为准。上述测试为迁移入口，历史实验不代表默认产品发布。
+维护族逐项以冻结点的 [MaintenanceFamily](../../src/include/duckdb/selfevol/catalog/kernel_catalog.hpp) 除 COUNT 外的枚举和 [adaptive_pages](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/adaptive_pages.csv) 两族为准。上述测试为迁移入口，历史实验不代表默认产品发布。
 
 ### 冻结证据
 

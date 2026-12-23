@@ -17,4 +17,4 @@
 
 Q16 原预算用例改动前后在两种剪枝模式下都耗尽 300000 工作预算。默认配置的 DISTINCT 改写 SQL 通过，显式启用 CBO 的原计划断言仍在第 431 行失败。远程并入 8 项独立存储变更后，4 个运行文件哈希相同，受验证的三个构建目标无需重建。
 
-[探针代码](acceptance/artifacts/alignment/a6_hash_grouping_key_work_v1/probe.cpp) · [实测数据](acceptance/artifacts/alignment/a6_hash_grouping_key_work_v1/result.json)。探针使用和原生归并实测相同的 Linux 共享库链接方式，按 `-rdynamic` 构建。
+[探针代码](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_grouping_key_work_v1/probe.cpp) · [实测数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_grouping_key_work_v1/result.json)。探针使用和原生归并实测相同的 Linux 共享库链接方式，按 `-rdynamic` 构建。

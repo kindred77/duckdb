@@ -12,4 +12,4 @@ GPORCA 的 `CPhysical::PcrsChildReqd` 经 `CExpressionHandle` 取标量使用列
 
 首轮和借用布局版本分别通过 48 步和 9 步单并发构建。复制回归验证无变化时标量复制由 1 次降至 0 次，确需裁剪时仍生成包含所需列的等价候选。最终冻结的 807 项 CBO 用例分九批执行，806 通过、1 个原预算失败、0 跳过。
 
-代表性原生裁剪及投影映射用例在普通配置和验证投影配置下各通过 10 项。原 DISTINCT 第 431 行及 AVG 第 38 行仍失败，失败后的语句未计入覆盖。最终验证前后核对了 20547 项源码、10 项运行输入、23 份 GPORCA 参考和原有 290 项内容。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_column_lifetime_layouts_v1/result.json)
+代表性原生裁剪及投影映射用例在普通配置和验证投影配置下各通过 10 项。原 DISTINCT 第 431 行及 AVG 第 38 行仍失败，失败后的语句未计入覆盖。最终验证前后核对了 20547 项源码、10 项运行输入、23 份 GPORCA 参考和原有 290 项内容。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_column_lifetime_layouts_v1/result.json)

@@ -12,7 +12,7 @@
 
 分支快进合入了可选扫描提示去重，重建后通过 113 项定向检查。完整 Q16 诊断中，三个扫描绑定和两个投影绑定跳过生成。这五个绑定此前也未产出候选。生成工作由 248129 降至 248064，完整可选工作由 472394 降至 472329。候选、成本图、根计划和最终选择一致。两种剪枝模式仍耗尽原 300000 预算。
 
-全量 CBO 执行 817 项，816 项通过、1 个原预算用例失败、0 项跳过。原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败。发布前再次同步了存储文档和 RocksDB 测试，六个 CBO 构建目标的预演无需重建，已核对运行文件和本地工作。[验收记录](acceptance/artifacts/alignment/a6_filter_region_promise_v1/result.json)
+全量 CBO 执行 817 项，816 项通过、1 个原预算用例失败、0 项跳过。原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败。发布前再次同步了存储文档和 RocksDB 测试，六个 CBO 构建目标的预演无需重建，已核对运行文件和本地工作。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_region_promise_v1/result.json)
 
 ## 聚合自身与输入的过滤来源
 

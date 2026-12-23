@@ -8,4 +8,4 @@ GPORCA 的 `CJobGroupExpressionExploration` 先等待孩子组探索，再调度
 
 20 步增量构建和 90 项定向回归通过。完整 Q16 诊断少 21436 个上下文工作单位，从 136335 降到 114899。可选工作从 469776 降到 448340，必需工作仍为 305097。逻辑图、规则触发、成本图和根计划等九项对照一致。原 300000 预算下，两种模式耗尽额度时已登记的变换候选由 669 增至 704，仍选择同一个初始方案。
 
-全量 CBO 执行 820 项，819 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](acceptance/artifacts/alignment/a6_application_local_revision_v1/result.json)
+全量 CBO 执行 820 项，819 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_application_local_revision_v1/result.json)

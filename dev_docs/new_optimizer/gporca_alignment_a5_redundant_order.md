@@ -2,7 +2,7 @@
 
 状态：共享规则接入已验证；**全部聚合前置规则、Task 8 和完整 A5/A6 仍开放**。
 后续[聚合基础候选与输入准备](gporca_alignment_a5_aggregate_alternatives.md)已接入，完整 CBO 632/632；当前原排序 SQL 仍在第 29 行失败，AVG 的有界排序上下文尚未闭合。本文其余证据保持原切片纪元。
-基线 `b1a597d208a`；[结果、失败日志与可还原身份](acceptance/artifacts/alignment/a5_native_redundant_order_v1/result.json)。
+基线 `b1a597d208a`；[结果、失败日志与可还原身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_redundant_order_v1/result.json)。
 
 ## 生产流程
 

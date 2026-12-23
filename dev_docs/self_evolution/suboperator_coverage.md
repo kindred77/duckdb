@@ -6,7 +6,7 @@
 
 ## 首次盘点基线
 
-按查询去重，有一个完整算子满足对应条件即计入。[按算子输出组合的明细](suboperator_coverage.csv)中 roots 保留同层多输出及重复根，pass 是纯透传。outside_bound 为该组尚无任何可绑定算子的查询数，不同组不可相加。不包含扫描内部下推、聚合等未接入当前绑定的路径。
+按查询去重，有一个完整算子满足对应条件即计入。[按算子输出组合的明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/suboperator_coverage.csv)中 roots 保留同层多输出及重复根，pass 是纯透传。outside_bound 为该组尚无任何可绑定算子的查询数，不同组不可相加。不包含扫描内部下推、聚合等未接入当前绑定的路径。
 
 | 层次 | 证据 |
 |---|---|
@@ -255,7 +255,7 @@ scalar regions 差分覆盖 TINYINT/SMALLINT 有符号转换、FLOAT 扩宽、�
 
 ### 新增投影的业务复用与准入复核
 
-8f78654a805 加本轮改动，Self evolution YihuDB region reuse。按[实施计划](implementation_plan.md)用源 SQL 观察并编译一次，跨 SQL 重绑，独立进程反序。每一对比较完整结果。[原始配对和窗口净额](region_reuse.csv)单位 µs，窗口字段在四行重复，仅计一次。a1 是原逐行路径，d1、d2 为字典版正、反序。每个版本占 4096 字节 JIT，释放后归零。冻结前后校验一致。
+8f78654a805 加本轮改动，Self evolution YihuDB region reuse。按[实施计划](implementation_plan.md)用源 SQL 观察并编译一次，跨 SQL 重绑，独立进程反序。每一对比较完整结果。[原始配对和窗口净额](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/region_reuse.csv)单位 µs，窗口字段在四行重复，仅计一次。a1 是原逐行路径，d1、d2 为字典版正、反序。每个版本占 4096 字节 JIT，释放后归零。冻结前后校验一致。
 
 | 来源 → 复用 | 每条命中行 | 原版四次净额 ms | 字典版正序 ms | 字典版反序 ms | 决定 |
 |---|---:|---:|---:|---:|---|
@@ -268,7 +268,7 @@ Q559 和 Q577 分别按渠道和日期分组，四项文本等值全部命中字
 
 18966fb2343 加本轮改动。YIHUDB_AUDIT_SCAN=1 与 YIHUDB_INVENTORY_PLAN_IDS 联用才增加 TABLE_SCAN 回执。复用原生快速执行器检查、FilterBinding 与 CompiledFilter，单列引用只能指向当前扫描列。每个扫描上的全部下推表达式都须能绑定并在共享 1 MiB JIT 预算内编译。无谓词、原生快速入口不支持、含未识别表达式或仅部分可编译均不计入。回执只证明谓词集可编译，未替换文件解码、列读取和扫描算子整体。
 
-[扫描回执](scan_coverage.csv)首批 37 条有 31 条通过，33 个扫描。扩展类型后复核 22 条（4 条重试和 18 条新增）全部通过，28 个扫描。共检查 55 条不同 SQL，53 条至少有一个扫描通过，Q192 和 Q226 的判空保留原生。53 条均在原 375 条余集中。完整算子的旧下界仍为 403/778，计入完整扫描谓词后为 456/778（58.61%），还剩 322 条无这两类回执。未假设其余 322 条都不支持。未重放历史全量计划。
+[扫描回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/scan_coverage.csv)首批 37 条有 31 条通过，33 个扫描。扩展类型后复核 22 条（4 条重试和 18 条新增）全部通过，28 个扫描。共检查 55 条不同 SQL，53 条至少有一个扫描通过，Q192 和 Q226 的判空保留原生。53 条均在原 375 条余集中。完整算子的旧下界仍为 403/778，计入完整扫描谓词后为 456/778（58.61%），还剩 322 条无这两类回执。未假设其余 322 条都不支持。未重放历史全量计划。
 
 区域请求升级 v4。DOUBLE 比较将两种零归一、NaN 置于正无穷之后，负数按有符号键排序。覆盖空值、无穷、NaN、正负零和五种比较的投影差分。扫描专用绑定另支持 SMALLINT、INTEGER、DATE 单列常量比较，不等用三值逻辑取反。普通过滤器目录未放宽。两次文本投影观察仍不得选成未校准的目录候选。
 
@@ -304,7 +304,7 @@ Self evolution YihuDB weekday reuse，训练 min(dayofweek(d))，单线程、4 G
 
 ### P2 复合扫描、字符串、宽整数及聚合更新
 
-3c35bf6216d 加本轮改动。按[实施清单](implementation_plan.md)从剩余 322 条的 INV 中筛出 99 条。扫描筛选条件为 pushdown 含 contains 或根为合取、析取、空值判断，命中 75 条。计算项含 BIGINT 与 HUGEINT 双向转换签名的有 19 条。无分组更新含 BIGINT 参数且该项未标 filtered 的有 11 条，三组有重叠。使用 YIHUDB_AUDIT_SCAN=1 和 YIHUDB_INVENTORY_PLAN_IDS 执行 Self evolution YihuDB inventory，保留[逐查询回执](expanded_coverage.csv)。screen 为筛选来源，路径为实际通过的节点，三列均为空表示未通过。末三列仅标出通过节点中的原生包含搜索、可选提示与宿主计数。
+3c35bf6216d 加本轮改动。按[实施清单](implementation_plan.md)从剩余 322 条的 INV 中筛出 99 条。扫描筛选条件为 pushdown 含 contains 或根为合取、析取、空值判断，命中 75 条。计算项含 BIGINT 与 HUGEINT 双向转换签名的有 19 条。无分组更新含 BIGINT 参数且该项未标 filtered 的有 11 条，三组有重叠。使用 YIHUDB_AUDIT_SCAN=1 和 YIHUDB_INVENTORY_PLAN_IDS 执行 Self evolution YihuDB inventory，保留[逐查询回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/expanded_coverage.csv)。screen 为筛选来源，路径为实际通过的节点，三列均为空表示未通过。末三列仅标出通过节点中的原生包含搜索、可选提示与宿主计数。
 
 | 物理能力 | 通过节点 | 涉及查询 | 验收边界 |
 |---|---:|---:|---|
@@ -324,7 +324,7 @@ Linux Release 关 CBO，单线程，原始 SQL 与原生全结果一致。Self e
 
 57298bbb902 加测试。Linux Release LLVM 19，单线程、4GB、关 CBO，YIHUDB_COVERAGE_ROOT 指向业务目录，YIHUDB_FIXED_WINDOW=1。Self evolution YihuDB contains scan、expanded updates、fusion window、hugeint casts，独立进程第二轮 YIHUDB_REVERSE=1。各四对，预热后关闭观察，核对完整结果。首次将 Q647 无输出误判为缺命中，独立原生查询确认零行，修正后重测宽整数两轮。四个有效窗口前后 SHA256 一致。
 
-[按查询分列的收益筛查](benefit_screen.csv)给出均值、编译和两对节约扣一次编译的情景净额（ms），后者不跨行相加。编译一次后 Q212→Q213、Q31→Q259、Q512→Q569、Q750 双向分别复用于四条分组 SQL，Q121 为开区间独立图。Q31、Q121 三千万行均明显落后。字符串和聚合均无法稳定摊销。宽整数每方向仅 1、3、20、3、0 行，Q565 缩窄首轮两组转正，反序未复现。原始 12 条中 11 条命中、1 条空结果，均未通过两轮初筛。因此停止于编译成本门槛，无新发布，也不将固定计时冒充已扣观察、校准与退役的净额。独立订单派生样本按 id 取前 400 万范围，过滤取模结果后乘法取最小值，原生 / 宿主融合 25.205 / 20.114、24.041 / 19.119 ms。没有 JIT 发布，不计业务正例。
+[按查询分列的收益筛查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_screen.csv)给出均值、编译和两对节约扣一次编译的情景净额（ms），后者不跨行相加。编译一次后 Q212→Q213、Q31→Q259、Q512→Q569、Q750 双向分别复用于四条分组 SQL，Q121 为开区间独立图。Q31、Q121 三千万行均明显落后。字符串和聚合均无法稳定摊销。宽整数每方向仅 1、3、20、3、0 行，Q565 缩窄首轮两组转正，反序未复现。原始 12 条中 11 条命中、1 条空结果，均未通过两轮初筛。因此停止于编译成本门槛，无新发布，也不将固定计时冒充已扣观察、校准与退役的净额。独立订单派生样本按 id 取前 400 万范围，过滤取模结果后乘法取最小值，原生 / 宿主融合 25.205 / 20.114、24.041 / 19.119 ms。没有 JIT 发布，不计业务正例。
 
 以本文已有两轮发布实测按每条单独承担整笔观察、维护、退役费用复算，已确认正收益的原 SQL 下界 4/778（0.51%）。Q324 的观察来自 Q323，季度与星期使用独立训练。不同证据批次不可加总为负载收益，也不把未测计作亏损。
 
@@ -359,7 +359,7 @@ b05e20c0a33 加本段改动。TINYINT、SMALLINT、INTEGER 复用 DuckDB 向量�
 
 复用 CASE 分支和布尔三值逻辑，加入 DATE 年月日、短字符串字节数和有符号整数 sign。年份按三月起算的 400 年公历周期计算。整型、日期、布尔和短文本的同类型相同常量共享槽，Intern 因此可复用重复子图。常量输出最多 8 个，由宿主写常量向量，只有常量不计覆盖。10 项定向测试含 400 年日期、闰日和无限日期、CASE 配合 AND/OR、NULL、字节序、内嵌零、UTF-8、越界不发布。Q555、Q700、Q727 按观测图分别编译，逐一启用并同原生全结果比较。Q555 年份与压缩命中 30000000 行，Q700 CASE 与字符串压缩命中 2000000 行，Q727 压缩与解压各命中 2 行。执行正确性不推导维护后收益。
 
-[243 条明细](coverage_243.csv)从 778 条减去前批 535 条，按旧 INV 选择非提示下推、非纯 COUNT(*) 更新、非常量计算或独立谓词共 84 条。YIHUDB_AUDIT_SCAN=1、YIHUDB_INVENTORY_PLAN_IDS 运行 inventory。同一范围 457 节点，完整行谓词 47 节点涉及 41 条，完整投影 67 节点涉及 18 条，无分组更新 2 节点涉及 2 条。去重后 58 条，包括 existing_scan 标识的 25 条补记和 33 条新能力。路径栏为实际受限编译回执，rejected 26 条，not_screened 159 条。按前批沿用口径，421+20=441 条完整算子，下推另有 114+38=152 条，共 593/778（76.22%）。仍有 185 条缺回执。80 项相邻回归及 7 项业务测试通过，计划、业务及回归窗口前后 SHA256 一致。全库和 sanitizer 未运行。
+[243 条明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_243.csv)从 778 条减去前批 535 条，按旧 INV 选择非提示下推、非纯 COUNT(*) 更新、非常量计算或独立谓词共 84 条。YIHUDB_AUDIT_SCAN=1、YIHUDB_INVENTORY_PLAN_IDS 运行 inventory。同一范围 457 节点，完整行谓词 47 节点涉及 41 条，完整投影 67 节点涉及 18 条，无分组更新 2 节点涉及 2 条。去重后 58 条，包括 existing_scan 标识的 25 条补记和 33 条新能力。路径栏为实际受限编译回执，rejected 26 条，not_screened 159 条。按前批沿用口径，421+20=441 条完整算子，下推另有 114+38=152 条，共 593/778（76.22%）。仍有 185 条缺回执。80 项相邻回归及 7 项业务测试通过，计划、业务及回归窗口前后 SHA256 一致。全库和 sanitizer 未运行。
 
 ### P1 补验原行号扫描
 
@@ -388,7 +388,7 @@ b05e20c0a33 加本段改动。TINYINT、SMALLINT、INTEGER 复用 DuckDB 向量�
 
 ### Top-N 边界与独立谓词
 
-[185 条复核](coverage_185.csv)使用同一组 ID，通过 inventory 的 YIHUDB_AUDIT_SCAN 和 YIHUDB_AUDIT_BOUNDARY 记录每个节点。490 节点，108 种签名。新增完整 FILTER 四条，含非零槽 VARCHAR、OR、NULL 和 SMALLINT。另有 27 条完整 Top-N 边界比较。只在显式实验、关闭 CBO、实际边界为非空 BIGINT、无预选、严格排除并列且允许任意输出顺序时替换，边界变动重新绑定，未通过时保留原生选择。计划以同类型占位值验证编译，不推断每条都能触发非空边界。其余 154 条中，78 条无扫描且有空结果、24 条无扫描且有 COLUMN_DATA_SCAN、17 条常量计划、35 条保留表扫描。相同完整算子及扫描口径得 445+152=597，单列 Top-N 边界后为 624。
+[185 条复核](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)使用同一组 ID，通过 inventory 的 YIHUDB_AUDIT_SCAN 和 YIHUDB_AUDIT_BOUNDARY 记录每个节点。490 节点，108 种签名。新增完整 FILTER 四条，含非零槽 VARCHAR、OR、NULL 和 SMALLINT。另有 27 条完整 Top-N 边界比较。只在显式实验、关闭 CBO、实际边界为非空 BIGINT、无预选、严格排除并列且允许任意输出顺序时替换，边界变动重新绑定，未通过时保留原生选择。计划以同类型占位值验证编译，不推断每条都能触发非空边界。其余 154 条中，78 条无扫描且有空结果、24 条无扫描且有 COLUMN_DATA_SCAN、17 条常量计划、35 条保留表扫描。相同完整算子及扫描口径得 445+152=597，单列 Top-N 边界后为 624。
 
 Q37、Q415、Q271、Q279 原 SQL 分别命中 29997952、99997952、100000000、2 行，零回退，全结果一致。Q37、Q415 收益波动，Q271 亏损，Q279 工作量不足。Q184 与 Q417 各命中 99997952 行，两轮均复用同一个编译实例。原生与固定版四对均值分别为 Q184 1255.486 → 1136.747 / 1252.063 → 1128.272，Q417 1260.470 → 1138.417 / 1249.050 → 1118.534 ms。编译 32.733 / 31.093 ms，8192 字节，工作进程峰值 224354304 / 224219136 字节。仅为筛查，尚需独立训练及全成本验证。
 
@@ -403,7 +403,7 @@ Q37、Q415、Q271、Q279 原 SQL 分别命中 29997952、99997952、100000000、
 
 每轮发布一个版本，另行跟踪两条原 SQL 各成功执行 99997952 行，完整结果相同。查询配对计时不含跟踪器。无关 SUM 对照差 1.936 / 2.451 ms 不计收益。JIT 预留 8192 字节，保留约 107180 / 106535 字节秒，退役后零槽、零保留。子进程峰值 736763904 / 737267712 字节含启动时继承的高水位，不能据此推算编译器独占内存。独立进程、输入和源文件窗口前后 SHA256 一致。
 
-[逐查询账单](benefit_admission.csv)单位微秒，本批每行两对的原生和候选总时长。standalone_net_us 扣整笔观察增量（下限零）、维护和退役。shared_window_net_us 每组每轮只扣一次，同组两行重复展示，不累加。新增四条均两轮独担为正，连同既有四条达到 8/778。不同窗口不合算全负载加速比。
+[逐查询账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)单位微秒，本批每行两对的原生和候选总时长。standalone_net_us 扣整笔观察增量（下限零）、维护和退役。shared_window_net_us 每组每轮只扣一次，同组两行重复展示，不累加。新增四条均两轮独担为正，连同既有四条达到 8/778。不同窗口不合算全负载加速比。
 
 ### 字典扫描准入（30aba825c24 后）
 
@@ -420,7 +420,7 @@ Linux Release 单线程，关 CBO，Self evolution YihuDB date admission、conta
 | Q217 | 4 | 61.450 / 62.570 | 22449 / 22176 |
 | Q247 | 4 | 108.755 / 40.407 | 24108 / 22701 |
 
-跟踪值为进入内核的字典项与普通批次行数，四条跟踪均零回退。日期共用成本后净省 104.160 / 102.034 ms，对照差 −4.818 / 8.559 ms。字符串共用成本后净省 192.611 / 132.323 ms，对照差 2.881 / −1.853 ms。两族分别预留 8192 / 4096 字节，工作进程峰值不超过 238399488 字节。[账单](benefit_admission.csv)按 pairs 列区分摊销窗口，不能外推单次收益。91 项定向及相邻回归通过，包括新字典跨批、空值、部分命中、拒绝后原生回退和尾批测试。
+跟踪值为进入内核的字典项与普通批次行数，四条跟踪均零回退。日期共用成本后净省 104.160 / 102.034 ms，对照差 −4.818 / 8.559 ms。字符串共用成本后净省 192.611 / 132.323 ms，对照差 2.881 / −1.853 ms。两族分别预留 8192 / 4096 字节，工作进程峰值不超过 238399488 字节。[账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)按 pairs 列区分摊销窗口，不能外推单次收益。91 项定向及相邻回归通过，包括新字典跨批、空值、部分命中、拒绝后原生回退和尾批测试。
 
 补验 Self evolution YihuDB contains by date。初版 Q220 与 Q251 合计亏损 247.889 ms，汇编显示逐组重新广播和按命中分支。改单命中专用比较、整组无分支压缩后，Q251 跟踪 22974 / 19761 项，零回退，独担净省 49.591 / 69.845 ms。Q220 只执行 42 项，独担亏损 11.608 / 18.410 ms。对照差 0.416 / 2.665 ms。Q212、Q213 同样只处理 42 项，不将长扫描收益外推到短查询。五条新增正例使已验证下界达到 13/778。所有结果限显式实验，不代表自动选中。
 
@@ -445,7 +445,7 @@ Q281、Q73 各一亿行，临时计数测得内核约 132 ms，分别选中 5964
 
 Release 单线程 YihuDB double admission，独立合成阈值 17 每次观察 15998976 行，12 次。随机和分组校准含负零和 NaN。首试只接受 2048 行，每条末批 256 行回退一次。补验 256 行，ABI 22 只接收至少 256 行、16 对齐、无掩码平坦向量，异常布局走原生。业务阈值 900、500，各六对，两进程交换先后，核对完整结果。两条各命中 100000000 行，版本 1，零回退，无关日期对照零命中。
 
-两轮观测成本 0.115 / 0 ms，维护含编译验证 32.607 / 34.262 ms，退役 0.027 / 0.059 ms。Q281 单独承担成本净省 133.317 / 173.023 ms，Q73 为 178.646 / 130.458 ms。共享窗口净省 344.712 / 337.802 ms，对照差 2.751 / −6.035 ms。[逐项账单](benefit_admission.csv)中 flat_double 可复算。预留 8192 字节，工作进程峰值 220831744 / 220704768 字节，退役零槽零预留。冻结输入前后 SHA256 一致，93 项定向回归通过。
+两轮观测成本 0.115 / 0 ms，维护含编译验证 32.607 / 34.262 ms，退役 0.027 / 0.059 ms。Q281 单独承担成本净省 133.317 / 173.023 ms，Q73 为 178.646 / 130.458 ms。共享窗口净省 344.712 / 337.802 ms，对照差 2.751 / −6.035 ms。[逐项账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)中 flat_double 可复算。预留 8192 字节，工作进程峰值 220831744 / 220704768 字节，退役零槽零预留。冻结输入前后 SHA256 一致，93 项定向回归通过。
 
 ### 小整数集合过滤与常量投影融合
 
@@ -458,7 +458,7 @@ Release 单线程 YihuDB double admission，独立合成阈值 17 每次观察 1
 | Q268 | 357.964 / 361.317 | 210.690 / 205.859 | 361.115 / 359.995 | 241.317 / 243.760 | 549.974 / 583.586 |
 | Q269 | 389.818 / 386.615 | 254.118 / 253.206 | 383.589 / 386.254 | 268.080 / 267.692 | 503.681 / 495.389 |
 
-Q268 每次跟踪一亿行。受上游可选过滤影响，Q269 融合 36182414 / 36194057 行，分步 36059226 / 36291937 行。每进程两条查询复用版本 1，零回退，无关对照零命中。融合观测 1.191 / 2.325 ms，维护 37.906 / 35.862 ms，退役 0.024 / 0.058 ms，窗口净省 1092.776 / 1117.220 ms，对照差 1.166 / −0.605 ms。分步窗口净省 899.304 / 902.266 ms。预留 4096 字节，融合编译峰值 221499392 / 221253632 字节，退役零槽零预留。[逐项账单](benefit_admission.csv)只计融合，避免重复。
+Q268 每次跟踪一亿行。受上游可选过滤影响，Q269 融合 36182414 / 36194057 行，分步 36059226 / 36291937 行。每进程两条查询复用版本 1，零回退，无关对照零命中。融合观测 1.191 / 2.325 ms，维护 37.906 / 35.862 ms，退役 0.024 / 0.058 ms，窗口净省 1092.776 / 1117.220 ms，对照差 1.166 / −0.605 ms。分步窗口净省 899.304 / 902.266 ms。预留 4096 字节，融合编译峰值 221499392 / 221253632 字节，退役零槽零预留。[逐项账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)只计融合，避免重复。
 
 输入、二进制和源码 SHA256 前后一致。94 项定向回归通过，含常量投影遇到可空输入的原生回退及 NULL、数字、文本常量。
 
@@ -474,11 +474,11 @@ YihuDB grouped cast costs，Release 单线程，Q526 预热、正反顺序各四
 
 d148d27d7e7 后，对非空 VARCHAR 字面量的 CASE，在绑定时由宿主压缩函数计算 128 位 UHUGEINT 标签，编译代码按原顺序判断条件并写出完整键。只对可安全减一的 BIGINT 严格上界转成闭上界。NULL 条件按原语义继续检查下一支。原生分组、聚合和最终解压不变。此项不计为有符号 HUGEINT 缩窄的收益。
 
-同一 185 条计划、490 节点、108 种签名，新增 Q597、Q668、Q601、Q684 四条完整投影回执。[复查明细](coverage_185.csv)中完整节点 8 条、边界 27 条、余下 31 条有表扫描、119 条无表扫描。按原口径 601/778，含边界子计算 628/778。YihuDB packed groups 逐条验证全结果，四条分别命中一亿、一亿、一千万、一亿行，零回退。Q601 为 DOUBLE 输入，Q684 为双输出，仅核实命中，未获准入。
+同一 185 条计划、490 节点、108 种签名，新增 Q597、Q668、Q601、Q684 四条完整投影回执。[复查明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)中完整节点 8 条、边界 27 条、余下 31 条有表扫描、119 条无表扫描。按原口径 601/778，含边界子计算 628/778。YihuDB packed groups 逐条验证全结果，四条分别命中一亿、一亿、一千万、一亿行，零回退。Q601 为 DOUBLE 输入，Q684 为双输出，仅核实命中，未获准入。
 
 YihuDB packed band admission 单线程 Release。独立 400 万行、四次原生观察，以四个 BIGINT 阈值和五个标签校准，平坦与字典各含全有效和可空两种，均逐值验证。ABI 23 每进程发布一次版本 1，Q597 与 Q668 各两对，第二进程交换顺序。月截断对照零命中。核对完整结果、跟踪实际行数和目录退役。第一次校准四布局各 32 批，原生 1.462 / 0.868 / 0.875 / 0.911 ms，专用 0.112 / 0.237 / 0.239 / 0.242 ms。
 
-两轮观测增量 4.836 / 3.518 ms，维护 28.628 / 29.301 ms（已含编译、验证和校准），退役 0.024 / 0.062 ms。Q597 两对独担净省 1593.587 / 1573.558 ms，Q668 为 1623.195 / 1600.139 ms。共享窗口净省 3250.270 / 3206.578 ms，对照差 0.160 / −0.599 ms。[逐查询账单](benefit_admission.csv)见 packed_bands。预留 4096 字节，工作进程峰值 251334656 / 253095936 字节，退役零槽零预留。输入及源码、二进制 SHA256 前后一致。
+两轮观测增量 4.836 / 3.518 ms，维护 28.628 / 29.301 ms（已含编译、验证和校准），退役 0.024 / 0.062 ms。Q597 两对独担净省 1593.587 / 1573.558 ms，Q668 为 1623.195 / 1600.139 ms。共享窗口净省 3250.270 / 3206.578 ms，对照差 0.160 / −0.599 ms。[逐查询账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)见 packed_bands。预留 4096 字节，工作进程峰值 251334656 / 253095936 字节，退役零槽零预留。输入及源码、二进制 SHA256 前后一致。
 
 96 项定向回归通过，含 15 字节标签、中文、空串、可空输入及不同常量重绑。
 
@@ -494,7 +494,7 @@ YihuDB packed band admission 单线程 Release。独立 400 万行、四次原�
 | Q591 | 窗口后两列 DATE 比较与非空判断 | 10000000 行 |
 | Q673、Q686、Q699 | 字符串判空、混合宽度标签、日期与 FLOAT 比较（精确提升为 DOUBLE） | 30000000、30000000、2000000 行 |
 
-[计划清单](coverage_185.csv)剩余 22 条含表扫描，分组如下。只有实际计算才计入覆盖。
+[计划清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)剩余 22 条含表扫描，分组如下。只有实际计算才计入覆盖。
 
 - Q65、Q66、Q67、Q707 为 LIMIT 1 常量，Q119、Q120 使用单行 Top-N 快捷路径（Q570 的双排序键见下文更正），Q307 只剩扫描和 COUNT(*)。这些计划没有可计的现有计算入口。
 - Q230、Q231 的连接一侧已为空，Q538、Q648 的比较由原生连接执行，未验证连接内部谓词合同。
@@ -507,7 +507,7 @@ YihuDB packed band admission 单线程 Release。独立 400 万行、四次原�
 
 基于 3672e3e6b2f。复用 SetCostModel、SmallIntSetInput、LLVM 计数入口和版本租约。维护时在全中和全失两端分别测 64、2048 行平坦输入和 8 项字典，另测满批 128 项字典。每组正反各 32 次。每个工作线程以上一批命中率估计当前批，首批用两端均值。按实际行数、字典项数比较原生和编译计数，平手、无效输入及不支持的布局走原生。32 项以内用位图替代逐行比较，超过 32 项走已校验的字典计数。模型随版本退役。链接映像协议同步升级。
 
-沿用小整数融合窗口，Release 的 Self evolution YihuDB constant filter admission 两轮反序，训练与原 SQL 分离。每条各四对，每轮两条复用同版。COUNT_LAYOUT 记录 Q268 两轮各一亿行、48829 批中 1 个短批、55004521 次命中。Q269 原生预筛后分别为 36209120 和 36265956 行，48829 批均为短批，各命中 30001422 行。两条每批 5 项字典，零拒绝。对照无命中。两轮独立进程的[全成本账单](benefit_admission.csv)见 layout_filter。
+沿用小整数融合窗口，Release 的 Self evolution YihuDB constant filter admission 两轮反序，训练与原 SQL 分离。每条各四对，每轮两条复用同版。COUNT_LAYOUT 记录 Q268 两轮各一亿行、48829 批中 1 个短批、55004521 次命中。Q269 原生预筛后分别为 36209120 和 36265956 行，48829 批均为短批，各命中 30001422 行。两条每批 5 项字典，零拒绝。对照无命中。两轮独立进程的[全成本账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)见 layout_filter。
 
 | 原 SQL | 前版 constant_filter 均值 ms | 本版均值 ms | 本版原生 ms | 各自独担后净收益 ms |
 |---|---|---|---|---|
@@ -555,7 +555,7 @@ Q669 反序四对共节约约 19.9 ms，不能抵扣构造。另试批内预合�
 
 Release，YihuDB wide defaults 的 Q510 两个方向各 5 行。Q573、Q575、Q574 同版 CASE 分别 60、12、40 行。完整结果一致，工作量不足以支持准入。YihuDB masked strings 的 Q716 两个分支各一亿行，同版复用，完整结果一致。四对两轮正反顺序，原生均值 2349.17 / 2345.00 ms，实验 3178.02 / 3166.62 ms，构造 18.242 / 18.012 ms。未过初筛，保持原生。
 
-185 条复核新增 5 个投影回执，Q510 与 Q573 已计分组子计算，改计完整投影，Q716 只计一次条件子计算。尚余 16 条含表扫描，详见[逐条清单](coverage_185.csv)。102 项定向回归通过，计时与最终回归 SHA256 前后一致。
+185 条复核新增 5 个投影回执，Q510 与 Q573 已计分组子计算，改计完整投影，Q716 只计一次条件子计算。尚余 16 条含表扫描，详见[逐条清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)。102 项定向回归通过，计时与最终回归 SHA256 前后一致。
 
 ### 字符串字典极值
 
@@ -572,7 +572,7 @@ Release 的 YihuDB extrema admission 使用单独生成的 3200 万行 Parquet�
 | Q499 | 999.239 | 989.613 |
 | Q682 | 4868.472 | 4954.322 |
 
-[逐项账单](benefit_admission.csv)中 dictionary_extrema 的观察增量 2.623 / 0.162 ms，维护含构造和校验 32.933 / 32.813 ms，退役 0.030 / 0.036 ms。整窗净省 10434.801 / 10466.955 ms，对照差 −4.702 / −5.117 ms。每轮保留 8192 字节，编译进程峰值 221503488 / 221655040 字节。退役后不可再获取，活跃槽和 JIT 预留归零。104 项定向回归通过，计时和回归窗口 SHA256 前后一致。四条通过实验准入，未改变默认路径。
+[逐项账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)中 dictionary_extrema 的观察增量 2.623 / 0.162 ms，维护含构造和校验 32.933 / 32.813 ms，退役 0.030 / 0.036 ms。整窗净省 10434.801 / 10466.955 ms，对照差 −4.702 / −5.117 ms。每轮保留 8192 字节，编译进程峰值 221503488 / 221655040 字节。退役后不可再获取，活跃槽和 JIT 预留归零。104 项定向回归通过，计时和回归窗口 SHA256 前后一致。四条通过实验准入，未改变默认路径。
 
 余下 14 条带扫描计划包括 8 条常量、快捷路径或纯计数、2 条空连接侧、Q533 可空计数、Q549 窗口与分组计数、Q538 和 Q648 连接条件。
 
@@ -608,7 +608,7 @@ Q538 反序四次累计也未抵构造，Q648 两轮方向相反。两者均未�
 
 ### 剩余计划逐项复核
 
-[185 条明细](coverage_185.csv)再次复核 490 节点、108 类签名。56 条至少一处编译成功，含 18 条完整算子、1 条扫描谓词、32 条边界、2 条分组内归约、2 条连接内比较和 1 条 CASE 条件。结合此前 593 条，完整算子与扫描口径仍为 612/778，距 623 差 11 条。扩展口径为 649/778。不能用局部回执填补这 11 条。以下 129 条均未计入。
+[185 条明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)再次复核 490 节点、108 类签名。56 条至少一处编译成功，含 18 条完整算子、1 条扫描谓词、32 条边界、2 条分组内归约、2 条连接内比较和 1 条 CASE 条件。结合此前 593 条，完整算子与扫描口径仍为 612/778，距 623 差 11 条。扩展口径为 649/778。不能用局部回执填补这 11 条。以下 129 条均未计入。
 
 | 查询或逐条清单中的类别 | 优化后仍可见的工作与限制 |
 |---|---|
@@ -646,7 +646,7 @@ Self evolution wide product comparison 合成投影 16387 行，连接 56256 个
 
 观察差额 +2.263 / +5.805 ms，不计收益。维护 31.687 / 35.847 ms，已含编译 26.177 / 29.979、验证 0.787 / 0.809 和校准 4.494 / 4.818 ms。首轮平坦有效、平坦可空、索引有效、索引可空校准原生 / 实验分别为 1002 / 117、827 / 420、760 / 126、818 / 423 µs，次轮四种布局仍均获益。预留 JIT 8192 字节，工作进程峰值 RSS 752246784 / 751108096 字节（包含初始驻留）。上限 120 秒和 120 MiB·s，实际约 503975 / 505966 字节秒。退役 33 / 76 µs，槽位、预留归零，持有资源已释放，无法再次租用。两轮四次业务执行净省 **1163.412 / 1206.757 ms**，超过无关对照绝对差 2.288 / 4.075 ms。该融合版本通过 P0.3 和 P1.4 的代表查询验收。
 
-复算 [52 条账单记录](benefit_admission.csv)。control_delta_us 是同一窗口无关对照的原生减实验总耗时，按绝对值比较，不跨行累加。逐窗口核对正反顺序、原生与实验总耗时、观察增量、维护及退役，单条独担全部费用两轮均超过对照的有 23 条不同 SQL。Q268、Q269 各计一次，Q220 保留拒绝记录。加上此前复算的 Q324、Q554、Q611、Q639，共 27/778。本节宽整数初筛与准入记录保存在本机构建目录 es_fast0、es_fast1 和 es_valid0、es_valid1 的日志中。
+复算 [52 条账单记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)。control_delta_us 是同一窗口无关对照的原生减实验总耗时，按绝对值比较，不跨行累加。逐窗口核对正反顺序、原生与实验总耗时、观察增量、维护及退役，单条独担全部费用两轮均超过对照的有 23 条不同 SQL。Q268、Q269 各计一次，Q220 保留拒绝记录。加上此前复算的 Q324、Q554、Q611、Q639，共 27/778。本节宽整数初筛与准入记录保存在本机构建目录 es_fast0、es_fast1 和 es_valid0、es_valid1 的日志中。
 
 最终 Linux Release 定向回归 114 项全部通过，零跳过、零重试，包含哈希连接剩余条件、宽整数乘法、转换、NULL、溢出和原生回退。再采 185 份计划，490 个节点、108 个签名，56 条有编译回执。与改动前统计文件逐字节一致，逐节点日志仅临时数据库名不同。准入、回归和计划复查前后 SHA256 校验一致。未执行 778 条全库性能测试。
 
@@ -654,7 +654,7 @@ Self evolution wide product comparison 合成投影 16387 行，连接 56256 个
 
 e4119077f46 的 Linux Release 受限编译，使用 YIHUDB_AUDIT_SCAN、YIHUDB_AUDIT_BOUNDARY 和 YIHUDB_INVENTORY_PLAN_IDS。778 份计划共 5840 个节点，471 种归一化签名。按完整算子、完整扫描谓词、局部回执顺序去重为 479、133、37 条。原分批记录为 459、153、37，重叠的 20 条调整分类，完整总数不变。37 条分别为 32 个 Top-N 边界、2 个分组更新、2 个连接比较及 1 个 CASE 掩码。129 条未覆盖项与原表一致。
 
-复用 test/selfevol/summarize_inventory.py 的 coverage、inventory 和 measure，在 --opportunities 后依次给完整计划日志、SQL 目录、输出 CSV、可选的定向画像日志。新增[逐查询优先表](opportunities.csv)保留每条最热的已编译节点，未采样时选择同构查询最多的节点。peers 按完整节点的已归一化表达式序列计其他 SQL 数，未核实图绑定前只作筛查。compiled_nodes 含局部回执。worker_ms 是两次原生执行的节点工作线程耗时中位数，含宿主工作，空白表示没有可排序的实测节点。不可直接当作加速上限或跨节点相加。旧汇总 --coverage 输出与改动前逐字节相同。
+复用 test/selfevol/summarize_inventory.py 的 coverage、inventory 和 measure，在 --opportunities 后依次给完整计划日志、SQL 目录、输出 CSV、可选的定向画像日志。新增[逐查询优先表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv)保留每条最热的已编译节点，未采样时选择同构查询最多的节点。peers 按完整节点的已归一化表达式序列计其他 SQL 数，未核实图绑定前只作筛查。compiled_nodes 含局部回执。worker_ms 是两次原生执行的节点工作线程耗时中位数，含宿主工作，空白表示没有可排序的实测节点。不可直接当作加速上限或跨节点相加。旧汇总 --coverage 输出与改动前逐字节相同。
 
 YIHUDB_INVENTORY_IDS 定向执行 26 条各两次，4 线程，4 GB，CBO 关闭。与计划逐节点逐表达式核对，24 条有可排序实测值，Q72 一侧为空，Q549 无编译回执。Q648 的连接 7492 ms 仅有局部比较可替换。Q684 投影 2704 ms，Q573 分组 1993 ms，后续分开测可替换部分。优先验证已有发布图的 Q248、Q249、Q243、Q244 字符串和 Q105、Q171 浮点扫描，再验证压缩分组键。窗口前后 SHA256 一致。原始日志在本机 build/fa778/plan.log 和 build/fa_profile.log。
 
@@ -671,7 +671,7 @@ P0.2、P0.7。Linux Release，单线程，4 GB，关 CBO。沿用 CheckScanAdmis
 | Q243 | 4 | 54919 / 50844 | −29.259 / −33.181 | 4.538 / 5.489 |
 | Q244 | 4 | 22344 / 21105 | 49.045 / 3.624 | 4.538 / 5.489 |
 
-新增 Q248、Q105、Q171。其余保留原生，Q244 反序低于对照。字符串预留 4096 字节，DOUBLE 8192 字节，均在 120 秒、120 MiB·s 门内。按 [64 条账单](benefit_admission.csv)运行 summarize_inventory.py --benefits，复算共享与独担净额，检查缺轮、重复、错账均被拒绝。[汇总](benefit_totals.csv)按每次平均毛收益不变估计严格超过成本的最少次数，取两轮较大值，无正毛利留空。按原生总时间加权，双轮独担通过的 26 条取账单中最后通过的版本，原生合计 264.693 秒，净省 48.317 秒，比例 18.25%。只描述这些实验的实际执行次数，不能推算线上频率或全库提速。早期 4 条只有保守净额，计入 30 条总数，未混入加权分母。
+新增 Q248、Q105、Q171。其余保留原生，Q244 反序低于对照。字符串预留 4096 字节，DOUBLE 8192 字节，均在 120 秒、120 MiB·s 门内。按 [64 条账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)运行 summarize_inventory.py --benefits，复算共享与独担净额，检查缺轮、重复、错账均被拒绝。[汇总](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)按每次平均毛收益不变估计严格超过成本的最少次数，取两轮较大值，无正毛利留空。按原生总时间加权，双轮独担通过的 26 条取账单中最后通过的版本，原生合计 264.693 秒，净省 48.317 秒，比例 18.25%。只描述这些实验的实际执行次数，不能推算线上频率或全库提速。早期 4 条只有保守净额，计入 30 条总数，未混入加权分母。
 
 ### 独立复用压缩分组键
 
@@ -681,7 +681,7 @@ Self evolution YihuDB floating bands admission 使用单线程、4 GB。四百�
 
 ### 同版扩展和四线程账单
 
-eab55065777 后，P0.2、P0.4、P1.8。build/fd_profile.log 定向核对留出投影行数。沿用独立四百万行训练和按月截断对照，单线程、4 GB、关 CBO，两进程正反序，每轮每条两对。spend bands 和 refund bands 两组均复用浮点压缩键，原 SQL 完整结果一致，版本 1，四布局校准、资源和退役检查通过。Q662、Q685 各 9007824 行，独担净省 182.241 / 130.315 ms 和 110.266 / −12.215 ms，Q704 一千万行、Q671 两百万行，净省 185.241 / 114.690 ms 和 −23.742 / −18.117 ms。新增 Q662、Q704，拒绝 Q685、Q671。build/fdspend 和 fdrefund 各两轮，成本及对照见[账单](benefit_admission.csv)。
+eab55065777 后，P0.2、P0.4、P1.8。build/fd_profile.log 定向核对留出投影行数。沿用独立四百万行训练和按月截断对照，单线程、4 GB、关 CBO，两进程正反序，每轮每条两对。spend bands 和 refund bands 两组均复用浮点压缩键，原 SQL 完整结果一致，版本 1，四布局校准、资源和退役检查通过。Q662、Q685 各 9007824 行，独担净省 182.241 / 130.315 ms 和 110.266 / −12.215 ms，Q704 一千万行、Q671 两百万行，净省 185.241 / 114.690 ms 和 −23.742 / −18.117 ms。新增 Q662、Q704，拒绝 Q685、Q671。build/fdspend 和 fdrefund 各两轮，成本及对照见[账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)。
 
 用 YIHUDB_MIXED_OUTPUTS=1 与 YIHUDB_FIXED_WINDOW=1 做四对、两进程反序初筛。结果一致，无回退。以下耗时为每次整条原 SQL 平均毫秒数，不含构造。
 
@@ -709,7 +709,7 @@ Linux Release 单线程 4 GB，关闭 CBO。四百万行独立训练，各族每
 
 P2.1、P2.5。基于 2a14794b84f。Q105 的单列 Top-N 热态画像 29522254 行、285.781 ms 工作线程时间，原边界比较只筛去较差键。对于只输出排序键本身的 BIGINT，等值行没有额外载荷需要区分。复用 AggregateEmitter、受限编译进程、AggregateExperiment 和 PhysicalTopN。仅在显式租用且 CBO 关闭时启用。限定 LIMIT 非零、加偏移后 2–16 行，直接列、单键、升降序。编译函数执行逐批有序插入与线程间有序合并，保留重复值，未填满的槽按方向以有符号极值填充并独立维护实际长度。原生继续负责动态边界通知、偏移和结果输出。首次不支持的布局或有效位掩码触发整段回退，将已有前缀送回原生堆后再处理当前批。每个显式启用的局部状态及全局状态各增加 16 个 int64_t 和固定字段。私有链接协议 v4，聚合请求 v7。
 
-复用 inventory 的 TOP_N 节点，新增 RANK 回执单列完整排序，只计编译和业务差分均通过的路径。[185 条明细](coverage_185.csv)的 18 条由边界升为 TOP_KEYS，完整节点 36 条、扫描 1 条、局部 19 条。原 612 增至 630/778（80.98%），含局部仍为 649。YIHUDB_RANK_IDS 实测 20 条，另两条 Q105、Q171 已有扫描回执。完整结果一致，零回退。Q37 三千万行、Q297 仅 19 行，其余 16 条各 122880 行。9 项定向测试无跳过，覆盖 1 和 4 线程、重复键、两端极值、空值回退、偏移超过输入、额外载荷及范围外拒绝。Linux Release 原始日志 build/fgcover/plan.log、fghits.log、fg1_unit.log。
+复用 inventory 的 TOP_N 节点，新增 RANK 回执单列完整排序，只计编译和业务差分均通过的路径。[185 条明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)的 18 条由边界升为 TOP_KEYS，完整节点 36 条、扫描 1 条、局部 19 条。原 612 增至 630/778（80.98%），含局部仍为 649。YIHUDB_RANK_IDS 实测 20 条，另两条 Q105、Q171 已有扫描回执。完整结果一致，零回退。Q37 三千万行、Q297 仅 19 行，其余 16 条各 122880 行。9 项定向测试无跳过，覆盖 1 和 4 线程、重复键、两端极值、空值回退、偏移超过输入、额外载荷及范围外拒绝。Linux Release 原始日志 build/fgcover/plan.log、fghits.log、fg1_unit.log。
 
 单线程 4 GB 关 CBO 预热四对反序，固定版初筛原生 / 实验平均耗时（ms），Q37 为 1064.05 / 305.11、1063.51 / 300.87，Q88 为 3734.42 / 1230.93、3741.75 / 1217.35，Q94 为 57.45 / 32.20、56.68 / 33.05，Q182 为 1000.25 / 385.95、1002.32 / 390.94，Q252 为 234.49 / 213.55、233.87 / 212.28。build/fgscreen0.log、fgscreen1.log，前后 SHA256 一致，尚未计为净收益。
 
@@ -799,15 +799,15 @@ build/fmtext{0,1}.log 反序两轮，最差布局外推分别为 −2012 / −17
 | 虚拟输入 | 17 | 0 | 0 | 0 | 17 |
 | 合计 | 778 | 548 | 86 | 15 | 129 |
 
-[逐查询表](opportunities.csv)用 source 记录上表来源。scan_runs 仅统计有扫描画像的执行次数。复用 build/fa_profile.log、fd_profile.log 共 36 条各两次，对齐节点与表达式。每次先汇总该查询所有表扫描，再给出扫描计数和输出行数的最小、最大值及工作线程总耗时中位数。空白表示未采样。Q72 空分支两次均为零，Q243 谓词无匹配，扫描计数和输出虽均为零，工作线程仍耗时 181.304 ms。不能用零计数推断零成本，也不把有表扫描的计划直接当作测得的业务工作量。
+[逐查询表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv)用 source 记录上表来源。scan_runs 仅统计有扫描画像的执行次数。复用 build/fa_profile.log、fd_profile.log 共 36 条各两次，对齐节点与表达式。每次先汇总该查询所有表扫描，再给出扫描计数和输出行数的最小、最大值及工作线程总耗时中位数。空白表示未采样。Q72 空分支两次均为零，Q243 谓词无匹配，扫描计数和输出虽均为零，工作线程仍耗时 181.304 ms。不能用零计数推断零成本，也不把有表扫描的计划直接当作测得的业务工作量。
 
-[136 条逐窗账单](benefit_admission.csv)按原日志核对，正反顺序平衡，复算[逐版本汇总](benefit_totals.csv)一致。同一查询取最后通过的版本，47 条合计原生 448.180 秒，分别独担全部共享费用后净省 152.454 秒，加权 34.0162%。早期 Q324、Q554、Q611、Q639 按单独证据计数，不并入这组耗时。累计 51/778（6.56%）均为无空分支的读表计划，其中 Q184、Q417、Q669、Q716 只有局部回执。收益和完整覆盖分别统计，覆盖不代表已做端到端计时。
+[136 条逐窗账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)按原日志核对，正反顺序平衡，复算[逐版本汇总](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)一致。同一查询取最后通过的版本，47 条合计原生 448.180 秒，分别独担全部共享费用后净省 152.454 秒，加权 34.0162%。早期 Q324、Q554、Q611、Q639 按单独证据计数，不并入这组耗时。累计 51/778（6.56%）均为无空分支的读表计划，其中 Q184、Q417、Q669、Q716 只有局部回执。收益和完整覆盖分别统计，覆盖不代表已做端到端计时。
 
 验证范围见[实施计划](implementation_plan.md#扩大业务收益和完整覆盖)。首次生成回归校验清单误改了 queries_full 的路径，启动前失败，该清单作废。修正路径后以 build/fz_reg.freeze 前后核对 SHA256，build/fz_reg_suite.log 记录 Linux Release 单进程具名回归 117 项通过、零跳过，62 秒。未跑全套和全量业务计时。
 
 ## 新增一百二十条业务画像
 
-58f02046301，build/ga120.log 与 ga120.freeze 前后核对通过。复用 YIHUDB_INVENTORY_IDS 和原生 QueryProfiler，4 线程 4 GB，未开实验。补测的 120 条均为无空分支读表计划，无重复，和 fa_profile、fd_profile 合并 156 条各两次。逐节点对齐 fz778/plan.log，按[可编译节点耗时](opportunities.csv)排序。扫描工作线程中位数 Q604 为 2444 ms，Q244 为 1132 ms，Q249 为 711 ms，均含原生解码等工作。Q193、Q196 的二键 Top-N 分别 495、472 ms，明显高于大量只有一批或一个行组的升序键。Q284–286 虽有单列扫描回执，还涉及压缩键上带偏移排序，需分离两部分成本。Q681 聚合约 37 ms，扫描 732 ms，不能把整条查询时间当作共享归约上限。Q307 左连接 1000 万行扫描，常量 LIMIT 1 只作对照。
+58f02046301，build/ga120.log 与 ga120.freeze 前后核对通过。复用 YIHUDB_INVENTORY_IDS 和原生 QueryProfiler，4 线程 4 GB，未开实验。补测的 120 条均为无空分支读表计划，无重复，和 fa_profile、fd_profile 合并 156 条各两次。逐节点对齐 fz778/plan.log，按[可编译节点耗时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv)排序。扫描工作线程中位数 Q604 为 2444 ms，Q244 为 1132 ms，Q249 为 711 ms，均含原生解码等工作。Q193、Q196 的二键 Top-N 分别 495、472 ms，明显高于大量只有一批或一个行组的升序键。Q284–286 虽有单列扫描回执，还涉及压缩键上带偏移排序，需分离两部分成本。Q681 聚合约 37 ms，扫描 732 ms，不能把整条查询时间当作共享归约上限。Q307 左连接 1000 万行扫描，常量 LIMIT 1 只作对照。
 
 ## 字典等值与单键复用
 
@@ -831,7 +831,7 @@ build/gca 的直接内核差分通过，但 Q285 经目录首批回退。补齐 
 
 49ffa97cccb，Linux Release 单线程，沿用前节独立二百万行训练、十对观测、两进程反序、每轮两对原 SQL，各查询独担完整费用。build/gcr2to10.freeze 和 gcrretry.freeze 前后匹配。gcr02、03、04b、05 至 10 的两轮共 38 条，37 条净省均超过无关对照绝对值。Q319 只处理 20 行，净亏 30.027、27.576 ms，淘汰。gcr04 的 Q364 和 gcr11 的 Q185 因出现回退触发断言，两个未完成窗口整体排除，Q360 等仅计独立重跑的 04b。18 个合格窗口进程 CPU 合计 1309.16 秒，峰值 RSS 3071392 KiB，worker 峰值 221786112 字节，每版 JIT 4096 字节，均退役归零。
 
-[270 条原日志回执](benefit_admission.csv)去重后 119 条双轮命中、99 条正收益，独担全成本净省 490.906 / 1083.519 秒，加权 45.3066%。另有早期 Q324、Q554、Q611、Q639，累计 103/778。缺命中、单位错误、重复窗口、费用篡改均拒绝。只反映所测负载，不外推到其余 SQL。
+[270 条原日志回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)去重后 119 条双轮命中、99 条正收益，独担全成本净省 490.906 / 1083.519 秒，加权 45.3066%。另有早期 Q324、Q554、Q611、Q639，累计 103/778。缺命中、单位错误、重复窗口、费用篡改均拒绝。只反映所测负载，不外推到其余 SQL。
 
 下一轮复用原有 Program、目录、独立 worker、DuckDB TopNHeap、分组状态更新、原生哈希表、投影绑定与物理计划。补充现有接口不能表达的二键排序、分组探测、连接探测、字符串结果、自动复核和扫描计数。跨执行算子、编译协议和覆盖回执变化，需要专项定向回归及 778 条仅计划复核，不执行整库业务 SQL。
 
@@ -861,7 +861,7 @@ gf.freeze，gffuse0、1，单线程 4 GB，YIHUDB_COUNT_SINK=1。验证 count_st
 
 ## 扫描分组与归约复核
 
-Linux Release，单线程、4 GB、关 CBO。build/gf.freeze、gih.freeze 记录源码、输入和二进制，两个独立进程反序，完整结果差分。成本见[逐窗明细](benefit_admission.csv)。
+Linux Release，单线程、4 GB、关 CBO。build/gf.freeze、gih.freeze 记录源码、输入和二进制，两个独立进程反序，完整结果差分。成本见[逐窗明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)。
 
 扫描沿用字典谓词训练，长窗 16 对观测，每条原 SQL 八对。gihlong 两轮 Q244 独担净省 139580 / 153429 微秒，Q249 为 86233 / 181004 微秒，对照 2778 / −496 微秒。两条通过；短窗旧负例保留。两轮 Q244 实际谓词输入 20286 / 20874，Q249 为 19719 / 22113，不能按整表行数算命中。gbview Q604 各 19536，独担 −80548 / −141298 微秒，不准入。
 
@@ -899,7 +899,7 @@ Q627 无剩余不等式，直接比较计数为零。两个测试进程峰值 RS
 
 ## 本轮二十九项验收
 
-基线 58f02046301。Linux Release，默认不开实验。build/gz778/freeze 核查同版 778 条原 SQL 的计划与编译，5840 个节点、471 个签名，进程 CPU 81.44 秒，峰值 RSS 677888 KiB。未运行整库查询。以 [opportunities.csv](opportunities.csv) 为准，按每条 SQL 成功覆盖的最高级别去重，完整算子优先于完整扫描谓词。编译回执说明该计算在适用输入上可由候选完成，宿主仍管理存储、调度、合并和回退。
+基线 58f02046301。Linux Release，默认不开实验。build/gz778/freeze 核查同版 778 条原 SQL 的计划与编译，5840 个节点、471 个签名，进程 CPU 81.44 秒，峰值 RSS 677888 KiB。未运行整库查询。以 [opportunities.csv](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv) 为准，按每条 SQL 成功覆盖的最高级别去重，完整算子优先于完整扫描谓词。编译回执说明该计算在适用输入上可由候选完成，宿主仍管理存储、调度、合并和回退。
 
 | 类别 | 基线 | 当前 |
 |---|---:|---:|
@@ -914,13 +914,13 @@ Q627 无剩余不等式，直接比较计数为零。两个测试进程峰值 RS
 
 节点分列为完整算子 1943、完整扫描谓词 572、局部 50，前两项占 43.07%。按路径和表达式核对 fa_profile、fd_profile、ga120 的 156 条原 SQL 共 714 个节点，原生两次累计工作线程时间逐节点取中位数再相加，总计 200316.588 ms，完整算子 28148.633 ms，有完整谓词的扫描节点 30590.394 ms，合占 29.32%，含宿主耗时。局部另有 114.035 ms。这是画像内的节点耗时占比，不能作为可节省时间或全库加速比。
 
-[双轮明细](benefit_admission.csv) 294 行，[逐版本汇总](benefit_totals.csv) 147 行，121 条不同 SQL 两轮都有命中，102 条至少一个版本独担全成本净省两轮均超过无关对照绝对值。每条取最后一个通过的版本，合计 493.330327 / 1147.164991 秒，按原生耗时加权净省 43.0043%。另计历史 Q324、554、611、639，合计 106/778（13.62%）。没有将这四条纳入统一加权分母。Q604、510、533、627、681 等负例不计；Q669 仅保留旧版。账单仅反映已测复用次数与数据分布。
+[双轮明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv) 294 行，[逐版本汇总](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv) 147 行，121 条不同 SQL 两轮都有命中，102 条至少一个版本独担全成本净省两轮均超过无关对照绝对值。每条取最后一个通过的版本，合计 493.330327 / 1147.164991 秒，按原生耗时加权净省 43.0043%。另计历史 Q324、554、611、639，合计 106/778（13.62%）。没有将这四条纳入统一加权分母。Q604、510、533、627、681 等负例不计；Q669 仅保留旧版。账单仅反映已测复用次数与数据分布。
 
 build/gz_reg.freeze 与 gz_reg_suite.log，128 项具名回归，单 worker、零重试，74 秒，128 通过，0 跳过。计划和回归 SHA256 前后匹配。对 RANK、HEADS、KEYED、STRING 四类各注入重复和无对应节点记录共八例，另对收益账单注入四类异常，全部拒绝。三族显式维护、两次连续负收益退役、冷却和再训练见前节。P0 九项、P1 十项、P2 十项均已验收，未更改默认开关。
 
 ## 扩量后原生画像
 
-7bbc43092b1，build/haimg.freeze 前后 SHA256 一致。haimg0–7，Linux Release 四线程 4 GB，关 CBO，原生两轮各 200 条。按旧版最高优先算子分为投影 79、扫描 72、完整 Top-N 23、局部 Top-N 10、无分组聚合 10、过滤 6。峰值 RSS 4337880 KiB，合计进程 CPU 1246.81 秒。与 gz778 逐路径和表达式对齐，新增 2008 个节点，原 156 条画像无变化，合并见[优先候选表](opportunities.csv)。
+7bbc43092b1，build/haimg.freeze 前后 SHA256 一致。haimg0–7，Linux Release 四线程 4 GB，关 CBO，原生两轮各 200 条。按旧版最高优先算子分为投影 79、扫描 72、完整 Top-N 23、局部 Top-N 10、无分组聚合 10、过滤 6。峰值 RSS 4337880 KiB，合计进程 CPU 1246.81 秒。与 gz778 逐路径和表达式对齐，新增 2008 个节点，原 156 条画像无变化，合并见[优先候选表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv)。
 
 356 条共 2722 个采样节点，双轮分节点中位数累计工作线程 766179.578 ms。窗口 249030、扫描 185884、哈希连接 122078、排序 94069、分组 52580 ms。完整算子和扫描节点 139050.107 ms，占 18.15%。与旧样本 29.32% 的差异来自纳入大量排序、窗口与连接查询。后续在固定 356 条上比较，不能将窗口排序耗时全部归为单个标量表达式收益。Q549、582、543、721、631、724 是最高的六个窗口；排序先看 Q193、196、415 的双键边界，再看 Q185 等空值退回及 Q316、203 的字符串大偏移。
 
@@ -930,7 +930,7 @@ build/gz_reg.freeze 与 gz_reg_suite.log，128 项具名回归，单 worker、�
 
 1affbdc1c5a 后，复核 PhysicalTopN、PhysicalOrder、RankedKeys、既有 LLVM 边界和 OFFSET 路径。小窗口双 BIGINT 先用本地已满堆的末位裁剪，再对幸存行生成键。首列 NULL 与方向遵循原生比较，次列不适配时放弃裁剪。Q193 首轮边界检查 99997952 行。大窗口对有空值的 TINYINT 在 32 位槽保留空值顺序，对短文本以有序字典中点编码，键长超过 64 字节、超过 256 种、无中点、内存不足或不匹配则重放原生排序。只跨过无异常的无损拓宽。仍受单线程、两键两列和受管内存上限约束。编译工作进程和装载端同步到 linked-v14。
 
-hbtest、hb1test、hb2test 依次暴露链接协议、隐式选择向量空指针及既有测试数据被提前改写，修正后 hb3test.unit 五项通过，包括 NULL、多线程、极值、字符串退回和隔离链接。Linux Release，hbprobe.freeze、hbbig.freeze 校验输入、代码、二进制。每组独立训练和校准后按两进程反序、每条每轮两对实测与完整结果差分，单线程 4 GB，逐条见 [明细](benefit_admission.csv) 与 [汇总](benefit_totals.csv)。
+hbtest、hb1test、hb2test 依次暴露链接协议、隐式选择向量空指针及既有测试数据被提前改写，修正后 hb3test.unit 五项通过，包括 NULL、多线程、极值、字符串退回和隔离链接。Linux Release，hbprobe.freeze、hbbig.freeze 校验输入、代码、二进制。每组独立训练和校准后按两进程反序、每条每轮两对实测与完整结果差分，单线程 4 GB，逐条见 [明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv) 与 [汇总](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)。
 
 hbsmall、hbnull、hbdesc、hbasc、hbtype 的 21 条两轮都通过。最小净省为 Q364 的 89.392 / 61.714 ms，对照 −2.492 / −0.289 ms。hbstatus0 三条运行 130 秒，超过 120 秒版本寿命，未完成对照，整组无效。hbtextpair.freeze 复核一致，按是否过滤分组重新训练，hbfulltext 的 Q203、316 双轮独担净省 18.416 至 19.105 秒，hbparttext 的 Q287、289 为 9.160 至 9.739 秒。峰值进程 RSS 4198552 KiB，含 DuckDB 内存限额外的进程开销。累计 127 条账内正收益，加独立四条共 131，距 200 还差 69。下一组复用投影的等值掩码和字典映射，扩展至可空 BIGINT 载荷，分别跟踪掩码和实际输出。
 
@@ -982,9 +982,9 @@ hjrank.freeze，hjid、hjcol、hjsparse，单列复用双通道打包，按 OFFS
 
 hkfilt、hkright、hkrid、hkrsum、hkrtype、hkrcond、hkrnull、hkemail、hkpayload、hkpred、hkdict、hktax 共 39 条，36 条通过。Q413 独担净额 +588853 / −283828 微秒，Q539、Q672 经字典复用仍亏损。hktax 在 Q86、Q71、Q83 两轮合计各净省 5.199 / 5.053 秒。Q71 仅记录 4074 行编译探测，独担净省 132281 / 251744 微秒，只归因于整条查询的实验路径，不外推为每行收益。
 
-[共享账单](benefit_shared.csv)按进程扣一次观测、维护和退役，保留拒绝样本，86 组中 74 组两轮净额均超过对照绝对值。等比例复用回本次数按费用加噪声除以平均毛收益后向下取整加一，毛收益非正留空。运行 python3 test/selfevol/summarize_inventory.py --benefits dev_docs/self_evolution/{benefit_admission,benefit_totals,opportunities,benefit_shared}.csv 可复算。重复记录、缺反序、错误净额、错账、缺命中等六个篡改样本均拒绝。
+[共享账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_shared.csv)按进程扣一次观测、维护和退役，保留拒绝样本，86 组中 74 组两轮净额均超过对照绝对值。等比例复用回本次数按费用加噪声除以平均毛收益后向下取整加一，毛收益非正留空。运行 python3 test/selfevol/summarize_inventory.py --benefits dev_docs/self_evolution/{benefit_admission,benefit_totals,opportunities,benefit_shared}.csv 可复算。重复记录、缺反序、错误净额、错账、缺命中等六个篡改样本均拒绝。
 
-[逐条独担账单](benefit_totals.csv)按编号取最后通过版本，224 条双轮命中，198 条通过，原生合计 2337.440 秒，净省 843.053 秒（36.0674%，仅通过样本，不能外推全库）。另计早期 Q324、Q554、Q611、Q639，不混进加权时间。累计由 166 增至 202/778。小写合并空白后 Q204 与 Q393 同文，共 201 条不同文本。
+[逐条独担账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)按编号取最后通过版本，224 条双轮命中，198 条通过，原生合计 2337.440 秒，净省 843.053 秒（36.0674%，仅通过样本，不能外推全库）。另计早期 Q324、Q554、Q611、Q639，不混进加权时间。累计由 166 增至 202/778。小写合并空白后 Q204 与 Q393 同文，共 201 条不同文本。
 
 ## 路径竞争和跨连接退役
 
@@ -1012,7 +1012,7 @@ joint predicate counts 将同一批次的 2 至 8 个独立过滤计数谓词合
 
 ## 三十二项最终核验
 
-基线 7bbc43092b1，Linux Release，build/hm778/plan.freeze 核验输入、源码和二进制。778 条只取计划及逐节点编译回执，峰值 RSS 641876 KiB。以 YIHUDB_INVENTORY_PLAN_IDS、YIHUDB_AUDIT_BOUNDARY=1、YIHUDB_AUDIT_SCAN=1 运行 Self evolution YihuDB inventory，使用 summarize_inventory.py --opportunities 合并原计划路径与 fa_profile、fd_profile、ga120、haimg0–7 的 356 条原生画像。二次生成的[覆盖表](opportunities.csv)、[独担成本](benefit_totals.csv)、[共享成本](benefit_shared.csv)与入库文件逐字节一致。
+基线 7bbc43092b1，Linux Release，build/hm778/plan.freeze 核验输入、源码和二进制。778 条只取计划及逐节点编译回执，峰值 RSS 641876 KiB。以 YIHUDB_INVENTORY_PLAN_IDS、YIHUDB_AUDIT_BOUNDARY=1、YIHUDB_AUDIT_SCAN=1 运行 Self evolution YihuDB inventory，使用 summarize_inventory.py --opportunities 合并原计划路径与 fa_profile、fd_profile、ga120、haimg0–7 的 356 条原生画像。二次生成的[覆盖表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv)、[独担成本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)、[共享成本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_shared.csv)与入库文件逐字节一致。
 
 - 查询 651 → 665/778（85.48%），650 条有完整算子入口，另 15 条仅完整扫描谓词。新增普通读表 Q65、66、67、549、707，空结果上方的 Q479，以及 DUMMY_SCAN 上方的 Q755、757、765、766、768、770、771、772。普通读表 645/646，剩余 Q307；另有 Q230、231 空分支及 77 条空结果、24 条元数据、9 条无扫描计划。静态覆盖只要求至少一个完整入口，不保证实际有输入。
 - 5840 个计划节点中完整算子 2768，完整扫描谓词 572，合计 3340（43.07% → 57.19%）。排序 331、窗口 19、完整分组 236、连接探测 163。局部节点逐个复核，21 个分组仅更新、29 个 Top-N 仅局部键处理，分属 50 个另有完整入口的查询，均不进分子。
@@ -1032,7 +1032,7 @@ Linux Release，jaredtest.unit 旧实现无命中，ja1test 中行组裁剪后�
 | Q318 | 56004817 | 6711942 | 6830677 |
 | Q353 | 56004817 | 4924997 | 4523990 |
 
-[统一账单](benefit_totals.csv)实测 230 条，202 条通过，另有早期四条。Q237 长串载荷仅固定宽度部分已超过本轮两列键加载荷的缓冲预算，不列为通过。
+[统一账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_totals.csv)实测 230 条，202 条通过，另有早期四条。Q237 长串载荷仅固定宽度部分已超过本轮两列键加载荷的缓冲预算，不列为通过。
 
 ## 真实排序自动维护
 
@@ -1069,7 +1069,7 @@ Linux Release，ka1/2 测试读取接口编译失败后改用 Collection。ka3/4
 
 ka778/plan.freeze 前后校验，778 个原 SQL 仅规划并编译，峰值 693008 KiB。初盘 741，逐节点发现九个回执回退，原因是额外的函数定义身份检查排除了内建回调别名。恢复原回调校验后 ka778/repair.freeze 仅复测 Q367、473、477、508、509、523、618、632、708，INV 逐行相同再替换对应整组回执。merged.log 核对旧 hm778 所有已编译节点均保留。同批 356 份画像复算 730 个完整节点查询和 12 个仅扫描查询，共 742/778。新增 77 条中 71 条来自空计划、3 条单行常量、2 条空分支、1 条普通表。剩余 24 条列数据、6 条空计划、6 条单行。静态覆盖包含零输入，不能代表收益。
 
-kacard.freeze 双进程正反执行，单线程 4 GB，固定版本预热全结果一致，JIT 4096 B，退出归零，进程峰值 225984 / 224088 KiB。[筛查](paired_screens.csv)每轮四对累计原生减固定版再减编译费，Q230、231 一亿行，Q307 一千万行，净额分别为 −24068/−18320、−23973/−24915、−17543/−14197 微秒。仅编译费已使两轮均亏损，不进入全成本准入。Q02 零输入只核对结果。复算沿用排序载荷最终核验命令，最后追加 dev_docs/self_evolution/query_status.csv 和 dev_docs/self_evolution/paired_screens.csv。paired_hit 仅指正式账单双轮命中。
+kacard.freeze 双进程正反执行，单线程 4 GB，固定版本预热全结果一致，JIT 4096 B，退出归零，进程峰值 225984 / 224088 KiB。[筛查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/paired_screens.csv)每轮四对累计原生减固定版再减编译费，Q230、231 一亿行，Q307 一千万行，净额分别为 −24068/−18320、−23973/−24915、−17543/−14197 微秒。仅编译费已使两轮均亏损，不进入全成本准入。Q02 零输入只核对结果。复算沿用排序载荷最终核验命令，最后追加 dev_docs/self_evolution/query_status.csv 和 dev_docs/self_evolution/paired_screens.csv。paired_hit 仅指正式账单双轮命中。
 
 ## 三批排序
 
@@ -1133,7 +1133,7 @@ kh09、kh556 的 YIHUDB_FIXED_WINDOW 反序各四对，Q09 命中 985101，Q556 
 
 ## 分组计数与去重收益
 
-Linux Release，4 GB，关 CBO。以 a027be2c678 的 unmeasured 或 missing_hit 与 ka778 的 KEYED 相交，65 个新测加 19 个已有连接拒绝，84 个不同编号。kisum01 对应四条分组求和，kic01–25 对应 81 条计数或去重，Q676 两个入口。按 benefit_shared.csv 每组同顺序用 YIHUDB_REDUCTION_HOLDOUT 和 YIHUDB_AUDIT_GROUPS，计数加 YIHUDB_GROUP_COUNT，训练单线程，kic12–15 和 kic18 留出加 YIHUDB_PARALLEL_GROUPS 四线程，其他单线程。各组 build/ 下同名 .freeze、0/1.log、.rss，独立双轮反序各两对，完整差分、对照零命中、版本预留及槽位归零，进程峰值 4342492 KiB。每对命中及回退见 [group_receipts.csv](group_receipts.csv)，累计工作量允许来自多个节点，不等于源表扫描量。85 项初测中 67 项双轮命中无回退，11 项部分回退，3 项仅回退，4 项无回执。Q520 回退 37 行，Q479、Q480 为无输入。各轮入账前按编号、进程、对数、跟踪行数与执行状态交叉核对。
+Linux Release，4 GB，关 CBO。以 a027be2c678 的 unmeasured 或 missing_hit 与 ka778 的 KEYED 相交，65 个新测加 19 个已有连接拒绝，84 个不同编号。kisum01 对应四条分组求和，kic01–25 对应 81 条计数或去重，Q676 两个入口。按 benefit_shared.csv 每组同顺序用 YIHUDB_REDUCTION_HOLDOUT 和 YIHUDB_AUDIT_GROUPS，计数加 YIHUDB_GROUP_COUNT，训练单线程，kic12–15 和 kic18 留出加 YIHUDB_PARALLEL_GROUPS 四线程，其他单线程。各组 build/ 下同名 .freeze、0/1.log、.rss，独立双轮反序各两对，完整差分、对照零命中、版本预留及槽位归零，进程峰值 4342492 KiB。每对命中及回退见 [group_receipts.csv](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/group_receipts.csv)，累计工作量允许来自多个节点，不等于源表扫描量。85 项初测中 67 项双轮命中无回退，11 项部分回退，3 项仅回退，4 项无回执。Q520 回退 37 行，Q479、Q480 为无输入。各轮入账前按编号、进程、对数、跟踪行数与执行状态交叉核对。
 
 kiredtest 的 16384 个唯一键复现了无效压缩。kigreen 五项通过，代表行超过 7/8 时复用已算哈希，跳过后续 31 批后重试。kiguard 对 Q514、Q517 仍亏，kisample0 临时采样发现 2048 行通常只有数十个不同键，采样已移除。kipack 将两个非空 32 位键无损合并，Q517 四对由净亏 3802784 µs 转为净省 1356093 µs。kix 日期测试未触达普通哈希聚合，限制该合成查询使用目标物理算子后，kix2test 五项通过。kidict、kismall 复用字典索引和窄整数，Q546、Q640、Q557、Q664 新增，Q657 净亏从 9775402 降至 891241 µs 仍拒绝。其余新增 Q589、Q592、Q594、Q622、Q583、Q697。Q617 双轮方向相反，不能用 261 行命中解释墙钟波动。
 
@@ -1189,13 +1189,13 @@ kq2Q* 两进程反序，Q544 复用文本等值每轮四对，其他各十二对
 
 Linux Release，kr1test 六项、kr2test 三项通过。build/kr{a,b,f,p,t,v}{0,1}.log 同批 .freeze、各进程 .rss。依次为无分组聚合两批、行过滤和投影三批。4 GB，聚合四线程，其余单线程。krpl0 断言失败作废。Q620 十个输出中九列透传，观测按输入容量保留图，实际计算仍限八列，截断仍拒绝自动发布。复验实际计算一行。投影取累计行数最大图，指纹破同分。两进程同图，先完整差分，再各四对。进程最高 4228748 KiB，JIT 页释放检查通过。
 
-[固定初筛](fixed_screens.csv) 取代 scan_screens.csv，保留 63 条扫描的全部原字段值，新增 33 条。聚合按各归约贡献累加，不含宿主 COUNT_STAR。Q681 采样后转回原生，每次仅接管 1048576，交还 198951424。Q460、469 空支绑定后均为零行，不计时。其余 30 条命中无回退。Q78、274、188、491 两轮毛省分别 359047/361033、206977/221316、40747/29832、32774/23482 µs。Q190、401 按较差轮仅摊构建需 68、35 次，Q279、708 仅 2、1 行。其他无稳定正毛差。初筛不作准入。--fixed-screens 顺序输入 build/kps{0,1,2,3}{0,1}.log 和以上六批。重复、缺轮、异图、行数倒置、漏计时、错算子六个负例均拒绝。778 条统一验证 555，历史 4，初筛 106，无工作 77，无入口 36。
+[固定初筛](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/fixed_screens.csv) 取代 scan_screens.csv，保留 63 条扫描的全部原字段值，新增 33 条。聚合按各归约贡献累加，不含宿主 COUNT_STAR。Q681 采样后转回原生，每次仅接管 1048576，交还 198951424。Q460、469 空支绑定后均为零行，不计时。其余 30 条命中无回退。Q78、274、188、491 两轮毛省分别 359047/361033、206977/221316、40747/29832、32774/23482 µs。Q190、401 按较差轮仅摊构建需 68、35 次，Q279、708 仅 2、1 行。其他无稳定正毛差。初筛不作准入。--fixed-screens 顺序输入 build/kps{0,1,2,3}{0,1}.log 和以上六批。重复、缺轮、异图、行数倒置、漏计时、错算子六个负例均拒绝。778 条统一验证 555，历史 4，初筛 106，无工作 77，无入口 36。
 
 ## 四个独担成本窗口
 
 Linux Release，53a7916e562 后 build/ks1test、ks2test 分别 5、6 项通过。各前缀 .freeze，0/1.log 和 .rss。四条使用独立训练。ksm product admission 观测 3200 万行四对，Q78 每次一亿行，四对净省 436281/560791 µs，对照绝对值 3436/9704。kss row set admission 与 ksl row comparison admission 各 16 对独立重放，原查询各八对。Q274 每次 19582931 行，净省 348679/383858，对照 7551/586。Q491 通用 ksc 校准两次亏损，拒绝发布。ksl 复用严格小于有符号打包比较与平坦布局 ABI 34，验证极值、NULL、字典、尾批重绑定后，每次一亿行，净省 390110/345393，对照 8394/2366。不扩自动扫描范围。
 
-ksa summary admission 设 YIHUDB_PARALLEL_SUMMARY、YIHUDB_REPEAT_EIGHT 与 YIHUDB_REDUCTION_HOLDOUT=Q188。八对净亏 34762/36911，仍未通过。全部对照零命中，槽和页释放，进程峰值最高 933152 KiB，编译进程最高 222097408 B。--benefits 最后追加 [reuse_estimates.csv](reuse_estimates.csv)，对无通过版本且两轮均命中、毛省为正的族和编号，逐轮计算 floor((费用+对照绝对值)×对数/毛省)+1，取大值。独立复算 51 组，Q68 两种窗口，Q188 需 33 次。估计不作准入。
+ksa summary admission 设 YIHUDB_PARALLEL_SUMMARY、YIHUDB_REPEAT_EIGHT 与 YIHUDB_REDUCTION_HOLDOUT=Q188。八对净亏 34762/36911，仍未通过。全部对照零命中，槽和页释放，进程峰值最高 933152 KiB，编译进程最高 222097408 B。--benefits 最后追加 [reuse_estimates.csv](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/reuse_estimates.csv)，对无通过版本且两轮均命中、毛省为正的族和编号，逐轮计算 floor((费用+对照绝对值)×对数/毛省)+1，取大值。独立复算 51 组，Q68 两种窗口，Q188 需 33 次。估计不作准入。
 
 ## 跨查询窗口与独担费用
 
@@ -1242,12 +1242,12 @@ Linux Release，kx1test 四项通过。build/kxc{0,1}.log（YIHUDB_CHAIN_ONLY、
 
 ### 全量核账
 
-25 轮共 P0 26 项、P1 25 项、P2 25 项。以 ka778/plan.freeze 对齐全部原 SQL，778 编号共 771 份不同文本。七份 Parquet 哈希与九组自动维护及本轮输入一致。按[逐条状态](query_status.csv)复核，未分类为零。
+25 轮共 P0 26 项、P1 25 项、P2 25 项。以 ka778/plan.freeze 对齐全部原 SQL，778 编号共 771 份不同文本。七份 Parquet 哈希与九组自动维护及本轮输入一致。按[逐条状态](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/query_status.csv)复核，未分类为零。
 
-- 完整结构从 665 增至 742（95.37%），超过 740 下限两条。730 个完整节点、12 个完整扫描，其中 76 条源为空计划。其余 24 个元数据、6 个空计划、6 个无扫描，见[逐条回执](no_scan_receipts.csv)。仅在原生计划出现可执行输入时重评。
-- [统一账单](benefit_admission.csv)共 1426 个查询窗口，实测 230 → 559，双轮命中 526。273 条独担全成本后两轮均超过对照，253 条成本拒绝，33 条缺双轮命中。按每个通过编号最后通过版本累加，原生 3581.535844 秒，净省 936.463432 秒（26.1470%），各窗口执行次数不同，不能外推到全库。历史独有 Q324、Q554、Q611、Q639 只合并编号，累计 206 → 277，文本 205 → 275。
+- 完整结构从 665 增至 742（95.37%），超过 740 下限两条。730 个完整节点、12 个完整扫描，其中 76 条源为空计划。其余 24 个元数据、6 个空计划、6 个无扫描，见[逐条回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/no_scan_receipts.csv)。仅在原生计划出现可执行输入时重评。
+- [统一账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)共 1426 个查询窗口，实测 230 → 559，双轮命中 526。273 条独担全成本后两轮均超过对照，253 条成本拒绝，33 条缺双轮命中。按每个通过编号最后通过版本累加，原生 3581.535844 秒，净省 936.463432 秒（26.1470%），各窗口执行次数不同，不能外推到全库。历史独有 Q324、Q554、Q611、Q639 只合并编号，累计 206 → 277，文本 205 → 275。
 - 另有 102 个初筛编号，65 成本、22 极小输入、10 构建费用、4 缺命中、1 回退。77 个零工作。与 36 个无入口合计 215，不计为通过。已复核其他算子、相邻复用、长窗口和字典路径。成本拒绝待出现更低开销实现或可核对的复用频次，缺命中及极小输入待有适配布局或有效批量。不能把上游波动记作局部收益。
-- [自动维护](automatic_windows.csv)覆盖 FILTER、RANK、TEXT_EXTREMA、SUMMARY、PROJECTION、GROUP_SUM、SCAN、TEXT_SCAN（等值及包含）。每组真实训练后同版本跨连接运行两条异文留出，两个进程反序，扫描每条每轮六对，其余两对。原测试核对结果、冷启动、版本、评估、释放和退役后零槽零预留。十八个窗口逐一重算，最小净省超对照 34493292 ns，最高预留 154293 B、编译进程峰值 1315475456 B。按共享版本评价，不重复计入单条收益。复算器另拒绝 SQL 哈希、净额、对照误命中、留出顺序、完成标志、发布状态、业务零命中七种异常。
+- [自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)覆盖 FILTER、RANK、TEXT_EXTREMA、SUMMARY、PROJECTION、GROUP_SUM、SCAN、TEXT_SCAN（等值及包含）。每组真实训练后同版本跨连接运行两条异文留出，两个进程反序，扫描每条每轮六对，其余两对。原测试核对结果、冷启动、版本、评估、释放和退役后零槽零预留。十八个窗口逐一重算，最小净省超对照 34493292 ns，最高预留 154293 B、编译进程峰值 1315475456 B。按共享版本评价，不重复计入单条收益。复算器另拒绝 SQL 哈希、净额、对照误命中、留出顺序、完成标志、发布状态、业务零命中七种异常。
 - 范围内未决缺陷和有实测依据可继续的路线为零。M5.4 暂缓，当前证据覆盖显式实验和自动维护。未来接入 CBO 还须验证有利、不利成本下的竞争和缺统计回退，保持默认关闭。
 
 从仓库根目录使用本地冻结输入和日志复算，自动维护前缀按训练、留出 A、留出 B 顺序冻结。第二进程反转留出顺序。
@@ -1287,7 +1287,7 @@ nb2ab{轮}{对}{臂}.log、.rss、nb2ab.freeze。Self evolution YihuDB filter pr
 
 ## 小目录连接与成本失败复核
 
-[基线差距](benefit_baseline_gaps.csv) 冻结 37 条缺命中、Q681 回退、318 条成本失败。取 opportunities 同编号入口 worker_ms 最大值作族内优先级，空值不当零。WINDOW 八条约 227743 ms，ORDER_BY 五十条约 20887 ms，TABLE_SCAN 119 条约 17409 ms。窗口要区分排序和可替换计算，扫描应拆解绑定和取数。
+[基线差距](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_baseline_gaps.csv) 冻结 37 条缺命中、Q681 回退、318 条成本失败。取 opportunities 同编号入口 worker_ms 最大值作族内优先级，空值不当零。WINDOW 八条约 227743 ms，ORDER_BY 五十条约 20887 ms，TABLE_SCAN 119 条约 17409 ms。窗口要区分排序和可替换计算，扫描应拆解绑定和取数。
 
 nc1layouts 在 30 条原 SQL 依次跑原生、观察、固定版并核对全结果。21 条在默认容量内，五条普通散列，三条未探测，Q615 无适配绑定。四条空侧、两条空结果，Q748 改用文本探测命中 378 行，固定版未覆盖构建成本。nc1u3 的 Q681 早期 131072 行配对，262144 行接受，199737856 行保护性回退。以上均未加到正式准入。复用直接探测图和版本租约，小目录单独准入且禁止扩容，按完整连接双序校准。字典位置上限由构建端保证，32 位聚集，非整批只对尾行走标量。nc5u/nc6u/nc7u 直接探测、链谓词、散列表输出通过，含 INT32 两端、未命中及 31 行。
 
@@ -1305,15 +1305,15 @@ P0.4–6。orders.parquet 页脚 1304520 字节。Q03 原生四次约 83 ms，�
 
 ## 热点与跨窗口复核
 
-P1.1–2。沿用 OpportunityDiscovery，增加观测执行次数、实测计算时间和每次估计时间，完整样本才参与净省预测，缺样不补零。ne1u0 覆盖 2 次 2000 ns、1 次采样 1400 ns 外推 2800 ns、未计时和冷热顺序、预测上下界与冲突，ne1u1 复测扫描合同。实测[窗口排序](replay_hotspots.csv)是完整 SQL 墙钟，独立于算子 worker 时间。850 个版本×查询，双轮盈利 398，保留原生 264，双正毛省但两轮未回本 92，缺工作 60，方向不一 36。Q695 的 kvg 40 次原生共 102392878 µs，双轮过线；Q746 的 partition_win 四次仅 3634 µs，保留原生。实验频次不代表生产流量。
+P1.1–2。沿用 OpportunityDiscovery，增加观测执行次数、实测计算时间和每次估计时间，完整样本才参与净省预测，缺样不补零。ne1u0 覆盖 2 次 2000 ns、1 次采样 1400 ns 外推 2800 ns、未计时和冷热顺序、预测上下界与冲突，ne1u1 复测扫描合同。实测[窗口排序](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/replay_hotspots.csv)是完整 SQL 墙钟，独立于算子 worker 时间。850 个版本×查询，双轮盈利 398，保留原生 264，双正毛省但两轮未回本 92，缺工作 60，方向不一 36。Q695 的 kvg 40 次原生共 102392878 µs，双轮过线；Q746 的 partition_win 四次仅 3634 µs，保留原生。实验频次不代表生产流量。
 
-`python3 test/selfevol/summarize_inventory.py --review-windows dev_docs/self_evolution/{benefit_admission,reuse_baseline,replay_hotspots,reuse_backtest}.csv`。启动[36 条](reuse_baseline.csv)来自 44a8a55031f，40 个组合全部核对。以 A 每次毛省 × B 次数减 A 费用及噪声，与 B 实际扣噪净省比较，再交换。[80 次回测](reuse_backtest.csv)误差绝对值中位数 3938 µs，方向正确 72 次，Q297、296、516、539 有冲突。回本次数均为线性模拟，用 floor((费用+对照绝对值)×次数/毛省)+1；跨轮绝对误差中位数 34 次，ktr/Q152 为 144 对 1575。没有把预测视作长窗验证或发布。
+`python3 test/selfevol/summarize_inventory.py --review-windows build/self_evolution/{benefit_admission,reuse_baseline,replay_hotspots,reuse_backtest}.csv`。启动[36 条](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/reuse_baseline.csv)来自 44a8a55031f，40 个组合全部核对。以 A 每次毛省 × B 次数减 A 费用及噪声，与 B 实际扣噪净省比较，再交换。[80 次回测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/reuse_backtest.csv)误差绝对值中位数 3938 µs，方向正确 72 次，Q297、296、516、539 有冲突。回本次数均为线性模拟，用 floor((费用+对照绝对值)×次数/毛省)+1；跨轮绝对误差中位数 34 次，ktr/Q152 为 144 对 1575。没有把预测视作长窗验证或发布。
 
 ## 自动维护扩至十二族
 
 Linux Release，沿用 CheckBusinessCycle、AutomaticMaintenance、分族目录、校准和预算。新族均有独立合同。分组计数补纯 COUNT(*) 和 DISTINCT 原生计时，复用 COUNT 的批内归约与原生槽。DOUBLE 分段投影限制发布图类型；浮点扫描只接收 DOUBLE 大于常量。大目录直接探测在维护时用当次只读回放两次反序校准完整查询，拒绝未实际执行的候选，校准期间不安装公开版本。SHARED 目录仍按实例隔离，跨连接使用同一版本，未开启 CBO。
 
-[26 个自动窗口](automatic_windows.csv)共十二族十三种形态。四个新增族独立进程反序，冻结输入和版本，以下为扣观察、准备和退役的共享净额，不重复计入独担账。全部完整结果相等，冷查询零命中、每次留出命中，退役释放槽和预留。nf1u0 自动维护回归通过。
+[26 个自动窗口](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)共十二族十三种形态。四个新增族独立进程反序，冻结输入和版本，以下为扣观察、准备和退役的共享净额，不重复计入独担账。全部完整结果相等，冷查询零命中、每次留出命中，退役释放槽和预留。nf1u0 自动维护回归通过。
 
 | 过程 | 训练 → 两条留出 | 训练对数 | 每条留出对数 | 两轮净省 ms |
 |---|---|---:|---:|---:|
@@ -1336,11 +1336,11 @@ ng1u4 排名训练换混合载荷，四连接共享同版后两个实测窗口�
 
 候选的属性、输出和基础过滤成本相同，故在 NativePhysicalCandidateProvider 终结 FILTER 时局部竞争 extra_cpu_work。固定版按同规模校准耗时比乘原生表达式工作量，加一次 STANDARD_VECTOR_SIZE 单位启动工作（实验假设，非实测时间）。只接受严格更低成本。未知输入行数走原生，ng4u0 在定价函数直接覆盖未知标记、空输入、平价和非数值。ng4c 两轮实际验证关闭及 1e30 高成本不执行，正常成本 EXPLAIN 出现 experimental LLVM v1，物理计划按查询快照核对版本、ABI 和价格再取租约。程序只保存值，不保存函数或进程指针。缺版构建拒绝，布局不适配保留原生批回退。未接入持久跨进程重放或默认发布。
 
-[ng4c 双轮回执](cbo_windows.csv)：Q267 训练四对、Q268 和 Q269 各两对，跨连接四次均命中一亿行，控制零命中，退役后零槽零预留。独立进程反序共享全成本净省 315.10 / 283.19 ms，对照 −0.097 / −0.523 ms。命令入口为 YihuDB costed membership。重算用 --automatic-windows 加 build/ng4c。不另计新的收益编号。
+[ng4c 双轮回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/cbo_windows.csv)：Q267 训练四对、Q268 和 Q269 各两对，跨连接四次均命中一亿行，控制零命中，退役后零槽零预留。独立进程反序共享全成本净省 315.10 / 283.19 ms，对照 −0.097 / −0.523 ms。命令入口为 YihuDB costed membership。重算用 --automatic-windows 加 build/ng4c。不另计新的收益编号。
 
 ## 原生热点与三类融合
 
-7e72533547d 后运行 `python3 -B test/selfevol/stage_audit.py dev_docs/self_evolution ../yihudb/test/queries_full`。按 [opportunities](opportunities.csv) 逐路径中位 worker ms，measure 要求两次原生运行均有全部节点且表达式相同，节点按 query/path 唯一，完整节点、扫描、部分、其余互斥。[加权表](weighted_coverage.csv) 356 个编号 2722/5840 路径有样本，422 缺样、0 个实测零耗时。504251.0222/766179.5773 = 65.81%，把扫描谓词所在整节点全算作可覆盖时上界 78.14%。双轮命中编号子集为 68.53%，统一通过子集 60.41%。all、paired 是独立视图，不能和分组加总。只量化实测热点所在结构，不能据此认定整节点已被替换，不外推缺样或把页脚准备计作行计算。
+7e72533547d 后运行 `python3 -B test/selfevol/stage_audit.py build/self_evolution ../yihudb/test/queries_full`。按 [opportunities](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/opportunities.csv) 逐路径中位 worker ms，measure 要求两次原生运行均有全部节点且表达式相同，节点按 query/path 唯一，完整节点、扫描、部分、其余互斥。[加权表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/weighted_coverage.csv) 356 个编号 2722/5840 路径有样本，422 缺样、0 个实测零耗时。504251.0222/766179.5773 = 65.81%，把扫描谓词所在整节点全算作可覆盖时上界 78.14%。双轮命中编号子集为 68.53%，统一通过子集 60.41%。all、paired 是独立视图，不能和分组加总。只量化实测热点所在结构，不能据此认定整节点已被替换，不外推缺样或把页脚准备计作行计算。
 
 显式融合扩展原生 BIGINT 集合常量输出、过滤直入 count_star、HASH_JOIN 经原有转换后把残余过滤并入 count_star。保留外连接补 NULL、转换以及原生选择语义，不省略哈希连接本身。nh1 列表接口构建错误已修。nh2f 发现常量路径默认串行（Q274 约 218 对 78 ms），仅无共享内核路径放开并行。nh3f.freeze，4 线程 4GB，两个反序进程分别先核验 EXPLAIN 并预热，后各两对，含实验开关和规划，逐次全量比较。每轮原生减实验的两对合计：
 
@@ -1354,7 +1354,7 @@ ng1u4 排名训练换混合载荷，四连接共享同版后两个实测窗口�
 
 ## 收益与成本竞争阶段最终验收
 
-410e44e5816 后，Linux Release，ni1.build，原生 CBO 的 FinalizeStagedFilter 仍有既有编译告警。合入远端 SAMPLE 成本变更后 ni1g0 守卫通过，ni1c 双轮实测净省 296.14/259.09 ms。Q268、269 每次均命中一亿行，控制零命中。[CBO 窗口](cbo_windows.csv)以 --automatic-windows 加 build/ng4c build/ni1c 复算。只在实验连接开启，未推广到其他算子。
+410e44e5816 后，Linux Release，ni1.build，原生 CBO 的 FinalizeStagedFilter 仍有既有编译告警。合入远端 SAMPLE 成本变更后 ni1g0 守卫通过，ni1c 双轮实测净省 296.14/259.09 ms。Q268、269 每次均命中一亿行，控制零命中。[CBO 窗口](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/cbo_windows.csv)以 --automatic-windows 加 build/ng4c build/ni1c 复算。只在实验连接开启，未推广到其他算子。
 
 P2.4：ni1m.freeze，YihuDB concurrent membership，Q267 单线程自动训练四对，发布后两连接共享四线程。主连接 Q268 四次，另一连接 Q269 两次，两边末尾各运行一次不适配的 Q274。每轮两对交错，第二轮反序，完整结果相同。时间包括启动并发任务、安装与解除实验、规划和执行，另扣观察增量、准备及退役。对照仅并发执行两份 Q274。
 
@@ -1365,7 +1365,7 @@ P2.4：ni1m.freeze，YihuDB concurrent membership，Q267 单线程自动训练�
 
 全部原生臂和冷对照均零命中，Q269 可部分回退。主进程峰值 RSS 264316 KiB。按实际重放频率验收，不推断线上请求分布。P2.5：ni1u0–7 分别为 maintenance contention,quarter admission,isolated reuse,isolated link,isolated projection request,JIT page admission,publication review,projection shutdown。同目录单维护槽竞争立即 BUSY，取消后不发布。CPU、RSS、墙钟、驻留各限 1 触发 RESOURCE_LIMIT，另测 byte-seconds、编译页及缓存容量拒绝。退役阻止新租约，已有租约释放后才归还字节，两个混合窗口最终槽位与预留均零。
 
-P2.6：核对 build/ka778/plan.freeze 的全部 778 份原 SQL 与七份 Parquet 摘要。仓库根执行 `python3 -B test/selfevol/stage_audit.py dev_docs/self_evolution ../yihudb/test/queries_full`，复用 --benefits 核对原生与候选、共享费用、工作量、两轮对照、初筛和无扫描证据。再按编号汇总[阶段账单](stage_account.csv)与[热点表](weighted_coverage.csv)。末列每个空格分隔项用斜线依次记录族、单位、两轮工作量、两轮独担净省、两轮净省减绝对对照（时间均 μs）。loss_windows 列出净省为负的族和轮，376 个编号至少一轮有亏损，包括通过其他路线的 121 个编号。热点列是结构候选，缺样时按复用潜力选择。临时副本删除或重复编号、篡改费用、清空通过项命中、丢失反序记录，五例均拒绝。
+P2.6：核对 build/ka778/plan.freeze 的全部 778 份原 SQL 与七份 Parquet 摘要。仓库根执行 `python3 -B test/selfevol/stage_audit.py build/self_evolution ../yihudb/test/queries_full`，复用 --benefits 核对原生与候选、共享费用、工作量、两轮对照、初筛和无扫描证据。再按编号汇总[阶段账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/stage_account.csv)与[热点表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/weighted_coverage.csv)。末列每个空格分隔项用斜线依次记录族、单位、两轮工作量、两轮独担净省、两轮净省减绝对对照（时间均 μs）。loss_windows 列出净省为负的族和轮，376 个编号至少一轮有亏损，包括通过其他路线的 121 个编号。热点列是结构候选，缺样时按复用潜力选择。临时副本删除或重复编号、篡改费用、清空通过项命中、丢失反序记录，五例均拒绝。
 
 - 742/778 完整结构。629 实测中 601 双轮命中，374 独担通过（48.07%，372 份文本），227 成本拒绝，28 缺命中。另有四条历史通过，32 初筛、77 零工作、36 无入口。共 778，未分类零。页脚工作单独计量，见扫描准备章节。融合和混合回放未重复入账。
 - 自动维护复算 26 个反序窗口，13 种形态归入 12 族。FILTER 同形批次准备、编译次数与冷启动见首次准备章节，首次单版未降 30%。本阶段验收使用四版批次总成本。

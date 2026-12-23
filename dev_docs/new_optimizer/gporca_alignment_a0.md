@@ -6,7 +6,7 @@
 
 ## 1. 固定参考与更新规则
 
-本批参考为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`，父仓库 HEAD `af834b1187d219fbdaffe86ffe7f35c1d03c6a23`。捕获前后 HEAD 一致、`optimizer` 工作区无修改，73 个文件在捕获后再次核对原始字节 SHA-256 一致。路径、大小、哈希、核心状态枚举和实现方法名见 [参考指纹](acceptance/artifacts/alignment/a0_reference_v1.json)。这是本地参考身份，不推测上游 ORCA commit，不以旧行号代替指纹。
+本批参考为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`，父仓库 HEAD `af834b1187d219fbdaffe86ffe7f35c1d03c6a23`。捕获前后 HEAD 一致、`optimizer` 工作区无修改，73 个文件在捕获后再次核对原始字节 SHA-256 一致。路径、大小、哈希、核心状态枚举和实现方法名见 [参考指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_reference_v1.json)。这是本地参考身份，不推测上游 ORCA commit，不以旧行号代替指纹。
 
 用户正在更新参考仓库。后续每个实现切片读取参考前核对实际文件指纹；参考有变化时先比较本切片涉及的核心文件。无关更新不阻塞推进；影响合同的变更登记为新参考版本并说明采纳范围。已经使用的 v1 保留，不能原地改写为更新后的内容，也不能把未读取的新版本用于本批来源声明。
 
@@ -70,7 +70,7 @@ GPOS 依赖按功能替换：allocation/pool → 查询作用域 RAII 及原生 
 
 ## 5. 现有工作处置与后续切片
 
-[工作区清单](acceptance/artifacts/alignment/a0_worktree_v1.json)固定本批开始时的 41 个未提交文档/代码/测试路径及哈希，并对 5763 个历史 artifact 路径记录数量与路径列表摘要。它不是文件内容备份，不删除或重写已有改动。
+[工作区清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_worktree_v1.json)固定本批开始时的 41 个未提交文档/代码/测试路径及哈希，并对 5763 个历史 artifact 路径记录数量与路径列表摘要。它不是文件内容备份，不删除或重写已有改动。
 
 - bounded partition statistics 新接口、stub 和七项测试保留，源码中的 `return nullopt` 仍说明实现未完成；接入 A3 统计来源后再推进，不把过去 RED 当成新接口的 GREEN。
 - Catalog/依赖管理及 API/并发测试独立保留。LocalStorage/storage 的混合改动必须按差异切片提交，不整文件夹带。

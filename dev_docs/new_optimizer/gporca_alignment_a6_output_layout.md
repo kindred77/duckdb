@@ -28,13 +28,13 @@
 
 原Q16两种剪枝模式均仍报预算/完成状态失败；强制CBO的DISTINCT为22通过/原第431行失败，AVG仍在原第38行失败。失败后未执行语句不计为已验证。完整第1–6项仍开放，本切片只关闭共享组输出布局读取的两处迁移。
 
-[完整结果及证据清单](acceptance/artifacts/alignment/a6_output_layout_v1/result.json)记录当前源码、运行文件、参考与原有工作身份；该混合工作区验证不替代独立提交树验收。
+[完整结果及证据清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_output_layout_v1/result.json)记录当前源码、运行文件、参考与原有工作身份；该混合工作区验证不替代独立提交树验收。
 
 ## SAMPLE 失败的隔离证据
 
 本纪元完整CBO为769通过/2失败/0跳过（179s）：原Q16预算门，以及此前也出现过的`Fixed native SAMPLE roots execute multi row group inputs with two configured threads`。后者在`pushdown=true`、零可选预算、`1 PERCENT (system,42)`时固定根与原生根的行ID不同；同一二进制单项复现通过，不能据此抹去完整轮失败。
 
-进一步使用公共DuckDB API、`debug_enable_cbo=false`，创建相同524288行数据，执行两个普通原生prepared statement的相同SYSTEM样本20对；第12对原生自身出现4096行与2048行不一致（其余19对一致）。此对照不创建Memo、CBO候选或固定根，证明相同症状可在原生执行路径独立出现。尚未证明并行扫描/采样的具体竞态位置；不据此放宽原断言、关闭SAMPLE门或宣称已修复。保留[控制源码和原始输出](acceptance/artifacts/alignment/a6_output_layout_v1/sample_native_control/run/tests.log.gz)。
+进一步使用公共DuckDB API、`debug_enable_cbo=false`，创建相同524288行数据，执行两个普通原生prepared statement的相同SYSTEM样本20对；第12对原生自身出现4096行与2048行不一致（其余19对一致）。此对照不创建Memo、CBO候选或固定根，证明相同症状可在原生执行路径独立出现。尚未证明并行扫描/采样的具体竞态位置；不据此放宽原断言、关闭SAMPLE门或宣称已修复。保留[控制源码和原始输出](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_output_layout_v1/sample_native_control/run/tests.log.gz)。
 
 ## 统计快照与搜索请求的布局校验
 

@@ -1,6 +1,6 @@
 # 只读过滤片段的生命周期
 
-本切片减少无关 Memo 变化后的只读片段复制，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_property_fragment_lifetime_v1/result.json)。
+本切片减少无关 Memo 变化后的只读片段复制，完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_property_fragment_lifetime_v1/result.json)。
 
 ## 原因与实现
 

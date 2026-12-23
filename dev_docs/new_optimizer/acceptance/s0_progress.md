@@ -45,4 +45,4 @@
 - CLI 显式使用 `-no-init -no-agent`。首次采样在 HUGEINT 的 JSON 字符串表示上被 oracle 中止，失败目录/日志完整保留，未与成功样本混用。补充原生 DESCRIBE 类型校验及精确整数转换后，13 项采集器自测通过；SQL/设置/采样次数/门限不变，有前后指纹证据。
 - 再次静置 88.209 秒后，用全新数据库与 `runtime_verified/` 目录完成 11 case、198 次结果校验和 154 份 profile。q03/q11 的不同 Join 形态已由 EXPLAIN 和各自 14 个实际 profile 确认，结果相同；本轮 A/A 不声明新优化器收益。
 - 大构建日志以可复核 SHA256 的 gzip 归档；不提交二进制、数据库或 build 缓存。最终指标、未测范围和退出门统一见 [基线验收](s0_baseline.md)。
-- 静态与运行独立复核均通过；来源指纹、清单计数、文档链接和产品代码零改动检查通过，见 [最终核验](artifacts/s0/verification.json)。S0 收口，未启动 S1，未把原生基线结果表述为新优化器收益。
+- 静态与运行独立复核均通过；来源指纹、清单计数、文档链接和产品代码零改动检查通过，见 [最终核验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/s0/verification.json)。S0 收口，未启动 S1，未把原生基线结果表述为新优化器收益。

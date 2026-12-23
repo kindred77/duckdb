@@ -18,6 +18,6 @@
 
 ## 验证记录
 
-首次实际行为运行通过，无生产功能 RED 或修复。定向一项覆盖上述六组合，既有 CTE 联动 **38 项通过、0 跳过，16 秒**；联动排除新增标签，共 39 项不同测试。验证前后 165 源码/测试、7 运行文件、26 参考身份一致，原有 43 工作文件保持，范围格式及 diff 检查通过。五份新增冻结文件覆盖外部中断 API、线程工具及原子类型，原有相关源码范围保留。见[结果](acceptance/artifacts/alignment/a5_4_cte_external_interrupt_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_external_interrupt_v1/identity.json)。
+首次实际行为运行通过，无生产功能 RED 或修复。定向一项覆盖上述六组合，既有 CTE 联动 **38 项通过、0 跳过，16 秒**；联动排除新增标签，共 39 项不同测试。验证前后 165 源码/测试、7 运行文件、26 参考身份一致，原有 43 工作文件保持，范围格式及 diff 检查通过。五份新增冻结文件覆盖外部中断 API、线程工具及原子类型，原有相关源码范围保留。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_external_interrupt_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_external_interrupt_v1/identity.json)。
 
 本次只增加测试等待控制，默认关闭；没有修改原生执行策略或 CBO 生产代码，没有机械重跑完整 CBO、默认/配置及性能。Task 6 收尾审计、Task 8–10 与 A5/A6 整体仍未完成。

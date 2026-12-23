@@ -29,7 +29,7 @@
 
 独立正常窗口的四样本中位（ms），单线程数值Rocks/Native为44.925/9.101、文本71.2185/18.039；默认线程数值44.0465/2.9175、文本73.9025/15.1835。每种设置仅一个进程，四样本不能外推p95或作为ABBA优化收益；画像只证实实际参与/产出和调用重叠，不能量化独占CPU、锁/IO等待或把全部差距归因并行。后台Base worker仍关闭且手工落地，因此这里只是默认前台线程最小对照，不是完整默认产品/维护/多客户端验收。没有实施T6。
 
-F盘原始run为`runs/source_threads_single_01`和`runs/source_threads_default_01`；源/六模块/CMakeCache及哈希逐项归档在`evidence/source_threads_20261214a`。小索引见[检查点](Source线程观测检查点.json)。旧driver归档后严格限制模式，已隔离未接受范围原型不恢复。回退为撤销本观测代码及对应夹具/测试，不改变存储格式、调度或语义。
+F盘原始run为`runs/source_threads_single_01`和`runs/source_threads_default_01`；源/六模块/CMakeCache及哈希逐项归档在`evidence/source_threads_20261214a`。小索引见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Source%E7%BA%BF%E7%A8%8B%E8%A7%82%E6%B5%8B%E6%A3%80%E6%9F%A5%E7%82%B9.json)。旧driver归档后严格限制模式，已隔离未接受范围原型不恢复。回退为撤销本观测代码及对应夹具/测试，不改变存储格式、调度或语义。
 
 ## 查询批窗口的进程CPU计量
 

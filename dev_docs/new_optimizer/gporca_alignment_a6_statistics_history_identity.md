@@ -12,6 +12,6 @@ GPORCA的CExpressionHandle从附着的Group/GroupExpression读取统计，对象
 
 一致构建通过，包含新增控制的110项定向/相邻检查通过、0跳过；两种回滚方式均重新读取到9，重复调用保持完成历史。Q16的9项打印图/成本对照保持，成本DAG差异0；必需工作仍297563，上下文工作178534→180352，可选总工作536947→538765，增加1818。两种剪枝的原300000预算仍耗尽。由于键长度会影响共享预算消耗，冻结786项完整CBO清单分8批验证，最终785通过、1个原Q16预算失败、0跳过。初始第一批100项通过后，第二批启动温控门在测试进程创建前阻止启动；保留日志、修正降温检查顺序，只续跑未执行的686项，没有重跑已完成第一批。
 
-原DISTINCT为22通过/第431行失败，AVG为0通过/第38行失败；未执行后缀不计覆盖。历史SYSTEM SAMPLE及TopKey取消间歇失败仍开放，本轮通过不关闭原因未定的问题。最终20543项源码、10项运行输入及9项参考前后一致，原290份工作保持；格式与131项证据哈希核对通过，见[验收证据](acceptance/artifacts/alignment/a6_statistics_history_identity_v1/result.json)。只关闭统计历史来源实例遗漏这一切片，完整第1–6项及A5/A6仍开放。
+原DISTINCT为22通过/第431行失败，AVG为0通过/第38行失败；未执行后缀不计覆盖。历史SYSTEM SAMPLE及TopKey取消间歇失败仍开放，本轮通过不关闭原因未定的问题。最终20543项源码、10项运行输入及9项参考前后一致，原290份工作保持；格式与131项证据哈希核对通过，见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_history_identity_v1/result.json)。只关闭统计历史来源实例遗漏这一切片，完整第1–6项及A5/A6仍开放。
 
-远程集成：正常合并39e17aa0623，无冲突。9份变化源码/测试限于RocksDB及独立yihudb_program_tests测试包，另有6份迁移文档；本批2份源码、10项运行文件、9项参考保持，原290份工作保持。六目标构建预演无工作，不机械重建或重复完整测试，也不把785/1改称合并后重跑。见[集成证据](acceptance/artifacts/alignment/a6_statistics_history_identity_remote_integration_v1/result.json)。
+远程集成：正常合并39e17aa0623，无冲突。9份变化源码/测试限于RocksDB及独立yihudb_program_tests测试包，另有6份迁移文档；本批2份源码、10项运行文件、9项参考保持，原290份工作保持。六目标构建预演无工作，不机械重建或重复完整测试，也不把785/1改称合并后重跑。见[集成证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_history_identity_remote_integration_v1/result.json)。

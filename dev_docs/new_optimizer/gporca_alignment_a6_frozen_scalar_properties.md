@@ -10,4 +10,4 @@ GPORCA 的 `CDrvdPropScalar` 持有标量所用的列及函数性质，`CExpress
 
 原 300000 可选工作预算下，关闭剪枝时完成的表达式优化任务由 48 个增至 50 个，开启剪枝时仍为 48 个。两种模式均耗尽额度并返回初始方案。
 
-全量 CBO 执行 823 项，822 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。[验收记录](acceptance/artifacts/alignment/a6_frozen_scalar_properties_v1/result.json)
+全量 CBO 执行 823 项，822 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_frozen_scalar_properties_v1/result.json)

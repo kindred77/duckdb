@@ -1,6 +1,6 @@
 # 等待中的探索 Job 与活动表达式生命周期
 
-本切片仅关闭退出活动成员后的旧探索 Job 恢复问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_inactive_expression_v1/result.json)。
+本切片仅关闭退出活动成员后的旧探索 Job 恢复问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inactive_expression_v1/result.json)。
 
 ## 问题与实现
 
@@ -8,7 +8,7 @@
 
 在探索 Job 因版本改变而恢复前，重新检查原 ID 是否仍在所属组的活动逻辑成员中；不在则正常结束。保留不可变 ID、快照与显式抽取能力，不修改预算、规则集合、成本系数或合法候选域。活动成员查询沿用 Memo 对重复成员和环的既有过滤。
 
-本地参考 CJobGroupExploration::FScheduleGroupExpressions 遍历活动成员并排除环；本切片补的是 DuckDB 已排队 Job 的恢复边界，并非声称参考实现有相同版本判断。实际读取文件的[指纹](acceptance/artifacts/alignment/a6_inactive_expression_v1/reference.json)不代表上游版本证明。
+本地参考 CJobGroupExploration::FScheduleGroupExpressions 遍历活动成员并排除环；本切片补的是 DuckDB 已排队 Job 的恢复边界，并非声称参考实现有相同版本判断。实际读取文件的[指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inactive_expression_v1/reference.json)不代表上游版本证明。
 
 ## 验证与边界
 

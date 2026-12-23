@@ -10,4 +10,4 @@ GPORCA 的 `CExpressionHandle::Attach` 保有已经绑定的组表达式，供�
 
 完整 Q16 诊断的上下文工作从 136496 降到 136335，减少 161，完整可选工作从 469937 降到 469776。九项对照一致。两种剪枝模式仍耗尽原 300000 预算。
 
-全量 CBO 执行 820 项，819 项通过，唯一失败是原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](acceptance/artifacts/alignment/a6_binding_statistics_dependencies_v1/result.json)
+全量 CBO 执行 820 项，819 项通过，唯一失败是原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_statistics_dependencies_v1/result.json)

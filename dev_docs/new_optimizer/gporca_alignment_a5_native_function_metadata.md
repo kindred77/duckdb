@@ -1,6 +1,6 @@
 # 原生局部函数统计的显式输入
 
-状态：第2项的局部函数统计接口切片已实现并通过下列验证；完整第1–6项仍开放。原Q16预算及DISTINCT/AVG门不变。见[结果与原始记录](acceptance/artifacts/alignment/a5_native_function_metadata_v1/result.json)。
+状态：第2项的局部函数统计接口切片已实现并通过下列验证；完整第1–6项仍开放。原Q16预算及DISTINCT/AVG门不变。见[结果与原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_function_metadata_v1/result.json)。
 
 参考本地 `CExpressionHandle::PstatsDeriveLogical`、`DeriveStats` 及 `CCostContext::DeriveStats`：局部算子通过表达式句柄消费组或固定成本上下文的输入统计，current/baseline 的身份和发布仍由成本上下文持有。DuckDB继续使用自己的统计递归和函数回调，不引入另一套表达式语义或GPDB系数。
 
@@ -18,4 +18,4 @@ CBO聚合/Window候选准备及分组输出统计移除为局部统计创建的B
 
 本次移除局部函数统计的旧孩子布局接口及对应往返构造，仍使用同一原生递归/回调。该接口改造不关闭其他过滤/列生命周期适配、全局性质失效、候选闭包、CTE模式、工作量校准及全族迁移；也不将新增计账误称为搜索工作下降或墙钟收益。
 
-远程并发集成：本切片提交428dad29745后，合入截至3b99902aa39的13个存储文件变更，合并19d74c38ae34无冲突；原290份工作与本切片输入均不重叠。排除文档后的9项源码差异已逐项登记，六目标Ninja预演无需重建，10个运行输入保持，合并后5项定向通过。见[集成记录](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)。未重复完整CBO或替存储专项宣称验收。
+远程并发集成：本切片提交428dad29745后，合入截至3b99902aa39的13个存储文件变更，合并19d74c38ae34无冲突；原290份工作与本切片输入均不重叠。排除文档后的9项源码差异已逐项登记，六目标Ninja预演无需重建，10个运行输入保持，合并后5项定向通过。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)。未重复完整CBO或替存储专项宣称验收。

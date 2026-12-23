@@ -30,7 +30,7 @@ Get-with-child 统计继续使用原生表函数策略，并明确消费选定�
 
 原 AVG 盈利性第 38 行仍失败。DISTINCT 本纪元为 20 通过/3 个计划门失败、7 秒：除原两项外，合法 range 进入 CBO 后，新暴露 `distinct_limit.test:107` 的 LIMITED_DISTINCT 候选缺口。它在此之前的结果检查通过，在该计划断言处停止；后续 CBO 语句不算已验证。相同文件在默认原生路径保持原断言并完整通过，1 秒。原生 plan_limit.cpp 在物理构造后改写子聚合，固定 CBO 配方不会据此重新选择算法；下一优先切片必须把 LIMITED_DISTINCT 作为真实候选接入选定统计、成本和固定构造，保留原断言，不用 fallback 关闭迁移。
 
-证据见[结果与剩余门](acceptance/artifacts/alignment/a5_table_in_out_v1/result.json)、[最终身份](acceptance/artifacts/alignment/a5_table_in_out_v1/identity.json)和[原始/发布日志 SHA](acceptance/artifacts/alignment/a5_table_in_out_v1/log_manifest.json)。共享原生准备的内联旧 CAST 实现已替换，不保留第二条生产构造路径。
+证据见[结果与剩余门](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_table_in_out_v1/result.json)、[最终身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_table_in_out_v1/identity.json)和[原始/发布日志 SHA](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_table_in_out_v1/log_manifest.json)。共享原生准备的内联旧 CAST 实现已替换，不保留第二条生产构造路径。
 
 ## 仍开放的范围
 
@@ -40,7 +40,7 @@ Task 8 的其余 Join、递归与共享状态、EXPRESSION_GET/CHUNK_GET/PIVOT/S
 
 ## 远程集成
 
-首次 push 遇到远程 20 个 Rocks 后端/测试及存储文档路径前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_table_in_out_v1/integration.json)确认后端及 programs 关闭，六个所选构建目标的 Ninja 命令图不含 Rocks；变更与冻结源码和原有工作路径均无交集。合并前后 1028/10/28 身份及原有 43 份工作路径保留检查完全一致，复用本纪元证据，未机械重建，亦不声称运行或修复独立存储后端门。
+首次 push 遇到远程 20 个 Rocks 后端/测试及存储文档路径前进，已正常合并，无冲突。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_table_in_out_v1/integration.json)确认后端及 programs 关闭，六个所选构建目标的 Ninja 命令图不含 Rocks；变更与冻结源码和原有工作路径均无交集。合并前后 1028/10/28 身份及原有 43 份工作路径保留检查完全一致，复用本纪元证据，未机械重建，亦不声称运行或修复独立存储后端门。
 
 ## 三个外层参数和行号重置
 

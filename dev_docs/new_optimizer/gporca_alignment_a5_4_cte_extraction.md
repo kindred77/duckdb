@@ -17,8 +17,8 @@ consumer 列顺序依赖其 producer 的原始布局。选中的等价 producer 
 
 ## 验证
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_extraction_v1/result.json)与
-[身份](acceptance/artifacts/alignment/a5_4_cte_extraction_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_extraction_v1/result.json)与
+[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_extraction_v1/identity.json)。
 
 - 身份负回归复现沿用原始 ID 和跨提取重复身份，达到 Catch 100 处失败限制；实现后通过。
 - 列布局负回归复现两处失败：类型顺序错误及原生固定构造拒绝。恢复 producer 布局后通过。

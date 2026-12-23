@@ -1,3 +1,0 @@
-*.log -text -whitespace
-*.patch -text -whitespace
-frozen_drivers/*.txt -text

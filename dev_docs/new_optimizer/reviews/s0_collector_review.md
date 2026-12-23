@@ -11,4 +11,4 @@
 
 审查核对 11 个 SQL 与整数 oracle 一致，每 case 为 2×(2 warmup+7 measured)=18 个查询结果、14 个 profile。原生 disable_profiling 生命周期不覆盖前一 SELECT profile。JSON 指标路径与当前原生 schema 对应；实际运行仍须在当前构建产物上验证。
 
-最终采集器自测命令：`python dev_docs/new_optimizer/baseline/test_runner.py`，10 tests / OK。没有因此声称数据库基线已运行或新 CBO 已具备功能。
+最终采集器自测命令：`python scripts/new_optimizer/baseline/test_runner.py`，10 tests / OK。没有因此声称数据库基线已运行或新 CBO 已具备功能。

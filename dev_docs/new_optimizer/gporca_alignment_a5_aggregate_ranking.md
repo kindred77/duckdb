@@ -2,7 +2,7 @@
 
 状态：六组采样及证据校验完成，**成本校准和两个原有计划门仍未完成**。基线 `6f3041ae7ef`，生产源码、成本系数、搜索额度和原测试断言均未修改。
 
-证据见 [冻结协议](acceptance/artifacts/alignment/a5_aggregate_ranking_v1/frozen_protocol.json)、[分析结果](acceptance/artifacts/alignment/a5_aggregate_ranking_v1/analysis.json)及[归档说明](acceptance/artifacts/alignment/a5_aggregate_ranking_v1/README.md)。
+证据见 [冻结协议](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v1/frozen_protocol.json)、[分析结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v1/analysis.json)及[归档说明](acceptance/artifacts/alignment/a5_aggregate_ranking_v1/README.md)。
 
 ## 方法与范围
 
@@ -37,4 +37,4 @@ AVG+SUM 与双 COUNT DISTINCT 各使用原小夹具、262144 行主样本及 104
 
 本切片仅新增诊断证据和校验器，不重跑完整 CBO、默认/配置或产品验收；先前 696 项 CBO 结果仍只属于先前切片。合并远程更新前核对的 20527 项源码身份与 probe 编译前记录逐字节一致，库哈希保持一致；归档不包含可执行文件和共享库，不能脱离该运行身份冒称已复现执行。
 
-提交时正常合并远程 Rocks 存储更新；源码差异仅位于 Rocks 扩展及其测试，实测共享库未变化。见[合并身份核对](acceptance/artifacts/alignment/a5_aggregate_ranking_v1/integration.json)。保留原测量纪元，不声称新跑了 Rocks 构建或合并后全套验收。
+提交时正常合并远程 Rocks 存储更新；源码差异仅位于 Rocks 扩展及其测试，实测共享库未变化。见[合并身份核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v1/integration.json)。保留原测量纪元，不声称新跑了 Rocks 构建或合并后全套验收。

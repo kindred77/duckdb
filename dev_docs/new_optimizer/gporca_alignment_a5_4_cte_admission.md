@@ -33,7 +33,7 @@
 
 ## 验证
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_admission_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_admission_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_admission_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_admission_v1/identity.json)。
 初始 3 测试共 6 处功能失败，实现后定向 7 项通过；完整当前 `[cbo]` 为 **584/584、0 跳过、130 秒**。
 零/正常预算 × 剪枝开关 × 无约束/4MB 搜索共 8 个实际固定图，每图重复三次，
 每门 24 次执行均在原生 4MB 下得到完整预期结果、同一根和 streaming 模式，working table 为零。

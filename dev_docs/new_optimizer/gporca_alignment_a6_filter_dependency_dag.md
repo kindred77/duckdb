@@ -1,6 +1,6 @@
 # 精确过滤依赖的子图身份复用
 
-本切片只减少过滤性质依赖身份的重复遍历，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_filter_dependency_dag_v1/result.json)。
+本切片只减少过滤性质依赖身份的重复遍历，完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_dependency_dag_v1/result.json)。
 
 ## 原因与实现
 

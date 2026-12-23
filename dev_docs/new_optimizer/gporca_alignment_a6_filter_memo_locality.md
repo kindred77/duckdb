@@ -4,7 +4,7 @@
 
 > 后续：[投影省略定价修复](gporca_alignment_a6_projection_omission_cost.md)已恢复过滤 DISTINCT 计划门，当前原CBO DISTINCT为22通过/1失败。下文21/2及投影误计价是本过滤切片的历史诊断与验证纪元；原第431行、AVG及Q16继续开放。
 
-状态：**已形成可评审的实现检查点，完整 A5/A6 未完成**。基线 `42cef4d0796`；[结果与身份](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/README.md)。最终验证为 `validation_v3`；先前 `validation_v2` 的六个失败完整保留，不能混用源码身份或数字。
+状态：**已形成可评审的实现检查点，完整 A5/A6 未完成**。基线 `42cef4d0796`；[结果与身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_memo_locality_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/README.md)。最终验证为 `validation_v3`；先前 `validation_v2` 的六个失败完整保留，不能混用源码身份或数字。
 
 ## 原生流程与性质依赖
 
@@ -47,7 +47,7 @@
 
 CBO 的 `distinct_ungrouped_filter_plan.test:13` 从此前通过回退为失败：原 DISTINCT 总计由 22/1 变为 **21/2**。这是新增未完成项，未移除或放宽原断言。
 
-[当前 ABI 诊断](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/validation_v3/filtered_distinct_ranking_gap.json)显示搜索完整结束（28910 工作），四个实际定价根均存在、逻辑导出均得到 BIGINT 2。新推下过滤的原 COUNT DISTINCT 成本约 35.0176，显式去重加 COUNT STAR 约 35.0254。四套固定原生配方均成功构造且实际物理投影数都为 1，但显式去重多出的两层恒等逻辑投影仍各被计价 2。应修通用原生投影省略与定价的一致性，再复验计划门；不能强选算法或调整系数来迎合正则。当前只有逻辑导出和固定配方构造证据，不冒充新增物理执行计时/峰值测量。
+[当前 ABI 诊断](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_memo_locality_v1/validation_v3/filtered_distinct_ranking_gap.json)显示搜索完整结束（28910 工作），四个实际定价根均存在、逻辑导出均得到 BIGINT 2。新推下过滤的原 COUNT DISTINCT 成本约 35.0176，显式去重加 COUNT STAR 约 35.0254。四套固定原生配方均成功构造且实际物理投影数都为 1，但显式去重多出的两层恒等逻辑投影仍各被计价 2。应修通用原生投影省略与定价的一致性，再复验计划门；不能强选算法或调整系数来迎合正则。当前只有逻辑导出和固定配方构造证据，不冒充新增物理执行计时/峰值测量。
 
 原 `distinct_aggregate_rewrite.test:431`、AVG 第 38 行及 Q16 完整搜索仍失败；失败文件后续语句未据此宣称验证。当前代码检查点不关闭这些门。
 
@@ -59,4 +59,4 @@ Task 8 全函数/类型/策略与算子族、raw Delim/LATERAL、其余 Join、�
 
 ## 远端集成
 
-实现提交 `e2b610e0f7d` 后，正常合并远端 `c559e29e2bc` 至 `9a4732af2335`，无冲突。17 个源码输入差异含公共文件系统磁盘空间查询及未启用的 RocksDB 源码/脚本；19 项专项源文件与原有 43 项工作保持。公共文件系统位于当前构建图，已串行重建 9 个目标；新纪元20534源码/10运行输入稳定。集成检查为 ran tests: 27 passed, 0 skipped in 7s；文件系统 ran tests: 72 passed, 0 skipped in 10s；公共SQL ran tests: 5 passed, 0 skipped in 1s。完整721/1仍是合并前的独立源码纪元，没有冒充合并后全量结果。详见[集成记录](acceptance/artifacts/alignment/a6_filter_memo_locality_v1/integration.json)。
+实现提交 `e2b610e0f7d` 后，正常合并远端 `c559e29e2bc` 至 `9a4732af2335`，无冲突。17 个源码输入差异含公共文件系统磁盘空间查询及未启用的 RocksDB 源码/脚本；19 项专项源文件与原有 43 项工作保持。公共文件系统位于当前构建图，已串行重建 9 个目标；新纪元20534源码/10运行输入稳定。集成检查为 ran tests: 27 passed, 0 skipped in 7s；文件系统 ran tests: 72 passed, 0 skipped in 10s；公共SQL ran tests: 5 passed, 0 skipped in 1s。完整721/1仍是合并前的独立源码纪元，没有冒充合并后全量结果。详见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_memo_locality_v1/integration.json)。

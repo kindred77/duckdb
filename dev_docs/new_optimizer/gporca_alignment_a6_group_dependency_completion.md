@@ -1,6 +1,6 @@
 # Group 探索完成证明的依赖与生命周期
 
-状态：本局部闭包切片已实现并通过所列验证；完整第1–6项继续开放。[结果及原始记录](acceptance/artifacts/alignment/a6_group_dependency_completion_v1/result.json)。
+状态：本局部闭包切片已实现并通过所列验证；完整第1–6项继续开放。[结果及原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_dependency_completion_v1/result.json)。
 
 参考本地 GPORCA 的 CGroup::SetState、CJobGroupExploration::FScheduleGroupExpressions、CJobGroupExpressionExploration 及 CEngine::FinalizeExploration/CompleteExplorationBindings。组和表达式拥有搜索状态，初始 Job 与晚到绑定收尾通过同一变换路径协作。适配将局部闭包证明放入 Memo 会话状态，避免无关逻辑插入使整棵已完成子图再次收尾，不另设一套原生结果缓存。
 
@@ -16,4 +16,4 @@
 
 源码20538项、运行输入10项、参考4项在最终验证期间稳定，原290份工作保持。单编译进程、双CPU亲和性、89°C保护，测试worker1/maxthreads2/retry0，无sanitizer。定向尾段与Q16诊断曾因未先观察会话终态而重叠，均已结束且温度低于89°C；相关耗时不作性能样本，最终完整门在二者结束后串行启动。混合工作区结果不代替独立提交树和整体审查。
 
-[远程存储集成](acceptance/artifacts/alignment/a6_group_dependency_completion_remote_integration_v1/result.json)无冲突：6项源码变化均属RocksDB及测试，7份本批源码、10运行输入、4参考和原290份工作保持；六目标无需构建，合并后10项定向通过。完整CBO和原DISTINCT/AVG数字保留上文纪元，不冒称合并后全量重跑。
+[远程存储集成](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_dependency_completion_remote_integration_v1/result.json)无冲突：6项源码变化均属RocksDB及测试，7份本批源码、10运行输入、4参考和原290份工作保持；六目标无需构建，合并后10项定向通过。完整CBO和原DISTINCT/AVG数字保留上文纪元，不冒称合并后全量重跑。

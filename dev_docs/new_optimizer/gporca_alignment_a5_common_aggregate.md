@@ -1,7 +1,7 @@
 # Task 8：原生公共聚合候选与状态共享
 
 状态：选定稳定绑定切片已验证；完整聚合族、Task 8 与 A5/A6 继续开放。
-基线 `22ab958ad67`；[结果与范围](acceptance/artifacts/alignment/a5_common_aggregate_v1/result.json)、[源码/运行身份](acceptance/artifacts/alignment/a5_common_aggregate_v1/identity.json)。
+基线 `22ab958ad67`；[结果与范围](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_common_aggregate_v1/result.json)、[源码/运行身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_common_aggregate_v1/identity.json)。
 
 ## 原生职责与 Memo 边界
 
@@ -54,7 +54,7 @@ COUNT(v) 与 COUNT(*) 的非空统计规范化已有后续切片（见文末）�
 
 ## 远程集成
 
-功能提交 `2e6c7c84d7a` 首次 push 因远程前进而拒绝，随后正常合并 `6a9bd2afe54`，无冲突。远程十四条路径仅涉及 Rocks base 回收/生成策略及存储文档；后端 OFF，ninja 未含 Rocks 源码/测试。合并后 735/8/26 及原有用户工作保持身份完全一致，未机械重建/重跑，也不把未运行的 Rocks 测试计通过。见[集成记录](acceptance/artifacts/alignment/a5_common_aggregate_v1/integration.json)。
+功能提交 `2e6c7c84d7a` 首次 push 因远程前进而拒绝，随后正常合并 `6a9bd2afe54`，无冲突。远程十四条路径仅涉及 Rocks base 回收/生成策略及存储文档；后端 OFF，ninja 未含 Rocks 源码/测试。合并后 735/8/26 及原有用户工作保持身份完全一致，未机械重建/重跑，也不把未运行的 Rocks 测试计通过。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_common_aggregate_v1/integration.json)。
 
 再次 push 时远程前进到 `ce337f1b591`，已正常合并：十二条路径仅含 Rocks 表选项实现/测试及存储文档，新增 Rocks SQL 未执行且不计通过。后端仍 OFF，全部活跃及用户工作身份再次完全一致；集成记录保留两次合并的各自范围。
 

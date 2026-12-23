@@ -10,4 +10,4 @@ GPORCA 的 `CJobGroupExploration` 把探索任务放到所属组的队列，表�
 
 原 300000 预算下，两种模式均将组探索任务从 2163 个减至 1558 个，其中启动即结束的任务从 603 个减至 0 个。物理实现完成从 75 个组推进到全部 126 个组，两种模式均调度了 67 个表达式优化任务。额度耗尽时已建立 36 个优化上下文，仍返回初始方案。
 
-全量 CBO 执行 821 项，820 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件第 431 行和 AVG 文件第 38 行仍失败。[验收记录](acceptance/artifacts/alignment/a6_explored_child_admission_v1/result.json)
+全量 CBO 执行 821 项，820 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件第 431 行和 AVG 文件第 38 行仍失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_explored_child_admission_v1/result.json)

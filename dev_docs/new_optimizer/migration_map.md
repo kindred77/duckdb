@@ -1,6 +1,6 @@
 # GPORCA 框架机制迁移映射
 
-2026-12-08 A0：已补齐 [类/方法/状态、所有权和适配例外对应表](gporca_alignment_a0.md)，并固定 [73 个参考文件的指纹](acceptance/artifacts/alignment/a0_reference_v1.json)及 [现有工作区处置清单](acceptance/artifacts/alignment/a0_worktree_v1.json)。这是后续实现的目标合同；不表示 A1–A4 已实现。参考仓库更新后按对应表规定比较相关文件，不覆盖已封存指纹。
+2026-12-08 A0：已补齐 [类/方法/状态、所有权和适配例外对应表](gporca_alignment_a0.md)，并固定 [73 个参考文件的指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_reference_v1.json)及 [现有工作区处置清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_worktree_v1.json)。这是后续实现的目标合同；不表示 A1–A4 已实现。参考仓库更新后按对应表规定比较相关文件，不覆盖已封存指纹。
 
 > 2026-12-08 路线更新：迁移标准已收紧为核心类职责、状态机与主要调用流程对齐，见 [新方向和优先级](gporca_alignment.md)。下文为历史来源审计及机制映射，不能作为现有实现完全对齐的证明。A0 将逐项补齐类/方法/状态对应、更新来源指纹并登记适配例外；旧目标模块表不再单独决定新核心结构。
 
@@ -15,7 +15,7 @@
 
 用户指定本机参考根为 `/home/kindred/mywork/projects/cpp/yihudb/optimizer`。父仓库当前 HEAD 为 `f5c4417fa73826bd8e9b3f1f11b44a7d88d62af3`，`git status --short -- optimizer` 无输出；这是本地 YihuDB 身份，不是可靠的上游 ORCA commit。
 
-对下列原 56 个来源文件重新计算原始字节 SHA-256，26 项相同、30 项不同；把本机 LF 转 CRLF 后，30 项仍未匹配，不能将差异仅归于换行。逐文件结果见 [本机指纹对照](acceptance/artifacts/gporca_linux/source_comparison.json)。机制迁入前逐项复核当前源码，不沿用旧行号作为新证据。原历史表及 hash 保留。
+对下列原 56 个来源文件重新计算原始字节 SHA-256，26 项相同、30 项不同；把本机 LF 转 CRLF 后，30 项仍未匹配，不能将差异仅归于换行。逐文件结果见 [本机指纹对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/gporca_linux/source_comparison.json)。机制迁入前逐项复核当前源码，不沿用旧行号作为新证据。原历史表及 hash 保留。
 
 本机核心目录未找到 LICENSE/NOTICE/COPYING；继续检查父仓库后发现根 `COPYRIGHT` 明确声明 GPORCA 使用 Apache License 2.0，已保存声明和官方完整许可文本，见 [本机来源记录](acceptance/artifacts/gporca_linux/README.md)。实际迁入仍须逐文件登记、保留适用原始版权和修改声明；不能据此把周边项目定制或其他第三方代码整体纳入。
 

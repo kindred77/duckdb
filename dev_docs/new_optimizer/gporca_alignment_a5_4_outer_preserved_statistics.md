@@ -27,6 +27,6 @@ NULL 扩展侧的 base statistics 按原生规则清除；MARK 添加布尔输�
 - 旧服务构建通过后，新用例实际出现 160 处失败：40 组合各三处服务/统计对拒绝，以及错误深度被过早报为不支持。
 - 接入后四处夹具预期错误：原生服务已把空保留侧的估计收紧为 0，夹具仍要求 9/3；纠正预期，不修改原生 helper，不算额外生产功能 RED。
 - 最终定向 **4 项通过**，覆盖上述组合及既有 INNER 统计；相邻原生统计、完整统计/子请求、聚合、物理候选及搜索消费者 **207 项通过、0 跳过，30 秒**，计数重叠。
-- 验证前后 160 源码/测试、7 运行文件、26 参考身份一致，原有 43 工作文件保持；定向格式及 diff 检查通过。见[结果](acceptance/artifacts/alignment/a5_4_outer_preserved_statistics_v1/result.json)和[身份](acceptance/artifacts/alignment/a5_4_outer_preserved_statistics_v1/identity.json)。
+- 验证前后 160 源码/测试、7 运行文件、26 参考身份一致，原有 43 工作文件保持；定向格式及 diff 检查通过。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_preserved_statistics_v1/result.json)和[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_preserved_statistics_v1/identity.json)。
 
 未改动原生 helper、头文件、成本、调度和构造，不机械重跑完整 CBO、默认/配置或性能门。Task 6 的剩余必要形态与原生重扫/物化生命周期仍须逐项审计，Task 8–10 与 A5/A6 整体保持开放。

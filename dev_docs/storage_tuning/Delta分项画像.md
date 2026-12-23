@@ -643,7 +643,7 @@ Get/记录解析/索引可能发生在preflight，早于ReadData，不能将六�
 
 六目标MSVC Release加载链实际重编通过；delta_phase_profile_adjacent_01共13项/13秒通过，0skip、冻结一致，涵盖SQL/source profile、失败指标、private/late、hot/partial/资源和原始Delta页/位置。SQL门新增实际UPDATE后聚合值核验、Delta分项非零及ReadData子段边界检查。核心C++单测开关仍关闭，未声称其覆盖。
 
-delta_phase_profile_five_states_01共545记录（500正常计时、45独立诊断）、80计划，99秒测试/101秒驱动；源码/六模块冻结、CSV schema、值/类型/旧快照及维护门通过，无skip或采样内存上限命中。F盘SATA HDD，单前台线程、手工Base/后台worker关闭；不是完整默认生产配置、冷态或超RAM验收。源码/六模块/配置归档F:/db_test_data/storage_tuning_20261213/evidence/delta_phase_profile_20261214a，原始run不可覆盖，精确诊断见[JSON](Delta分项画像.json)。
+delta_phase_profile_five_states_01共545记录（500正常计时、45独立诊断）、80计划，99秒测试/101秒驱动；源码/六模块冻结、CSV schema、值/类型/旧快照及维护门通过，无skip或采样内存上限命中。F盘SATA HDD，单前台线程、手工Base/后台worker关闭；不是完整默认生产配置、冷态或超RAM验收。源码/六模块/配置归档F:/db_test_data/storage_tuning_20261213/evidence/delta_phase_profile_20261214a，原始run不可覆盖，精确诊断见[JSON](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Delta%E5%88%86%E9%A1%B9%E7%94%BB%E5%83%8F.json)。
 
 以下为完整聚合rocks_work的单次独立诊断（ms），不是多次正常计时中位数：
 

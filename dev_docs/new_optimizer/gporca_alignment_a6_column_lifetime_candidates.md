@@ -10,7 +10,7 @@ GPORCA 的 `CBinding::PexprExtract` 让模式叶持有已有组表达式，变�
 
 完整搜索的九项打印对照一致，成本 DAG 差异为零。可选工作由 494294 降至 473070，减少 21224，差值全部来自 GENERATE。相比首次引入冻结布局前的 476455，减少 3385。必需工作保持 305203，两种剪枝模式仍耗尽原 Q16 300000 预算。
 
-冻结的 808 项 CBO 用例分九批运行，807 通过、1 个原预算失败、0 跳过。普通配置与验证投影配置各通过 10 项。DISTINCT 仍在第 431 行失败，AVG 仍在第 38 行失败，失败后的语句未计入覆盖。最终验证前后核对了 20547 项源码、10 项运行输入及 25 份 GPORCA 参考，原有 290 项内容按字节保持。[验收记录](acceptance/artifacts/alignment/a6_column_lifetime_candidates_v1/result.json)
+冻结的 808 项 CBO 用例分九批运行，807 通过、1 个原预算失败、0 跳过。普通配置与验证投影配置各通过 10 项。DISTINCT 仍在第 431 行失败，AVG 仍在第 38 行失败，失败后的语句未计入覆盖。最终验证前后核对了 20547 项源码、10 项运行输入及 25 份 GPORCA 参考，原有 290 项内容按字节保持。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_column_lifetime_candidates_v1/result.json)
 
 ## 未改变的展开分支
 

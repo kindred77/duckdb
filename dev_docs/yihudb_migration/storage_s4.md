@@ -1,6 +1,6 @@
 # S4 原生catalog、DDL与扫描实施跟踪
 
-2026-12-09；当前Windows阶段完成。上游依赖S3当前Windows阶段已完成，见[阶段验收](acceptance/storage_s3.json)。继续执行已确认[存储计划](storage_plan.md)S4，不增加新的产品选择或重新请求已授权事项。完成S4后继续S5、S6，目标不缩小为内部API。
+2026-12-09；当前Windows阶段完成。上游依赖S3当前Windows阶段已完成，见[阶段验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s3.json)。继续执行已确认[存储计划](storage_plan.md)S4，不增加新的产品选择或重新请求已授权事项。完成S4后继续S5、S6，目标不缩小为内部API。
 
 ## 目标与退出边界
 
@@ -24,7 +24,7 @@
 
 ## 当前状态
 
-2026-12-09更新：I2公共解码边界修复已完成当前Windows定向验收。ReadString先调用ReadStream::VerifyReadSize，MemoryStream用减法检查剩余输入后才分配字符串；安全4KiB反例RED→GREEN，空串/嵌入NUL/合法4KiB及越界位置/长度溢出控制通过。公共API依赖闭包构建成功，catalog/DDL/扫描/事务/快照与原生序列化组合57项通过、0跳过。I1、I2均已处理，结合既有阶段证据及一次整体审查，S4当前Windows阶段完成。S5普通SQL DML、S6维护/资源/真实进程恢复继续活跃；S7及Windows发布交付后续推进，sanitizer、Linux和分布式按用户指令暂不执行。见[阶段验收](acceptance/storage_s4.json)。
+2026-12-09更新：I2公共解码边界修复已完成当前Windows定向验收。ReadString先调用ReadStream::VerifyReadSize，MemoryStream用减法检查剩余输入后才分配字符串；安全4KiB反例RED→GREEN，空串/嵌入NUL/合法4KiB及越界位置/长度溢出控制通过。公共API依赖闭包构建成功，catalog/DDL/扫描/事务/快照与原生序列化组合57项通过、0跳过。I1、I2均已处理，结合既有阶段证据及一次整体审查，S4当前Windows阶段完成。S5普通SQL DML、S6维护/资源/真实进程恢复继续活跃；S7及Windows发布交付后续推进，sanitizer、Linux和分布式按用户指令暂不执行。见[阶段验收](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4.json)。
 
 以下为按时间逆序保留的历史实施记录，旧“待修复/未完成”不代表最新状态。
 
@@ -60,7 +60,7 @@ I1修复检查点：共享固定读成本已供扫描和底层共同消费；变
 
 上一检查点代码已提交e5c2c96caad并推送；合并优化器主线至81e144d7eae后构建成功，`s4-native-cbo-merge-green`3项通过、0跳过。144项组合证据仍对应合并前源码，不追溯改写其身份。
 
-最新检查点：原生SQL catalog/DDL/扫描与CBO接线当前Windows组合144项通过、0跳过，见[验收清单](acceptance/storage_s4_native_catalog_checkpoint.json)。ATTACH、建表、事务rollback、重复名/类型/PK/CTAS限制、非空Base+Delta聚合/过滤、旧事务/新事务及PREPARE、DETACH后重开均已覆盖；SQL fixture写入通过同Native事务的DataChunk入口，不是已接通SQL INSERT。复制声明正/负控制与原生表CBO对照均通过，普通表达式和过滤/聚合由DuckDB执行，零列计数仍扫描实际生命周期。S4尚未关闭：过滤目前走原生残余表达式、尚未下推；DROP/DETACH/失败/取消的生命周期矩阵及容量边界需补；只读ATTACH底层打开合同尚待处理；普通SQL DML、维护/GC/资源稳态/真实进程崩溃分别属于S5/S6。
+最新检查点：原生SQL catalog/DDL/扫描与CBO接线当前Windows组合144项通过、0跳过，见[验收清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4_native_catalog_checkpoint.json)。ATTACH、建表、事务rollback、重复名/类型/PK/CTAS限制、非空Base+Delta聚合/过滤、旧事务/新事务及PREPARE、DETACH后重开均已覆盖；SQL fixture写入通过同Native事务的DataChunk入口，不是已接通SQL INSERT。复制声明正/负控制与原生表CBO对照均通过，普通表达式和过滤/聚合由DuckDB执行，零列计数仍扫描实际生命周期。S4尚未关闭：过滤目前走原生残余表达式、尚未下推；DROP/DETACH/失败/取消的生命周期矩阵及容量边界需补；只读ATTACH底层打开合同尚待处理；普通SQL DML、维护/GC/资源稳态/真实进程崩溃分别属于S5/S6。
 
 当前资源口径：Native entry缓存按事务持有有界不可变对象，计划可保留entry/schema/AttachedDatabase及同一预算租约，缓存释放不提前返还计划占用；不是全局永久缓存。预算默认每组最多4MiB、解码成本保守估算，序列化scratch及数据向量走BufferAllocator，不能冒称精确RSS。大量prepared statement或一次触及大量catalog对象的容量/预留效率仍纳入活跃资源审计，不把有限规模绿色结果当无限容量保证。上下文外catalog扫描、额外DDL类型和数据库大小报告当前明确拒绝，不伪造成功/数值；GetStatistics缺失走未知统计，不依赖外部文件。
 
@@ -76,9 +76,9 @@ CBO接线已取得行为RED：`s4-cbo-scan-red`在ShouldOptimize断言失败。�
 
 测试先RED：同语句隐藏/完成后可见、重复名/父隔离、ASCII与UTF-8语义、名字/记录同批重开、旧快照DROP、并发DDL冲突、rollback、发号重开不重复及预算拒绝；复用test_domain_metadata.cpp和既有runner。文件范围为storage_domain.hpp/cpp、storage_domain_internal.hpp、prepared_batch.hpp及新storage/catalog_names.hpp；后者只处理名称键/lookup/枚举，避免继续堆大domain头，不新增DB/CF或格式兼容层。
 
-步骤1已完成当前Windows定向验证：`s4-zero-projection-red` 0通过/1失败（原通路明确拒绝空投影）；现在去除空投影限制，在同一路径完成生命周期扫描后使用原生SetChildCardinality设置输出。`s4-zero-projection-green` 46项通过、0跳过，包含Base/Delta私有INSERT、pending/finished DELETE、旧snapshot、删除范围/幸存范围、空表及零列目标提取/输出Move。用指标确认零列不解码用户Delta页、不点查PK；rowset物理行数仍3而输出2，不能冒充元数据答案。初次测试构建的Catch三元表达式编译错误已修正，不记作行为RED。日志复用既有runs目录，见[检查点](acceptance/storage_s4_zero_projection.json)。
+步骤1已完成当前Windows定向验证：`s4-zero-projection-red` 0通过/1失败（原通路明确拒绝空投影）；现在去除空投影限制，在同一路径完成生命周期扫描后使用原生SetChildCardinality设置输出。`s4-zero-projection-green` 46项通过、0跳过，包含Base/Delta私有INSERT、pending/finished DELETE、旧snapshot、删除范围/幸存范围、空表及零列目标提取/输出Move。用指标确认零列不解码用户Delta页、不点查PK；rowset物理行数仍3而输出2，不能冒充元数据答案。初次测试构建的Catch三元表达式编译错误已修正，不记作行为RED。日志复用既有runs目录，见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4_zero_projection.json)。
 
-步骤2已完成内部接口检查点：3项新用例先RED（接口未实现），接通后39项名称/元数据/事务/快照/native facade/WAL/零投影相邻控制通过。后续测试补强未改产品代码：新增100个名称/2KiB枚举预算反例，范围枚举明确拒绝，单点和根范围枚举仍可用且计费回到基线；真实WAL append前失败/耐久Sync后报错的重开证明名称和对象记录同批不存在或同批存在。最终6项名称与WAL测试通过。见[检查点](acceptance/storage_s4_catalog_names.json)。
+步骤2已完成内部接口检查点：3项新用例先RED（接口未实现），接通后39项名称/元数据/事务/快照/native facade/WAL/零投影相邻控制通过。后续测试补强未改产品代码：新增100个名称/2KiB枚举预算反例，范围枚举明确拒绝，单点和根范围枚举仍可用且计费回到基线；真实WAL append前失败/耐久Sync后报错的重开证明名称和对象记录同批不存在或同批存在。最终6项名称与WAL测试通过。见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_s4_catalog_names.json)。
 
 下一步为步骤3原生catalog/Schema/Table owner与StorageExtension注册，补SQL attach/ddl/scan RED。尚未宣称SQL catalog或ATTACH可用。复用既有Catch bundle和runner，不迁旧数据、工具，不执行full/sanitizer。H=1使用本地版本/范围；未来H>1可序列化相同ID、snapshot及范围，当前不把owner指针用作节点间合同，不宣称分布式运行验收。
 

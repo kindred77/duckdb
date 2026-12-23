@@ -10,4 +10,4 @@ GPORCA 的 `CJobTransformation` 在保留的表达式成员上执行变换，组
 
 完整搜索的九项诊断对照一致，成本 DAG 差异为零。可选工作从 476389 增至 476455，差异为 66 项上下文工作。必需工作从 305212 增至 305217。两种剪枝模式仍耗尽原 300000 预算。
 
-原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后及快进同步两份远程存储迁移文档后，20547 项源码、10 项运行输入、16 份参考和原有 290 项内容均一致。快进后六目标构建预演无工作。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_queued_transform_dependencies_v1/result.json) · [快进核对](acceptance/artifacts/alignment/a6_queued_transform_dependencies_v1/integration.json)
+原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后及快进同步两份远程存储迁移文档后，20547 项源码、10 项运行输入、16 份参考和原有 290 项内容均一致。快进后六目标构建预演无工作。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_queued_transform_dependencies_v1/result.json) · [快进核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_queued_transform_dependencies_v1/integration.json)

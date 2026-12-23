@@ -321,17 +321,17 @@ EXPLAIN 的 CPU 采样。现有工作计数不区分函数耗时，本机 perf �
 
 [所选分组键范围约束基数估计](gporca_alignment_a6_group_key_domain_cap.md)将原生键范围用于各 grouping set 的基数估计。固定聚簇输入从 4631 收紧到真实的 4096 组。提前停止的均匀输入估计及有序偏斜反例已测量，采样低估和偏斜校准继续开放。
 
-前一Memo性质读取纪元见[Memo性质读取结果](acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)：完整CBO768通过/1个原Q16失败/0跳过，性质14项和原生37项通过。先前[固定统计复用身份结果](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)保留其765/1及定向48项纪元；[统计生命周期结果](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
+前一Memo性质读取纪元见[Memo性质读取结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_property_handle_v1/result.json)：完整CBO768通过/1个原Q16失败/0跳过，性质14项和原生37项通过。先前[固定统计复用身份结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)保留其765/1及定向48项纪元；[统计生命周期结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)保留其47项及764/1纪元。原DISTINCT第431行、AVG第38行及失败后未执行语句继续开放。此前[组级逻辑性质结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_property_lifetime_v1/result.json)的独立14组串行失效模型、公共SQL默认/五配置保留原验证纪元，不改写为本次重跑；当前仍不属于全绿验收。
 
-组级性质切片的[远程集成](acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
+组级性质切片的[远程集成](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_group_property_lifetime_remote_integration_v1/result.json)无冲突：8项存储/测试源码变化未影响本切片输入及10个运行文件，六目标预演无构建工作，合并后5项定向通过；完整CBO与配置数字仍保留上述验证纪元。
 
-前一局部函数统计切片的[远程存储并发集成](acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：当时该切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；其完整CBO与配置数字保留对应纪元，不改写为当前切片重新执行。
+前一局部函数统计切片的[远程存储并发集成](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_native_function_metadata_remote_integration_v1/result.json)无冲突：当时该切片输入及10个运行文件未变，六目标预演无构建工作，合并后5项定向通过；其完整CBO与配置数字保留对应纪元，不改写为当前切片重新执行。
 
 既有条件内存排名修复已经恢复主样本共享收益，剩余留出与模式估价归 Task 8.3，见[CTE 准入](gporca_alignment_a6_cte_admission.md)；AVG 已进入实际定价，剩余工作量描述与校准归 Task 8.4，见[AVG 审计](gporca_alignment_a5_avg_sum_cost_audit.md)。已修复事项不重新列为待定位问题。全族范围见[源码库存与缺口](gporca_alignment_a5_family_audit.md)。
 
 ### A0：参考与对应表
 
-- [x] 固定参考身份及 73 个实际读取文件的原始字节 SHA-256；见 [参考指纹](acceptance/artifacts/alignment/a0_reference_v1.json)。不是上游版本证明；后续参考更新按差异重新登记。
+- [x] 固定参考身份及 73 个实际读取文件的原始字节 SHA-256；见 [参考指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_reference_v1.json)。不是上游版本证明；后续参考更新按差异重新登记。
 - [x] 登记选定子 cost context、统计基线和子计划枚举的本地来源及保留范围；见 [A0 §1、§2](gporca_alignment_a0.md)。
 - [x] 扩展迁移映射，增加类/方法职责、状态转换、调用顺序、所有权、适配例外和验证位置；见 [A0 §2–4](gporca_alignment_a0.md)。尚非实现等价证明。
 - [x] 更新 `interface_contracts.md` 的目标合同，标明旧 API 的迁移地位；旧生产接口的实际迁移与删除见 A4 审计。
@@ -384,15 +384,15 @@ Task 1–3 已按[逐项审计](gporca_alignment_a5_1c_audit.md)关闭：当前 
 
 | 已完成任务 | 交付与证据 |
 | --- | --- |
-| Task 1：一元算子 | LIMIT/TopN/UNNEST 固定输入精度，见[记录](acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json) |
+| Task 1：一元算子 | LIMIT/TopN/UNNEST 固定输入精度，见[记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_unary_cost_v1/result.json) |
 | Task 2：聚合与 SetOp | 四种聚合、六种集合操作的完整统计、原生准备、受控组合、未知统计及实际 spill/取消；见[审计](gporca_alignment_a5_1b_audit.md) |
-| Task 3：全当前实现审计 | Window、TopKey、Sample、UNNEST 来源、聚合资格/排序准备、其余通用实现和语句包装；见[审计](gporca_alignment_a5_1c_audit.md)及[最终证据](acceptance/artifacts/alignment/a5_1_task3_closure_v1/result.json) |
+| Task 3：全当前实现审计 | Window、TopKey、Sample、UNNEST 来源、聚合资格/排序准备、其余通用实现和语句包装；见[审计](gporca_alignment_a5_1c_audit.md)及[最终证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_task3_closure_v1/result.json) |
 
 最终完整门首轮发现有序 list 的分区配方构造失败；公共准备顺序修复后重新冻结验证为 527/527。失败日志、原生回调及有序 wrapper RED→GREEN、每批验证范围和旧路径退出均保留在上述证据中。下一项为 A5.2。
 
 #### A5.2：规则 Promise、局部限额与有效进展（已验收）
 
-Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证据](acceptance/artifacts/alignment/a5_2_task4_closure_v1/result.json)绑定当前源码与运行身份，完整 CBO 为 **543/543、0 跳过**。参考 `CGroupExpression::Transform` 的绑定前 Promise/绑定限额和 `CJobTransformation` 的正常结果发布，保留原生服务与单一查询预算。
+Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_2_task4_closure_v1/result.json)绑定当前源码与运行身份，完整 CBO 为 **543/543、0 跳过**。参考 `CGroupExpression::Transform` 的绑定前 Promise/绑定限额和 `CJobTransformation` 的正常结果发布，保留原生服务与单一查询预算。
 
 - [x] 表达式 Promise 在绑定枚举前执行，具体合法性和生成仍由原生规则承担；冻结规则/策略绑定与工作额度生效。
 - [x] 区分正常局部停止、全局耗尽、异常和取消；保留完整候选、允许后续规则/实现/定价推进，不记忆未完成绑定，不发布半个计划。
@@ -401,7 +401,7 @@ Task 4 已按[逐项审计](gporca_alignment_a5_2_audit.md)关闭；[最终证�
 
 #### A5.3：子优化顺序与前序选择（已验收）
 
-[ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp)与 seed 已接入显式子优化排列，子请求接收按物理槽位保存的已选前序属性和统计对；框架切片 [90 项定向及相邻检查](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)通过。原生 Hash Join 现声明右孩子优先，真实 Seed/Job 请求和固定执行的[后续 94 项检查](acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)通过，手动请求消费者已迁移到完整物理槽向量。反向 current/baseline 精确快照依赖、共享请求等待/恢复及 Seed/可选 Job 取消已补齐，最终完整 `[cbo]` **547/547、0 跳过**，见 [A5.3 审计](gporca_alignment_a5_3_audit.md)。普通 Join 不因此宣称已有相关统计服务。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置。
+[ExpressionOptimizationJob](../../src/optimizer/cbo/search_engine.cpp)与 seed 已接入显式子优化排列，子请求接收按物理槽位保存的已选前序属性和统计对；框架切片 [90 项定向及相邻检查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)通过。原生 Hash Join 现声明右孩子优先，真实 Seed/Job 请求和固定执行的[后续 94 项检查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)通过，手动请求消费者已迁移到完整物理槽向量。反向 current/baseline 精确快照依赖、共享请求等待/恢复及 Seed/可选 Job 取消已补齐，最终完整 `[cbo]` **547/547、0 跳过**，见 [A5.3 审计](gporca_alignment_a5_3_audit.md)。普通 Join 不因此宣称已有相关统计服务。参考 `CPhysical::Eceo`、`UlFirstOptimizedChildIndex` 和 `ComputeChildReqdProps`，分别建模优化顺序与最终物理孩子位置。
 
 - [x] 为候选建立显式、可验证的子优化顺序，seed 与可选 Job 共用同一合同；支持前序派生属性和 current/baseline 统计影响后续请求。
 - [x] 优化次序改变不改变 CostContext.children/抽取的物理位置；固定前缀变化时重算后缀请求与统计，不改写已冻结子选择。
@@ -549,7 +549,7 @@ shell SHA256 `6de7d951e5752b54d73014f586f6ed8493d01701427d1983b8099399838c8fac`�
 沿用 [S0](baseline/protocol.md) 的 fixture、11 条 SQL、设置和独立结果校验。
 每例独立进程，A/B 为 debug_enable_cbo 关/开，预算默认 300000。
 两个窗口各按 ABBA 预热一轮、测七轮。每侧合并 28 次取中位数，A 的窗口间中位差和窗口内 MAD 取最大作为噪声。
-[逐次数据](acceptance/artifacts/alignment/a6_s0_paired.csv) 中计时换算为 ns，空字段表示缺失。
+[逐次数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_s0_paired.csv) 中计时换算为 ns，空字段表示缺失。
 ClientContext 在绑定后分流，原生依次合计 planner、optimizer、physical_planner，
 CBO 在 physical_planner 内搜索，只合计 planner 与 physical_planner，独立 optimizer 总时间未采集。
 q10 两侧均有原生优化计时，不能据此证明 CBO 覆盖。首次 q01 读取缺失字段失败，未混入正式数据。
@@ -590,7 +590,7 @@ q11 禁用连接顺序与方向后仍越门，单独限制连接枚举不足以�
   半额实测规划 127.17 ms，未改善。八分之一合计 80521，取得相同成本，选择此档。
   q04 直接套用半额后从 60386 增至 101878，故双表不套用。q11 禁用连接重排，保留原路径。
 
-[同协议复测](acceptance/artifacts/alignment/a6_grouped_join_pricing.csv) 的 shell SHA256 为
+[同协议复测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_join_pricing.csv) 的 shell SHA256 为
 `d5b2ecee0b05d91a4e4890c61c52c993bdb71b9c7c50a8544246ae1af70a7dea`。
 两批共 384 组结果通过。分组连接定价、产品阶段、连接图穷举与聚合复用定向共 6 通过、0 跳过。
 新例在有无剪枝时均要求最终阶段完成、累计工作量符合预算且选胜优于初始计划，逐行核对固定计划输出。
@@ -619,7 +619,7 @@ q03 的 buffer 预警解除，同版原生规划 0.73 ms、查询 2.33 ms，时�
 调度可能在终结和发布之间切换，实现终结后即登记弱引用，不延长废弃计划生命周期。
 每个哈希只保留最近一个来源，条目数受已有 100000 成本上下文上限约束，重置上下文时清空。
 
-[40 组工作量对照](acceptance/artifacts/alignment/a6_logical_statistics.csv)由同一检查入口分别链接基线
+[40 组工作量对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_logical_statistics.csv)由同一检查入口分别链接基线
 搜索实现和当前库，比较工作量而非链接模式间耗时。q3、q4、q11 使用 S0 关系和查询，
 wide 为 dim 与 fact 按 id=k 连接并返回 fact 的 id、k、v 和 dim.region。
 variant 0 为默认，1–3 分别只保留排序、聚合、连接压缩，4 关闭三者，其它规则与预算保留。
@@ -632,7 +632,7 @@ q11 从 57285 降到 43927，留出连接从 7014 降到 6587。
 现在共享未经修正的 10、100 行快照。同步修复三个阶段测试对旧注册表长度的假设，
 保留完整掩码、未知编号和跨阶段恢复断言。定向 48 项和 Q16、统计相邻 8 项通过，均无跳过。
 
-[同协议逐次数据](acceptance/artifacts/alignment/a6_logical_statistics_paired.csv)，shell SHA256
+[同协议逐次数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_logical_statistics_paired.csv)，shell SHA256
 `c50d05c622822b7590c3a0d0c3e41dc5320c9cbbe1d9a011636cc9d9d35c08cc`，两批 384 组结果通过。
 相对上一批，q03、q04、q11 的 CBO 规划中位数分别从 66.66、39.45、55.26 ms
 降至 48.59、36.69、47.60 ms，无 profiler 的 CLI 中位数从 70、43、57.5 ms 降至 51、38、50 ms。
@@ -650,12 +650,12 @@ native、cbo、plain 分别为原生、默认 CBO 和只禁用 partial_aggregate
 连接后再用哈希聚合合并到 10 组。切换为连接后一次完美哈希分组时，额外 2650664 字节消失。
 这能定位到方案差异，尚不能分摊到单个算子，未验证低内存准入或 RSS。
 
-固定执行复用 [S6 工具](acceptance/artifacts/s6/native_small_ranking_v1/probe.cpp) 的 Install、
+固定执行复用 S6 工具（本地归档） 的 Install、
 物理根观察、完整结果比较和两窗口 ABBA 循环。临时驱动对同一只读夹具使用三个连接，
 分别安装 Planner 原生物理计划及两种 CBO 选胜计划。只在固定夹具上解除重绑定，未修改产品行为。
 库 SHA256 `86acc93f4b585e59ec92cf8f6e36b6887c00489c91d6335043750897537314aa`。
 预热后静置 60 秒，关闭 profiler，每窗口每对 7 轮。186 次执行均命中安装的物理根，
-列类型、行序和全部值与原生结果一致。[168 条计时](acceptance/artifacts/alignment/a6_q04_fixed.csv)
+列类型、行序和全部值与原生结果一致。[168 条计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_q04_fixed.csv)
 只在同一对中比较，不与 CLI 毫秒值直接相减。
 
 | 配对 | 前者中位 ms | 后者中位 ms | S6 差异门 ms | 结论 |
@@ -692,7 +692,7 @@ VACUUM 等动作入口与规则语义验收。复用[同版小语料协议](#同
 `3f1a9e7412e4b8da86cc62d1f2321309ee7276cd0eeae911511c1238b8b6b647`，
 libduckdb.so SHA256 `2ee9600db91a55f42e54c93326ed0c828af53719e2d5e4b05b66ed756ab56be5`。
 单 worker、两线程，采样约 10 秒，最高 53°C。预热与计时共 704 组结果通过，
-[616 条计时](acceptance/artifacts/alignment/a6_s0_820ed4a.csv)已逐条复核。未追加独立 CLI 计时或 RSS。
+[616 条计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_s0_820ed4a.csv)已逐条复核。未追加独立 CLI 计时或 RSS。
 
 | S0 | 规划 ms 原生 → CBO | 查询 ms 原生 → CBO |
 | --- | ---: | ---: |
@@ -812,7 +812,7 @@ MemoProfile 的 REMAP 由 9 增至 11。复用 InvalidateLogicalProperties 沿�
 直接增加等价成员保留代表树，仅同步原本有效的缓存。保留首次归并后新组的完整布局提取，
 不改变搜索额度、规则、候选资格或执行路径，不新增缓存字段。
 
-[交错测量](acceptance/artifacts/alignment/a6_memo_layout_locality.csv)复用 S0 SQL、设置、结果校验和 profiler。
+[交错测量](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_layout_locality.csv)复用 S0 SQL、设置、结果校验和 profiler。
 A、B 均启用开发 CBO，分别为修改前后 shell，SHA256 依次为
 9b6e6cec7e574f42a0d0da69b7ca496d5059f09c511343d50bf3b784de20a10b、
 59d2b3bd6a72f3ffa5d40d825bd58514e32521c1178dd73334f78f7946e396fb。
@@ -853,7 +853,7 @@ q03 均先连小表，原生 dim 在左，CBO small 在左。q11 均先连接 fa
 
 每根先执行两次，静置 60 秒，两窗口各再预热两次，每对每窗口七轮 ABBA。
 192 次执行与根观察次数一致，类型、10 行顺序和逐值通过，原生对照已按 S0 独立计算核对三列。
-[168 条计时](acceptance/artifacts/alignment/a6_join_fixed.csv)逐条核对顺序、数量及有限正值。
+[168 条计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_join_fixed.csv)逐条核对顺序、数量及有限正值。
 沿用 S6 配对门槛，每对取前者中位数的 10%、2 ms 和三倍噪声中最大值。
 噪声取两侧 MAD 及各自跨窗口中位差的最大值。采样最高 37°C。
 
@@ -872,7 +872,7 @@ q03 均先连小表，原生 dim 在左，CBO small 在左。q11 均先连接 fa
 shell SHA256 为 59d2b3bd6a72f3ffa5d40d825bd58514e32521c1178dd73334f78f7946e396fb。
 shell、库、test 扩展和测试 bundle 前后哈希一致。使用现有 SQL runner、一个 worker、两颗逻辑 CPU
 亲和性及初始 max-threads 2，文件内显式设置保留，setop 可设 4 线程，递归探测可设 8 线程。
-三批最高采样 47°C，短批次采样不代表瞬时峰值。采用[开发配置](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/original_cbo_config.json)，
+三批最高采样 47°C，短批次采样不代表瞬时峰值。采用[开发配置](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/original_cbo_config.json)，
 预算 300000，未强制指定物理实现。默认、开发模式均无跳过。
 
 | 原文件 | 默认 | 开发 CBO |
@@ -910,7 +910,7 @@ shell、库、test 扩展和测试 bundle 前后哈希一致。使用现有 SQL 
 A/A 与 ABBA、独立结果校验和阈值。两个进程串行测量，仅当长串聚合规划预警不一致时再加一轮。
 核对总耗时、规划和资源后结束；不重启短查询复制归因，不从跨版本非交错数据推断提交收益。
 
-[两轮结果与输入](acceptance/artifacts/alignment/a6_cse_product_recheck.json)共 552 个样本，顺序、
+[两轮结果与输入](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cse_product_recheck.json)共 552 个样本，顺序、
 结果和列元数据通过，单线程单 CPU，最高采样 61、60°C。复用 17473dca9e2 工作区库，
 前后库及脚本指纹不变。下表为同一开发 CBO 下开启减关闭的中位数差，单位 ms。
 
@@ -939,7 +939,7 @@ Memo 布局失效变动可影响所有读取组输出的规则和计划构造，
 
 ### #9 分批集成结果（03610368d65）
 
-[分批结果和指纹](acceptance/artifacts/alignment/a6_cbo_gate_0361036.json)共 1301 通过、3 失败、0 跳过。
+[分批结果和指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cbo_gate_0361036.json)共 1301 通过、3 失败、0 跳过。
 按 --list-tests 的 [cbo] 顺序每百项一批，末批 4 项，14 批实际选择与分派清单一致，无重复。
 源码身份工具覆盖 20747 项，前后清单摘要及运行文件一致。单 worker、CPU 0/1、零重试，
 批前低于 65°C，最高采样 71°C。测试启动设置为 --max-threads 2，SQL 含本地 aggregate_memory.test_slow 与
@@ -979,7 +979,7 @@ aggregate_small_memory.test，两份均通过。验证基于含独立改动的�
 ### #7 E6 分层投影与 E7 相邻过滤（2026-12-22）
 
 #9 已完成这一批集成失败复核，#4 的重启条件未变化。按 E6–E8 顺序消费 #9 证据。
-[原六例两轮的逐层投影](acceptance/artifacts/alignment/a6_cse_layers.csv)核对输入、样本指纹、
+[原六例两轮的逐层投影](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cse_layers.csv)核对输入、样本指纹、
 192 个 profile 的 SQL、查询时间和每侧算子布局。按根到叶编号，单位微秒。
 共享侧宽投影与单行过滤的外层投影分别最多 0.855、0.283 微秒。长串聚合的中间投影
 两轮中位数 123.708、129.948 微秒，单次最高 169.077 微秒，Unicode 留出最高 37.598 微秒。
@@ -1000,7 +1000,7 @@ E7 先比较等价 SQL 能否产生相邻 Filter 和 Projection 的独立及共�
 同一 CBO、256 MB、单线程单 CPU，预热后沿用 A/A、ABBA、profile 和原噪声门。
 仅在结果、布局和资源核实后判断是否值得接规则。全过滤的 SUM 用 COALESCE 显式校验零。
 
-[六组对照](acceptance/artifacts/alignment/a6_filter_projection_position.json)共 276 个记录，结果均符合非 NULL
+[六组对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_projection_position.json)共 276 个记录，结果均符合非 NULL
 通过行数乘 1034。local 表示双方禁用 filter_pushdown。高通过率下默认耗时从 32.275 降至
 20.839 ms，local 从 31.136 降至 20.376 ms，均越过收益门。低通过率仅节省 1.596 和
 1.229 ms，全过滤节省 0.504 和增加 0.172 ms，均在门内。各组 B 的缓冲池峰值未增加，双方无落盘。
@@ -1020,7 +1020,7 @@ AVG 修正后的组合，也缺新增 10 个编译用例和 8 份 SQL。此后 M
 
 ### #9 跨族集成结果与空生产者启动成本
 
-[1076f22e9a4 分批结果](acceptance/artifacts/alignment/a6_cbo_gate_1076f22.json)共 1321 通过、
+[1076f22e9a4 分批结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cbo_gate_1076f22.json)共 1321 通过、
 1 失败、0 跳过。逐批选择并集与冻结清单一致，1322 项无重复。selection_sha256 按去表头的
 TSV 行排序，以换行连接后计算。20769 项源码及运行文件摘要前后一致，最高采样 73°C。
 上次失败的宽 AVG 分段恢复、缓存 PREPARE 和空 CTE 内联已通过，TopKey 取消恢复及 Q16 两项通过。
@@ -1046,7 +1046,7 @@ Linux reldebug 工作区，含并行开发改动，前后源码、驱动、夹�
 shell SHA256 为 8c720444c291022c5387757cc09ac9d5533761205c6760be38dbb7ff939d47ed，
 库为 ca87538e0eb7c999b07047356979e3d29ecca0dd4aff906e001f83f8fa31d7e4。
 两线程、1 GB，最高采样 59°C。704 次结果校验通过，含预热。逐条核对
-[616 条计时](acceptance/artifacts/alignment/a6_s0_d7b5528.csv)的顺序、分项合计和资源数值。
+[616 条计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_s0_d7b5528.csv)的顺序、分项合计和资源数值。
 每侧 28 次中位数，按[同版小语料协议](#同版小语料预警)检查。未测 RSS 或独立 CLI 耗时。
 
 | 样本 | 规划 ms 原生 → CBO | 查询 ms 原生 → CBO |
@@ -1106,7 +1106,7 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 工作量严格高于复用。外层作用域不复用，交换输入和回滚后访问均拒绝。Linux reldebug 单路构建，
 [cbo_statistics]、[cbo_q16_cost_graph]、[cbo_join_graph_pricing] 合计 65 通过、0 跳过，构建及测试采样最高 77°C。
 
-[交错测量](acceptance/artifacts/alignment/a6_join_snapshot.csv) A 为上文采样 shell，B SHA256
+[交错测量](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_join_snapshot.csv) A 为上文采样 shell，B SHA256
 `a29baaaf25b9fa2a50a07d1244d9f042902c2b429ee419cf2a01d199abd149f8`，前后校验一致。
 两侧开发 CBO，S0 原设置及结果核验，含预热共 320 组结果通过，280 份计时。
 下表为中位数 ms，噪声带为 A 两窗中位差与四窗各自 MAD 的最大值乘三。
@@ -1228,7 +1228,7 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 
 ### #9 工作区集成结果 93fda4b9e1b
 
-[14 批验收摘要](acceptance/artifacts/alignment/a6_cbo_gate_93fda4b.json)共 1344 项通过，0 失败、
+[14 批验收摘要](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cbo_gate_93fda4b.json)共 1344 项通过，0 失败、
 0 跳过。逐批选择的并集与冻结清单一致且无重复。selection_sha256 沿用上轮去表头、逐行排序、
 换行连接且不加末尾换行的口径。20771 项源码记录与运行文件指纹前后一致，最高采样 73°C。
 覆盖上轮空生产者定价断言、Q16 两项、TopKey 取消恢复和新增窗口裁列。单轮通过不能排除间歇竞争。
@@ -1248,7 +1248,7 @@ Linux reldebug，4540476d79d 与原并行工作区。shell SHA256
 
 ### #9 表函数准入后同版结果
 
-[616 条原始计时](acceptance/artifacts/alignment/a6_s0_33cbdc3.csv)，含预热的 704 组结果通过。
+[616 条原始计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_s0_33cbdc3.csv)，含预热的 704 组结果通过。
 Linux reldebug，2 线程、1 GB，最高采样 59°C。源码摘要与 93fda4b 的集成复验一致，
 前后驱动、夹具定义和二进制指纹一致。shell SHA256 为
 `728f6a1bf9edde7f5c339c29b36f81c4540f514f399498397f249b150871e622`，库为
@@ -1294,7 +1294,7 @@ q11 原设置的 DEBUG 对照显示可选工作 300000 → 74338，组 466 → 1
 大重复连接、分组定价和内存、阶段策略、过滤恢复、双侧预聚合、聚合复用、Q16 与连接图共 13 项通过，
 零跳过。Linux reldebug 串行构建和测试最高采样 79°C。
 
-[修改前后交错数据](acceptance/artifacts/alignment/a6_fixed_join_pricing.csv)沿用 S0 原夹具、设置与独立结果校验，
+[修改前后交错数据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_fixed_join_pricing.csv)沿用 S0 原夹具、设置与独立结果校验，
 两个二进制均启用开发 CBO。A 为上节原 shell，B SHA256 为
 `1d50ee317f529ddd9e3de7b1d7ae695c3422d5d41c246b5b54f7b139373db9e9`。
 前后校验源码、驱动与两个二进制一致。ABBA、BAAB，每次预热 1 次再测 7 次，192 组结果通过，
@@ -1354,7 +1354,7 @@ rocksdb_loadable_extension 共 1165 步。串行、两颗逻辑 CPU、沿用热�
 ### #11 提交树来源与构建清单
 
 本地 YihuDB 父仓库前后均为 af834b1187d219fbdaffe86ffe7f35c1d03c6a23，optimizer 和 COPYRIGHT
-工作区无差异。[A0 清单](acceptance/artifacts/alignment/a0_reference_v1.json)的 73 项 SHA256
+工作区无差异。[A0 清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_reference_v1.json)的 73 项 SHA256
 全部一致。父仓库 COPYRIGHT 与[保存件](acceptance/artifacts/gporca_linux/README.md)一致，完整许可保存件
 校验一致，当前 optimizer 子树内未发现 NOTICE 文件。仅确认此本地参考身份，未确定上游发行版身份。
 
@@ -1362,12 +1362,12 @@ f7b7b0fd8ac 的 CBO 目录含 24 个 cpp、23 个 hpp，生产 unity 单元按�
 逐项相等，20 个 cbo*.cpp 均在测试 unity 单元内。编译命令中 CBO 核心及测试单元为 C++17，
 RocksDB 的 rocks_scan.cpp 为 C++20。CBO 源码、头及测试直接检索 gpopt、gpos、naucrates、
 xerces 和 GPORCA 无命中。完整传递依赖、链接和运行仍须核对独立产物。
-[打包历史验证](acceptance/artifacts/p4/package_license_delivery_v2/result.json)中的 scripts/package_build.py
+[打包历史验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/p4/package_license_delivery_v2/result.json)中的 scripts/package_build.py
 摘要与本提交不同，构建结束后复验现有打包测试。以上不替代发行包和目标平台审查。
 
 ### #10、#11 独立提交树 Linux 验收（2026-12-23）
 
-[构建、运行文件及各批摘要](acceptance/artifacts/alignment/a6_clean_f7b7b0f.json)对应 f7b7b0fd8ac。
+[构建、运行文件及各批摘要](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_clean_f7b7b0f.json)对应 f7b7b0fd8ac。
 CMake 3.29.9、GCC 13.3.0、Ninja -j1，四个目标均成功。构建前后、CBO 验收后、配置和打包检查后
 均按 Git 树逐个核对 33692 份文件。构建最高采样 83°C，未触发热中止。171 条编译警告中第三方
 163 条、RocksDB 扩展 6 条、shell 1 条、C 编译器收到 -frtti 1 条，未见 CBO 路径警告。
@@ -1401,7 +1401,7 @@ RelWithDebInfo，单列 Release、断言、配置、向量与目标平台。原�
 
 ### #9 独立树 Linux 全库结果（2026-12-23）
 
-[原始选集摘要和失败清单](acceptance/artifacts/alignment/a6_star_f7b7b0f.json)。
+[原始选集摘要和失败清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_star_f7b7b0f.json)。
 f7b7b0fd8ac，13404 项中 12985 通过、32 失败（17 在默认选集）、387 跳过，另有
 24 项部分跳过。7477 秒，峰值 85°C，无热中止，前后 33692 个跟踪文件及 34 项运行清单
 摘要核对通过。全库门未通过。扩展缺失等跳过项不作覆盖证明。
@@ -1695,7 +1695,7 @@ shell b06e35921c616b198a33565319ecc35cb39f90a61657d934376503265bdcf30b，
 库 d05e6041c93df6b9d7c9defd7de0ec6da5e258f6ad39a46f0b2911bf9f2cf8cc。
 原 cases.json、fixture.sql、run_baseline.py 与 33cbdc3 相同，配对驱动只换 shell 路径。
 Linux RelWithDebInfo、2 线程、1 GB，最高采样 62°C。704 组结果通过，
-[616 条正式样本](acceptance/artifacts/alignment/a6_s0_e0b5ded.csv)的 A 均有独立 optimizer
+[616 条正式样本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_s0_e0b5ded.csv)的 A 均有独立 optimizer
 计时，B 均无。按原协议合计，单位 ms。未计独立 CLI 延迟及 RSS。
 
 | 查询 | 规划 A → B | 查询 A → B | 越门 |
@@ -1763,7 +1763,7 @@ ser9.VA4a4W 的 73 项定向验证通过，零跳过，最高 79°C。嵌套、�
 前后 33692 文件及驱动、两份二进制指纹一致，最高 64°C。原 shell SHA256
 f12da9448fc87e39101ac5489b692c9b691b278669e07823fcb5bcd8d0450078，
 试验 shell 072d6ec2136c0df5c693465660e97d9997a9e5f28c5e2e06e519a3413417d6dd。
-[168 条正式样本](acceptance/artifacts/alignment/a6_snapshot_writer_trial.csv)，
+[168 条正式样本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_snapshot_writer_trial.csv)，
 含预热 192 组结果通过。噪声带沿用 A 两窗中位差及四窗各自 MAD 的最大值乘三，单位 ms。
 
 | 查询 | 规划 A → B | 噪声带 | 查询 A → B | 噪声带 |
@@ -1788,7 +1788,7 @@ CBO SQL 和先前涉及的默认路径失败项。独立临时目录、单 worke
 
 ### #10 冻结版集成结果（2026-12-23）
 
-[独立 Linux 记录](acceptance/artifacts/alignment/a6_clean_f03e7c6.json)保留原失败及选集摘要。
+[独立 Linux 记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_clean_f03e7c6.json)保留原失败及选集摘要。
 构建前后 33696 项输入核对一致，六个运行文件摘要未变。CBO 对象的 1081 项依赖有效，
 含 23 个专项头，无外部 GPORCA 依赖。编译命令未引用工作区，动态依赖仅系统库。
 构建 10 条警告中九条来自 RocksDB，另一条为 C 编译参数。构建和测试峰值分别为 81°C、76°C。
@@ -1838,7 +1838,7 @@ ColumnDataCollection 的 TemplatedColumnDataCopy 对每列按行读取选区并�
 防止提前删除后续复用需要的 price。完整总体来源和聚合复用的内连接、谓词、扫描配对证明不变。
 物化复用同过滤、异过滤、原生聚合复用及未用列等 6 项通过。
 
-[同版复验](acceptance/artifacts/alignment/a6_recheck_f03e7c6.json)以原 33696 项输入及九个变更文件构建，
+[同版复验](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_recheck_f03e7c6.json)以原 33696 项输入及九个变更文件构建，
 逐文件核对摘要。按冻结版失败清单恢复原选择和配置，专项 5/5、告警转错误 1/1、禁用优化器 2/2，
 无跳过。关闭这批已知回归。原始整组选集结果保留，不将失败集复验当作新版本全量通过。
 后续按 #4 交付保证、#6 矩阵、#9 产品门和 #11 平台范围继续。
@@ -1855,7 +1855,7 @@ NormalizeInput 的 VisitOperator 作用域内记录实际替换或就地改写�
 
 ### #6 第 1 项实际改写和动态日期分量
 
-[逐文件命中记录](acceptance/artifacts/alignment/a6_expression_rule_hits.json)按 CreateDefaultRules
+[逐文件命中记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_expression_rule_hits.json)按 CreateDefaultRules
 的注册位置从 1 编号。仅在 NativeRuleAdapter::NormalizeInput 调用 VisitOperator 的线程作用域内，
 ApplyRule 返回替换或报告 rule_made_change 时记录。42 份中 35 份完整通过，覆盖 28 条。
 另 7 份在 EXPLAIN 或 EXPLAIN ANALYZE 失败，计入失败前的命中可观察到 34 条。失败行保留，
@@ -1915,7 +1915,7 @@ DOUBLE 求和统计 -x < -2.5，均返回 2499997，分别 3–4 和 5–6 ms。
 
 3478bf18106 独立增量树的 Linux shell SHA256 为
 9c6a6026aa05a446db1bddf814c6eea0a596922e80c7a86f22147ac85469d757。
-[八组逐例结果](acceptance/artifacts/alignment/a6_avg_selection_3478bf1.csv)沿用
+[八组逐例结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_avg_selection_3478bf1.csv)沿用
 [原分布](gporca_alignment_a5_avg_sum_cost_audit.md#两组与密集样本同版对照680b4a96942)及行数。
 单线程、256 MB、预算 300000，INTEGER 键和值，查询 SELECT g, avg(x) AS a0, sum(x) FROM t GROUP BY g。
 按原生与开发 CBO 分别执行，比对去表头、按行字典序排列、每行 LF 结尾的 CSV，另核对完整键集合。
@@ -1936,7 +1936,7 @@ prof9.3NfMzk 的 q03 在 2377 次采样中有 200 次进入 ExtractGroupPlan。
 laynew.Vxo0h7 的布局、历史归并、Memo、导出、Q16 等 34 项通过，无跳过。
 
 05a20e8d488 对本批独立增量树，沿用 S0 两线程 1 GB 配置，开发 CBO。
-[168 次计时](acceptance/artifacts/alignment/a6_new_group_layout.csv)按 ABBA、BAAB，
+[168 次计时](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_new_group_layout.csv)按 ABBA、BAAB，
 每进程预热一次测七次，校验全部结果及类型。另比对 EXPLAIN JSON 逐字节一致。
 单独启用内存 DEBUG 日志读取 MemoProfileKind::REMAP，计数含算子复制和输入重映射，
 不使用调试时间。各例前后可选工作、组、表达式和上下文数相同。
@@ -1957,7 +1957,7 @@ laynew.Vxo0h7 的布局、历史归并、Memo、导出、Q16 等 34 项通过，
 
 远端 f44d384fc86，树 55888c49de0877d822a0715286288e9f1ad460c2。相对 f03e7c6b381，
 源码与测试共 27 份变化，含前次失败修复、表达式、Memo、COPY 和并行存储提交。
-[本轮记录](acceptance/artifacts/alignment/a6_clean_f44d384.json)保留选集、日志和六份运行文件摘要。
+[本轮记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_clean_f44d384.json)保留选集、日志和六份运行文件摘要。
 独立临时索引核对 33703 份输入的文件内容、模式和链接，前后均一致。目录额外三份 Python
 字节码位于 scripts 缓存，编译命令无原工作区路径。CBO 对象 Ninja 依赖 1087 项有效，
 含 23 个专项头，未引用 GPORCA 或 GPOS。shell 动态依赖为系统库。Linux 串行增量 102 步，
@@ -1977,7 +1977,7 @@ laynew.Vxo0h7 的布局、历史归并、Memo、导出、Q16 等 34 项通过，
 
 ### #10 6da107a 冻结版集成
 
-[选集与运行摘要](acceptance/artifacts/alignment/a6_clean_6da107a.json)对应 6da107ac151。相对 f44d384fc86，
+[选集与运行摘要](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_clean_6da107a.json)对应 6da107ac151。相对 f44d384fc86，
 生产代码仅改变缓冲池驱逐准入，另有窗口回放及缓冲池测试。独立索引核对 33705 份文件，
 构建前和回归后均一致，六份运行文件摘要一致。Linux 串行增量 84 步，构建与测试最高均为
 76°C。构建保留六条 RocksDB 警告和一条 C 编译参数警告。

@@ -8,4 +8,4 @@ GPORCA 的 `CXformImplementCTEProducer` 分别添加符合条件的物理实现�
 
 完整 Q16 诊断九项候选、成本和选择对照一致，可选工作为 380311，必需工作为 298347。原 300000 可选预算的两种剪枝模式仍耗尽并保留初始方案，分别完成 50 和 48 项表达式优化任务，与前一纪元相同。
 
-全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。自适应模式分价与实际峰值仍待验收。[验收记录](acceptance/artifacts/alignment/a6_cte_seed_policy_v1/result.json)
+全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。自适应模式分价与实际峰值仍待验收。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_seed_policy_v1/result.json)

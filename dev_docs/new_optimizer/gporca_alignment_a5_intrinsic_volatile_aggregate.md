@@ -20,11 +20,11 @@
 
 新增普通 SQL 用真实 nextval 验证重复参数、FILTER、ORDER、别名、宏、HAVING、PREPARE 重放和空输入；默认及显式 CBO 配置均通过。这也覆盖聚合函数本身一致、但参数/过滤/排序表达式为 VOLATILE 的发生身份。
 
-实际日志、身份及库存见[验收结果](acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/result.json)。共享 Binder/布局修改后 13 个目标重建；最终加入准入检查和扩展夹具后 6 个目标重建。定向/相邻 **63/63、0 跳过、20 秒**，完整 CBO **674/674、0 跳过、185 秒**；公共 SQL 4/4、显式 CBO 新 SQL 1/1，禁用优化器、warnings-as-errors、序列化配置各 4/4，原冗余排序门 1/1。
+实际日志、身份及库存见[验收结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/result.json)。共享 Binder/布局修改后 13 个目标重建；最终加入准入检查和扩展夹具后 6 个目标重建。定向/相邻 **63/63、0 跳过、20 秒**，完整 CBO **674/674、0 跳过、185 秒**；公共 SQL 4/4、显式 CBO 新 SQL 1/1，禁用优化器、warnings-as-errors、序列化配置各 4/4，原冗余排序门 1/1。
 
 共享 Binder 影响默认语义，因此扩大原生 SQL 范围到冻结的 393 个聚合/list/grouping/export、别名/HAVING、宏及预备语句文件。首次 385 通过、1 项扩展别名失败、7 条件跳过（另 1 部分跳过）。失败是 demo_double 扩展仍标记旧 DuckDB 版本，未执行到相关语义；重建它及测试实际使用的 explicit_schema_alias，补验该文件 1/1、3 秒。总计 386 通过、7 条件跳过；部分跳过为 struct_extract_macro.test 的 mode skip instable。条件项为 autocomplete 两项、longdouble 两项、quack/sqlite_scanner/tpch 各一项，均保留未验证状态。
 
-原 385 项及公共 SQL 成功结果绑定初次 1004 源码/8 运行文件；之后只有新增 C++ 准入断言/测试模块及两个测试扩展发生变化。[身份桥接](acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/native_reuse.json)确认所有原生核心/SQL 和实际运行文件一致，仅扩展别名测试引用这两个重建夹具，故补验实际失败消费者，未机械重跑其余 385 项。最终定向、完整 CBO 及配置门冻结 **1006 份源码/测试、10 个运行文件、26 份参考文件**，各阶段保持一致；原有 43 份工作文件保留检查通过。早期 802/8 控制身份不包含新增 Binder 文件，不回填成最终覆盖身份。格式检查通过。
+原 385 项及公共 SQL 成功结果绑定初次 1004 源码/8 运行文件；之后只有新增 C++ 准入断言/测试模块及两个测试扩展发生变化。[身份桥接](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/native_reuse.json)确认所有原生核心/SQL 和实际运行文件一致，仅扩展别名测试引用这两个重建夹具，故补验实际失败消费者，未机械重跑其余 385 项。最终定向、完整 CBO 及配置门冻结 **1006 份源码/测试、10 个运行文件、26 份参考文件**，各阶段保持一致；原有 43 份工作文件保留检查通过。早期 802/8 控制身份不包含新增 Binder 文件，不回填成最终覆盖身份。格式检查通过。
 
 原 AVG 盈利性第 38 行仍失败，DISTINCT 21 通过/2 个计划断言失败、9 秒；失败后的语句仍不算已验证。分组 UDF 夹具遗漏临时 finalize 输出长度，以及一次 audit 环境变量遗漏导致 63 项未运行的诊断，均与实际功能 RED 分开保留，未用夹具失败充当生产缺口。
 
@@ -34,4 +34,4 @@
 
 ## 远程集成
 
-首次 push 遇到远程 pending insert 存储提交前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径；后端及 programs 关闭，Ninja 不包含 Rocks，两个变动 SQL 属 rocks_catalog 且要求 rocksdb，不改变 CBO 范围。合并前后 1006/10/26 身份及原有 43 份文件保留检查完全一致，沿用本纪元证据；未机械重建，亦不声称运行或修复独立存储并发门。
+首次 push 遇到远程 pending insert 存储提交前进，已正常合并，无冲突。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_intrinsic_volatile_aggregate_v1/integration.json)记录 18 个 Rocks/测试/存储文档路径；后端及 programs 关闭，Ninja 不包含 Rocks，两个变动 SQL 属 rocks_catalog 且要求 rocksdb，不改变 CBO 范围。合并前后 1006/10/26 身份及原有 43 份文件保留检查完全一致，沿用本纪元证据；未机械重建，亦不声称运行或修复独立存储并发门。

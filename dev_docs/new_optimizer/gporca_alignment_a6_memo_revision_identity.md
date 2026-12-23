@@ -1,6 +1,6 @@
 # Memo 回滚后的任务、状态与来源身份
 
-状态：本切片实现及所列验证完成，完整第1–6项继续开放。[结果与原始证据](acceptance/artifacts/alignment/a6_memo_revision_identity_v1/result.json)。对应统一清单第1/2项及第6项，不重新实施前一统计探索切片。
+状态：本切片实现及所列验证完成，完整第1–6项继续开放。[结果与原始证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_revision_identity_v1/result.json)。对应统一清单第1/2项及第6项，不重新实施前一统计探索切片。
 
 参考GPORCA的CMemo::Add/PgroupInsert、Group/Expression与Job状态、优化请求归属及CCTEInfo::ReplaceCTEProducer的所有权。DuckDB保留候选正常截断与回滚能力、公开数字Memo版本合同；不以同一个数字版本推断对象和工作轮次相同，不迁入GPOS或第二套SQL语义。
 
@@ -18,4 +18,4 @@ CTE定义所有者版本贯穿代表统计缓存、固定子统计和冻结快�
 
 其余全局有效性消费者、同一owner下表达式实例与活跃任务回滚边界仍需实际反例及统一审计；不把未验证假设写成已证明问题或已完成修复。完整探索闭包、原生性质接口、算子/入口迁移、资源与校准继续按统一清单推进。
 
-实现提交`27408c51a03`，正常合入远程`723627a8139`形成`ee9c5732133`。[集成身份核对](acceptance/artifacts/alignment/a6_memo_revision_identity_remote_integration_v1/result.json)确认仅两项Rocks源码变化，本切片五项源码、10项运行文件及12项参考不变，原有290项内容保留；六目标无需重建，保留上述冻结验证纪元，不将其记为独立提交树验证。
+实现提交`27408c51a03`，正常合入远程`723627a8139`形成`ee9c5732133`。[集成身份核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_revision_identity_remote_integration_v1/result.json)确认仅两项Rocks源码变化，本切片五项源码、10项运行文件及12项参考不变，原有290项内容保留；六目标无需重建，保留上述冻结验证纪元，不将其记为独立提交树验证。

@@ -8,4 +8,4 @@ GPORCA 的 `CExpressionHandle::DerivePlanStats` 按请求从选定孩子持有�
 
 完整 Q16 的可选工作从 372056 降至 366638，减少 5418 个生成工作单位，必需工作从 296487 降至 279242。九项候选图、成本和选择对照一致。原 300000 预算在两种剪枝设置下仍保留初始方案，关闭剪枝时完成 56 项表达式优化，开启时从 53 增至 55。
 
-全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。快进同步远端 RocksDB 更新后，六个构建目标无需重建，10 个 CBO 验证运行文件的哈希一致。[验收记录](acceptance/artifacts/alignment/a6_selected_function_columns_v1/result.json)
+全量 CBO 通过 822/823 项，唯一失败为原 Q16 预算用例，0 项跳过。原 DISTINCT 第 431 行和 AVG 第 38 行的计划断言仍失败。快进同步远端 RocksDB 更新后，六个构建目标无需重建，10 个 CBO 验证运行文件的哈希一致。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_selected_function_columns_v1/result.json)

@@ -22,7 +22,7 @@ Task 6 尚未整体关闭：其余必要相关形态、原生重扫/物化及生
 
 ## 验证记录
 
-构建通过后，新用例在旧服务实际出现 48 处拒绝失败；接通后定向一项、16 组合通过。相邻原生统计、统计对/子请求、聚合、物理候选及搜索消费者共 **206 项通过、0 跳过，27 秒**，与定向计数重叠。验证前后 160 份源码/测试、7 份运行文件与 24 份参考身份一致，原有 43 份工作文件保持，定向格式及 diff 检查通过。见[结果](acceptance/artifacts/alignment/a5_4_outer_semi_statistics_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_outer_semi_statistics_v1/identity.json)。
+构建通过后，新用例在旧服务实际出现 48 处拒绝失败；接通后定向一项、16 组合通过。相邻原生统计、统计对/子请求、聚合、物理候选及搜索消费者共 **206 项通过、0 跳过，27 秒**，与定向计数重叠。验证前后 160 份源码/测试、7 份运行文件与 24 份参考身份一致，原有 43 份工作文件保持，定向格式及 diff 检查通过。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_semi_statistics_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_outer_semi_statistics_v1/identity.json)。
 
 未修改原生 helper、头文件、成本、调度或构造，不机械重跑完整 CBO、默认/配置及性能门；此前 613 项完整门属于其原验收纪元。
 

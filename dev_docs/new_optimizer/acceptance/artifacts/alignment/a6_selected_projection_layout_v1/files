@@ -1,6 +1,0 @@
-src/include/duckdb/execution/projection_plan.hpp
-src/execution/physical_plan/plan_projection.cpp
-src/optimizer/cbo/physical_candidate.cpp
-src/include/duckdb/optimizer/cbo/native_rule_fragment.hpp
-src/optimizer/cbo/native_rule_fragment.cpp
-test/optimizer/cbo_physical_candidates.cpp

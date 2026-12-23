@@ -1,6 +1,6 @@
 # A5：COUNT 统计规范化与公共聚合状态共享
 
-本切片补充 Task 8 的聚合统计准备，不关闭完整聚合族、Task 8 或 A6。最终验证及原始日志见[结果](acceptance/artifacts/alignment/a5_count_statistics_v1/result.json)。
+本切片补充 Task 8 的聚合统计准备，不关闭完整聚合族、Task 8 或 A6。最终验证及原始日志见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_count_statistics_v1/result.json)。
 
 ## 缺口与职责
 
@@ -30,4 +30,4 @@
 
 ## 远程集成
 
-首次 push 时远程增加 Rocks 节点默认策略和 Base 输入范围修复等提交，已正常合并。[集成核对](acceptance/artifacts/alignment/a5_count_statistics_v1/integration.json)记录 22 个变更路径；其中 MySQL program 测试属于单独禁用目标。当前 Rocks/program 开关均为 OFF，Ninja 活跃闭包不包含这些目标；合并前后 767/8/26 身份及原有工作保留检查完全一致，因此沿用本纪元验证，没有机械重建或声称运行这些独立后端门。
+首次 push 时远程增加 Rocks 节点默认策略和 Base 输入范围修复等提交，已正常合并。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_count_statistics_v1/integration.json)记录 22 个变更路径；其中 MySQL program 测试属于单独禁用目标。当前 Rocks/program 开关均为 OFF，Ninja 活跃闭包不包含这些目标；合并前后 767/8/26 身份及原有工作保留检查完全一致，因此沿用本纪元验证，没有机械重建或声称运行这些独立后端门。

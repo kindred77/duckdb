@@ -1,4 +1,0 @@
-test/optimizer/cbo_plan_selection.cpp
-src/include/duckdb/execution/aggregate_plan.hpp
-src/execution/physical_plan/plan_aggregate.cpp
-src/optimizer/cbo/physical_candidate.cpp

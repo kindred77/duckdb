@@ -8,7 +8,7 @@
 | 源顺序 | 0 | 1 | 0 |
 | 批次索引 | 1 | 0 | 0 |
 
-同一个 CostContext 给 CTE 根增加 12 字节读、12 字节写和 12 字节条件峰值。这些是模型估计。两种模式均未建立有数据的工作表，本次未测量交换峰值或复制字节。[可重放探针与结果](acceptance/artifacts/alignment/a6_cte_outer_pipeline_v1/manifest.json)
+同一个 CostContext 给 CTE 根增加 12 字节读、12 字节写和 12 字节条件峰值。这些是模型估计。两种模式均未建立有数据的工作表，本次未测量交换峰值或复制字节。[可重放探针与结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_outer_pipeline_v1/manifest.json)
 
 `PhysicalCTE::BuildPipelines` 在当前 Pipeline 中构建查询侧。CTE 扫描把该 Pipeline 交给 `CanUseExternalInput` 检查，判定消费方 sink、链上算子和批次合同。后续调度仍可因资源、依赖环或背压回退。冻结生产者属性和消费者计数相同的情况下，外层 sink 已足以改变运行模式，并且同一固定根下次执行时会重新判定。
 

@@ -10,4 +10,4 @@ Memo 的逻辑父边会传播直接子组的性质变化。规则应用及所属
 
 在原 300000 预算下，两种剪枝模式已打印与完整诊断一致的 215 条逻辑表达式和 1534 条规则触发记录。它们仍在物理搜索完成前耗尽预算，并返回同一个初始方案。
 
-全量 CBO 执行 820 项，819 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](acceptance/artifacts/alignment/a6_filter_child_properties_v1/result.json)
+全量 CBO 执行 820 项，819 项通过，唯一失败为原预算用例，0 项跳过。原 DISTINCT 文件 22 项通过，第 431 行失败。原 AVG 文件仍在第 38 行失败。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_child_properties_v1/result.json)

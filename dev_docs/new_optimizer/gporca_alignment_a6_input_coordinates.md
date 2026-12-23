@@ -1,6 +1,6 @@
 # 未变输入坐标与同组槽映射
 
-状态：本批实现及对应证据已验证；完整 A5/A6、Task 8–10 保持开放。见[验收记录](acceptance/artifacts/alignment/a6_input_coordinates_v1/result.json)。
+状态：本批实现及对应证据已验证；完整 A5/A6、Task 8–10 保持开放。见[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_input_coordinates_v1/result.json)。
 
 调用点计数覆盖全部预算类别，并与原695735工作完整闭包逐项吻合。适配层原先在输入绑定坐标未变时仍建哈希表并重写标量引用；物理属性路径也会重复计算原始组到自身的映射。现在把坐标一致性检查并入已有逐列类型校验，只有全部输入相同时跳过无效重绑定。首次出现差异时，先补齐前序恒等映射，再执行原歧义检查。布局恢复、CTE、实例重绑定、类型/collation、版本与中断保护保留。输出绑定仍逐列检查，不能仅凭算子名字或列数判相同。
 
@@ -12,4 +12,4 @@
 
 下一优先项的[探索生命周期源码核对](gporca_alignment_a6_exploration_lifecycle_audit.md)已完成：本地参考有显式晚到绑定收尾，当前全局版本重探索与其不同；实现与候选完整性验证仍待完成。必须同时保留 MEMO_VERSION 与动态 Promise 的全局重试语义、别名合并/父依赖传播及陈旧孩子闭包保护。其余全族/规则/入口、穷举/产品/资源和实际成本校准、完整提交树构建及最终整体审查继续按主计划推进。
 
-远程 `0e4ba13452d` 已无冲突合并，公共文件系统 ABI 变化后的382步单并发重建成功，温控未触发。合并后文件系统72项、定向45项、七份公共SQL默认及五配置全部通过；完整CBO749通过/1个原Q16预算失败/0跳过，191秒。DISTINCT仍为22通过/1个原431断言失败，AVG仍为原38断言失败；失败文件后续语句不冒称覆盖。源码20536项、运行输入10项稳定，原290份工作保持。该纪元不涵盖后来新增的远程存储测试，也不证明本地RocksDB平台门；完整A5/A6仍开放。详见[集成结果与原始日志](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。
+远程 `0e4ba13452d` 已无冲突合并，公共文件系统 ABI 变化后的382步单并发重建成功，温控未触发。合并后文件系统72项、定向45项、七份公共SQL默认及五配置全部通过；完整CBO749通过/1个原Q16预算失败/0跳过，191秒。DISTINCT仍为22通过/1个原431断言失败，AVG仍为原38断言失败；失败文件后续语句不冒称覆盖。源码20536项、运行输入10项稳定，原290份工作保持。该纪元不涵盖后来新增的远程存储测试，也不证明本地RocksDB平台门；完整A5/A6仍开放。详见[集成结果与原始日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。

@@ -31,7 +31,7 @@ CTE consumer 的源属性在优化期间来自选定 producer 和当前线程、
 
 ## 验证范围
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_parameters_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_parameters_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_parameters_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_parameters_v1/identity.json)。
 
 - 修正测试夹具后，初始行为测试复现两处失败：提取后改变线程或保序设置均未拒绝。
   同一源码上的三种模式对照已通过，确认没有靠修改原生模式来满足新的拒绝条件。

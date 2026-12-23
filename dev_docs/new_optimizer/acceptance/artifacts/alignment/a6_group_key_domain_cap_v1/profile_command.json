@@ -1,8 +1,0 @@
-[
-  "build/reldebug/duckdb",
-  "-batch",
-  "-bail",
-  "-json",
-  "-c",
-  "SET threads=1;\nSET debug_enable_cbo=true;\nSET debug_cbo_budget=300000;\nEXPLAIN (ANALYZE, FORMAT JSON) SELECT i % 8 FROM range(1000000) t(i) GROUP BY 1 LIMIT 5;\nEXPLAIN (ANALYZE, FORMAT JSON) SELECT i % 32 FROM range(500000) t(i) GROUP BY 1 LIMIT 7;\nCREATE TABLE prefix_skew AS SELECT CASE WHEN i < 180000 THEN 0 ELSE i % 16 END::BIGINT k FROM range(200000) t(i);\nSET perfect_ht_threshold=0;\nEXPLAIN (ANALYZE, FORMAT JSON) SELECT k FROM prefix_skew GROUP BY k LIMIT 5;\n"
-]

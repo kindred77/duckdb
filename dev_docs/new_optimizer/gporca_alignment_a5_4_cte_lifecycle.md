@@ -34,7 +34,7 @@ CTE 重新构造管线时重置执行状态和 consumer 注册状态，重新初
 
 ## 验证与边界
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_lifecycle_v1/identity.json)。
 最终 CTE 联动 17 项通过、0 跳过、8 秒，包含两项新测试及已有构造参数/物理属性/重优化/固定构造/提取测试。
 139 源码、7 运行文件、17 参考在验证前后相同，原有 43 份工作文件保留，范围格式和 diff 检查通过。
 相对上一构造参数切片，仅本测试源码及测试 bundle 改变，生产运行文件相同；

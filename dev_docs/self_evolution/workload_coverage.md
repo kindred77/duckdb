@@ -1,6 +1,6 @@
 # M5.3 后续验证 · YihuDB 专用负载覆盖率
 
-[专项入口](README.md) · [804 条计划检查](yihu_plans.csv) · [执行对照](yihu_runs.csv) · [测试驱动](../../test/selfevol/workload_coverage.cpp)
+[专项入口](README.md) · [804 条计划检查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/yihu_plans.csv) · [执行对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/yihu_runs.csv) · [测试驱动](../../test/selfevol/workload_coverage.cpp)
 
 **M5.3 基线在专用集上的可编译查询为 0/804。** 后续验证见 [M5.3D](m53d.md)。 M5.3 使用特定六列整数合取获得的加速无法直接推广。当前瓶颈出现在候选生成之前。维持默认关闭，本轮没有修改产品路径，也未实施 M5.4。
 
@@ -33,7 +33,7 @@
 
 ## 原始 Parquet 实跑
 
-[14 条定向对照](yihu_runs.csv)包括谓词下推、表达式比较、IN、HAVING、外连接、窗口和分组。每条先观察两次并维护，接着关闭画像，按原生、实验、实验、原生计时，最后另开画像验证路径。计时列为 Connection::Query 微秒，含规划和扫描，不含外部 Fetch。统计行数只取最后一次。执行测试检查成功状态与路径，不做全量结果对拍。
+[14 条定向对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/yihu_runs.csv)包括谓词下推、表达式比较、IN、HAVING、外连接、窗口和分组。每条先观察两次并维护，接着关闭画像，按原生、实验、实验、原生计时，最后另开画像验证路径。计时列为 Connection::Query 微秒，含规划和扫描，不含外部 Fetch。统计行数只取最后一次。执行测试检查成功状态与路径，不做全量结果对拍。
 
 - 14 条均执行成功，9 条实际进入残留 Filter，合计处理 375,360,413 行。所有维护状态为 1（COLD），所有专用执行行数为零。此处 COLD 的直接原因是没有可归并的合格图。
 - 每条分别取开、关两次的均值，再累加 14 条。关闭 19.558 秒，开启 19.674 秒，约 +0.59%。两个连接模式均执行原生代码，只有两次计时，不能把差额认作稳定开销。也没有计入前期画像成本。**本次无可归因的机器码加速。**
@@ -41,7 +41,7 @@
 
 ## 选题建议
 
-[单线程剖析](yihu_operators.csv)以同一构建、原生 planner 和原始 orders.parquet，设置 threads=1 和 enable_profiling='json'，逐条独立执行。分母为所有算子 timing 之和，非四线程墙钟。单次剖析用于定位热点，不用来预测可获得的加速比。
+[单线程剖析](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/yihu_operators.csv)以同一构建、原生 planner 和原始 orders.parquet，设置 threads=1 和 enable_profiling='json'，逐条独立执行。分母为所有算子 timing 之和，非四线程墙钟。单次剖析用于定位热点，不用来预测可获得的加速比。
 
 | 用例 | 原生 Filter 处理行数 | Filter 占算子累计时间 |
 |---|---:|---:|
@@ -57,4 +57,4 @@
 
 在仓库根目录启用 Parquet 与 M5.3 LLVM 测试包，沿用 [M5.3](m53.md) 的 run_tests 方式，选择 `cpp:yihudb_selfevol_tests:Self evolution YihuDB coverage`。先仅设环境变量 YIHUDB_COVERAGE_ROOT 为 C:/mywork/projects/cpp/yihudb，执行计划检查。再设 YIHUDB_COVERAGE_IDS 为 Q01,Q03,Q04,Q70,Q222,Q267,Q268,Q269,Q274,Q473,Q512,Q534,Q591,Q600 执行定向测试。未指定根目录时跳过外部数据测试。计划检查用例 12 项断言，执行用例 110 项，均通过。需额外核对输出 Y_PLAN、Y_ERROR 和 Y_RUN 记录数。
 
-[补充基准记录](tpc_coverage.csv)来自本轮较早的独立测试包。用 DuckDB 1.4.3 的 dbgen 与 dsdgen 分别生成 SF 0.1 并 EXPORT DATABASE 到 build/m53-tpch 和 build/m53-tpcds，使用仓库原查询，单线程、关闭自研 CBO，设置 YIHUDB_TPC_COVERAGE=1 运行 Self evolution workload coverage。TPC-H 22 条中 7 条、TPC-DS 99 条中 47 条有实际残留过滤行，均无可转换图或 LLVM 执行。共 121 条成功，732 项断言通过。标准基准与专用集分别统计。
+[补充基准记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/tpc_coverage.csv)来自本轮较早的独立测试包。用 DuckDB 1.4.3 的 dbgen 与 dsdgen 分别生成 SF 0.1 并 EXPORT DATABASE 到 build/m53-tpch 和 build/m53-tpcds，使用仓库原查询，单线程、关闭自研 CBO，设置 YIHUDB_TPC_COVERAGE=1 运行 Self evolution workload coverage。TPC-H 22 条中 7 条、TPC-DS 99 条中 47 条有实际残留过滤行，均无可转换图或 LLVM 执行。共 121 条成功，732 项断言通过。标准基准与专用集分别统计。

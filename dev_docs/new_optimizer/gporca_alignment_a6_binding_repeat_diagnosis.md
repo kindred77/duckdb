@@ -1,6 +1,6 @@
 # 绑定完成依赖与 Q16 预算诊断
 
-状态：**诊断完成，生产实现及验收未完成**。当前生产提交为 af9183a3a9f；原有五个映射过滤准备文件继续待完成。见[原始证据](acceptance/artifacts/alignment/a6_binding_repeat_diagnosis_v1/result.json)。本页不关闭 Task 8–10、A5 或 A6。
+状态：**诊断完成，生产实现及验收未完成**。当前生产提交为 af9183a3a9f；原有五个映射过滤准备文件继续待完成。见[原始证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_repeat_diagnosis_v1/result.json)。本页不关闭 Task 8–10、A5 或 A6。
 
 ## 已确认的重复工作
 

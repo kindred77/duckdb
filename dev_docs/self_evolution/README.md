@@ -73,13 +73,13 @@
 
 **重构前判断。** 当前产品与测试构建交叉，构图、观测、执行与发布职责散落，继续扩展会增加每次变更的影响面。先以 Filter 和 Projection 贯通两条可复验路径，再逐族迁移。以原 778 条 SQL、562 条历史全成本通过及 35 个维护族为回归参照，逐项保留差异与证据。下列结果均属重构前基线。
 
-**[窗口计算与受控维护](implementation_plan.md#窗口计算与受控维护)** 基线 c54070447ce，P0、P1 共 19 项已核验。正收益 562、去页脚 436，[编译目录](automatic_windows.csv) 33 族加[受控页解码](adaptive_pages.csv) 2 族，共 35 族。[页脚全准备费](footer_preparation.csv)降低 44.03%/39.95%。[160 条基线拒绝复核](window_review.csv)中 27 条转正。排除 CBO、P2。
+**[窗口计算与受控维护](implementation_plan.md#窗口计算与受控维护)** 基线 c54070447ce，P0、P1 共 19 项已核验。正收益 562、去页脚 436，[编译目录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv) 33 族加[受控页解码](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/adaptive_pages.csv) 2 族，共 35 族。[页脚全准备费](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/footer_preparation.csv)降低 44.03%/39.95%。[160 条基线拒绝复核](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/window_review.csv)中 27 条转正。排除 CBO、P2。
 
-**[计算融合与维护扩展](implementation_plan.md#计算融合与维护扩展)** 基线 a97281e10e9，19 项已核验，正收益 535、去页脚 409、[自动维护](automatic_windows.csv) 30 族，[排序全准备成本](rank_preparation.csv)降低 32.13% 和 31.52%，排除 CBO、P2。
+**[计算融合与维护扩展](implementation_plan.md#计算融合与维护扩展)** 基线 a97281e10e9，19 项已核验，正收益 535、去页脚 409、[自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv) 30 族，[排序全准备成本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/rank_preparation.csv)降低 32.13% 和 31.52%，排除 CBO、P2。
 
-**[数据页与计算区域扩展](implementation_plan.md#数据页与计算区域扩展)** 基线 dd3ea96a138，P0、P1 共 17 项已核验，排除 CBO、P2。[自动维护](automatic_windows.csv)达到 25 族。[同窗口准备全费](page_preparation.csv)降低 80.65%/80.67%。[31 条独立回测](page_backtest_fresh.csv)误发布 2 条、误拒绝 4 条，未调整准入门槛。
+**[数据页与计算区域扩展](implementation_plan.md#数据页与计算区域扩展)** 基线 dd3ea96a138，P0、P1 共 17 项已核验，排除 CBO、P2。[自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)达到 25 族。[同窗口准备全费](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/page_preparation.csv)降低 80.65%/80.67%。[31 条独立回测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/page_backtest_fresh.csv)误发布 2 条、误拒绝 4 条，未调整准入门槛。
 
-**[计算收益与自适应复用](implementation_plan.md#计算收益与自适应复用)** 本阶段 P0、P1 共 14 项已核验，排除 CBO 和 P2。[自动维护](automatic_windows.csv)达到 20 族，字符串排序用 1 GB 训练、4 GB 留出。代表族全准备成本降 40.91%/35.46%。[数据页回测](page_backtest.csv)47 条误发布 1 条，误拒绝 0 条。
+**[计算收益与自适应复用](implementation_plan.md#计算收益与自适应复用)** 本阶段 P0、P1 共 14 项已核验，排除 CBO 和 P2。[自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)达到 20 族，字符串排序用 1 GB 训练、4 GB 留出。代表族全准备成本降 40.91%/35.46%。[数据页回测](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/page_backtest.csv)47 条误发布 1 条，误拒绝 0 条。
 
 **[排序、覆盖与复用](implementation_plan.md#排序覆盖与复用)** P0 六项、P1 五项已核验，本轮排除 CBO。Q655、Q302 新方案收益未通过，保留原生。固定回测方向正确 76/80，绝对误差中位数 3744 µs。
 
@@ -87,17 +87,17 @@
 
 **[计算型连接短窗口 P0–P2](implementation_plan.md#计算型连接的短窗口收益计划)完成。** Q656、Q780 在原窗口双轮独担费用后转正，Q777 保持通过。Q593、Q562 仍未回本。见[五条原 SQL 的结果](implementation_plan.md#p2-验收结果)。小目录路径限显式实验。
 
-[778 条最新核账](stage_account.csv)完整结构 773（99.36%，含 77 条空源），统一实测 695、双轮命中 691、全成本通过 562（72.24%，559 份文本），去页脚累计 436。历史单列及未分类为零。
+[778 条最新核账](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/stage_account.csv)完整结构 773（99.36%，含 77 条空源），统一实测 695、双轮命中 691、全成本通过 562（72.24%，559 份文本），去页脚累计 436。历史单列及未分类为零。
 
 ### 以前阶段的验收记录
 
-**[收益与成本竞争阶段](implementation_plan.md#收益与成本竞争阶段)18 项验收通过。** [778 条逐条核账](stage_account.csv)中，完整结构 742（95.37%，含 76 条空源），统一实测 629，双轮命中 601，独担全成本通过 374（48.07%，372 份文本）。另计历史四条后为 378（48.59%，376 份文本）。只看行或谓词输入时为 559/531/278（含历史），其余增量来自同文件高频扫描准备复用，按页脚字节记命中。[实测热点](weighted_coverage.csv)限 356 条有画像的查询。
+**[收益与成本竞争阶段](implementation_plan.md#收益与成本竞争阶段)18 项验收通过。** [778 条逐条核账](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/stage_account.csv)中，完整结构 742（95.37%，含 76 条空源），统一实测 629，双轮命中 601，独担全成本通过 374（48.07%，372 份文本）。另计历史四条后为 378（48.59%，376 份文本）。只看行或谓词输入时为 559/531/278（含历史），其余增量来自同文件高频扫描准备复用，按页脚字节记命中。[实测热点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/weighted_coverage.csv)限 356 条有画像的查询。
 
-[16 族自动维护](automatic_windows.csv)覆盖 17 种形态。新增内联键、缓冲键和归并偏移，独立目录与准入，共用排序编译内核。FILTER 同形四版准备总成本降低 48.92%/48.96%，首次降低 26.95%/28.01%。[M5.4](cbo_windows.csv)保留显式集合过滤，已增测小目录连接、分组键投影和无分组聚合的局部竞争，默认关闭。[最终验收与复算](suboperator_coverage.md#收益与成本竞争阶段最终验收)。
+[16 族自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)覆盖 17 种形态。新增内联键、缓冲键和归并偏移，独立目录与准入，共用排序编译内核。FILTER 同形四版准备总成本降低 48.92%/48.96%，首次降低 26.95%/28.01%。[M5.4](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/cbo_windows.csv)保留显式集合过滤，已增测小目录连接、分组键投影和无分组聚合的局部竞争，默认关闭。[最终验收与复算](suboperator_coverage.md#收益与成本竞争阶段最终验收)。
 
-**[滚动专项全局验收通过](implementation_plan.md#专项滚动验收)。** 25 轮 76 项通过。[778 条逐条核账](query_status.csv)无未分类项。完整结构 665 → 742（95.37%，含 76 条源为空计划）。统一实测 230 → 559，其中双轮命中 526，全成本通过 273，另有历史四条，累计 277 个编号、275 份不同文本。其余 286 个正式拒绝、102 个初筛、77 个零工作、36 个无入口。
+**[滚动专项全局验收通过](implementation_plan.md#专项滚动验收)。** 25 轮 76 项通过。[778 条逐条核账](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/query_status.csv)无未分类项。完整结构 665 → 742（95.37%，含 76 条源为空计划）。统一实测 230 → 559，其中双轮命中 526，全成本通过 273，另有历史四条，累计 277 个编号、275 份不同文本。其余 286 个正式拒绝、102 个初筛、77 个零工作、36 个无入口。
 
-[八族九种形态的自动维护](automatic_windows.csv)在 18 个反序窗口通过真实训练、同版跨连接复用、评估及退役验证。见[全局验收与复算](suboperator_coverage.md#链比较校准与全局验收)。实验默认关闭，M5.4 暂缓。
+[八族九种形态的自动维护](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)在 18 个反序窗口通过真实训练、同版跨连接复用、评估及退役验证。见[全局验收与复算](suboperator_coverage.md#链比较校准与全局验收)。实验默认关闭，M5.4 暂缓。
 
 **[排序载荷与业务自动复用](implementation_plan.md#排序载荷与业务自动复用)七项已验收。** 从 242c73b5d2c 起，新增四条，累计全成本正收益 206 个编号（205 份文本）。Q54 自动训练后跨连接复用 Q236、Q318。沿用结构覆盖 665/778，统一账单实测 230 条，其中 202 条通过，另有历史四条。见[最终核验](suboperator_coverage.md#排序载荷最终核验)。
 
@@ -111,21 +111,21 @@
 
 **按[原验收条件](implementation_plan.md#未达标事项与验收条件)，P0、P1 的代表查询及复用已通过，P2 按逐计划证据通过。** [宽整数乘积比较](suboperator_coverage.md#有符号宽整数乘积比较)在 Q645 投影与 Q646 连接中复用同一版本，两轮四次执行合计净省 1.163 / 1.207 秒。独立缩窄 Q526 仍亏损，保留原生。
 
-[Suboperator 覆盖盘点](suboperator_coverage.md)在 778 份业务计划中确认 459 条有完整算子受限编译回执，另有 153 条完整扫描行谓词。原口径 **612/778（78.66%）**。另计 32 条 Top-N 边界谓词、2 条分组内归约、2 条连接内比较和 1 条 CASE 条件，按子计算去重为 **649/778（83.42%）**。Top-N 堆、排序、哈希表与连接链遍历仍为原生。[185 条复查明细](coverage_185.csv)列出剩余 129 条，其中 10 条有表扫描。计划覆盖不代表实际执行或提速。
+[Suboperator 覆盖盘点](suboperator_coverage.md)在 778 份业务计划中确认 459 条有完整算子受限编译回执，另有 153 条完整扫描行谓词。原口径 **612/778（78.66%）**。另计 32 条 Top-N 边界谓词、2 条分组内归约、2 条连接内比较和 1 条 CASE 条件，按子计算去重为 **649/778（83.42%）**。Top-N 堆、排序、哈希表与连接链遍历仍为原生。[185 条复查明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_185.csv)列出剩余 129 条，其中 10 条有表扫描。计划覆盖不代表实际执行或提速。
 
-**全成本验证** 累计 **27/778（3.47%）**。此前 8 条基础上，[字典扫描](suboperator_coverage.md#字典扫描准入30aba825c24-后)新增 5 条，[同列归约](suboperator_coverage.md#同列字典归约)、[DOUBLE 扫描](suboperator_coverage.md#平坦-double-阈值扫描)、[常量投影融合](suboperator_coverage.md#小整数集合过滤与常量投影融合)和[压缩分组键](suboperator_coverage.md#压缩-case-分组键)各新增 2 条，[字典极值](suboperator_coverage.md#字符串字典极值)新增 4 条，宽整数乘积比较新增 2 条。[逐项账单](benefit_admission.csv)按实际复用次数计算，Q220 单独承担成本两轮均亏损，未计入。仅显式实验有效。
+**全成本验证** 累计 **27/778（3.47%）**。此前 8 条基础上，[字典扫描](suboperator_coverage.md#字典扫描准入30aba825c24-后)新增 5 条，[同列归约](suboperator_coverage.md#同列字典归约)、[DOUBLE 扫描](suboperator_coverage.md#平坦-double-阈值扫描)、[常量投影融合](suboperator_coverage.md#小整数集合过滤与常量投影融合)和[压缩分组键](suboperator_coverage.md#压缩-case-分组键)各新增 2 条，[字典极值](suboperator_coverage.md#字符串字典极值)新增 4 条，宽整数乘积比较新增 2 条。[逐项账单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)按实际复用次数计算，Q220 单独承担成本两轮均亏损，未计入。仅显式实验有效。
 
-此前在显式实验中，按月截断 Q545、Q552 和 Top-N 双列边界 Q184、Q417 分别通过独立训练、同版跨查询复用与退役验收。两轮每组四次业务执行各净省 5.928 / 5.803 秒和 1.092 / 1.100 秒。[逐查询成本](benefit_admission.csv)按每条独立负担所有共享成本复算仍为正。连同 Q324、Q554、Q611、Q639，该批累计 8/778（1.03%）。默认路径不变。月份数字提取未通过，已撤回试验版。
+此前在显式实验中，按月截断 Q545、Q552 和 Top-N 双列边界 Q184、Q417 分别通过独立训练、同版跨查询复用与退役验收。两轮每组四次业务执行各净省 5.928 / 5.803 秒和 1.092 / 1.100 秒。[逐查询成本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_admission.csv)按每条独立负担所有共享成本复算仍为正。连同 Q324、Q554、Q611、Q639，该批累计 8/778（1.03%）。默认路径不变。月份数字提取未通过，已撤回试验版。
 
 ## 历史批次
 
 以下数字按当时的证据计算，当前累计值见上节。
 
-**535 条后 P0 至 P2** [收益筛查](benefit_screen.csv)的 12 条原 SQL 未新增准入。按本文链接的独立双轮证据，单条承担全部维护费用仍为正的下界为 Q324、Q554、Q611、Q639 共 4 条。扫描与聚合减少中间开销，专用扫描仍慢于原生。[243 条明细](coverage_243.csv)补记已有扫描 25 条，新增能力 33 条，含字符串比较、窄整数聚合、压缩及复杂投影。默认仍关闭。
+**535 条后 P0 至 P2** [收益筛查](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/benefit_screen.csv)的 12 条原 SQL 未新增准入。按本文链接的独立双轮证据，单条承担全部维护费用仍为正的下界为 Q324、Q554、Q611、Q639 共 4 条。扫描与聚合减少中间开销，专用扫描仍慢于原生。[243 条明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/coverage_243.csv)补记已有扫描 25 条，新增能力 33 条，含字符串比较、窄整数聚合、压缩及复杂投影。默认仍关闭。
 
-**上一轮 P0 至 P2** 直接写选择向量后 Q281、Q73 固定版耗时下降，仍慢于原生。星期提取在 3200 万行训练后通过显式准入，Q554 和 Q639 各复用两次，两轮净省 1.382、2.482 秒，400 万行训练仍拒绝。复合扫描、包含判断、HUGEINT 互转和多项更新从 322 条中[定向复核 99 条](expanded_coverage.csv)，新增 79 条。5 条原 SQL 通过差分，未扩大默认发布。
+**上一轮 P0 至 P2** 直接写选择向量后 Q281、Q73 固定版耗时下降，仍慢于原生。星期提取在 3200 万行训练后通过显式准入，Q554 和 Q639 各复用两次，两轮净省 1.382、2.482 秒，400 万行训练仍拒绝。复合扫描、包含判断、HUGEINT 互转和多项更新从 322 条中[定向复核 99 条](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/expanded_coverage.csv)，新增 79 条。5 条原 SQL 通过差分，未扩大默认发布。
 
-**[新增能力复用与准入](suboperator_coverage.md)** 三组共六条原始 SQL 验证了固定版本跨查询复用。Q559 → Q577 改为逐字典项计算后仍慢于原生，Q731 → Q732 工作量不足，Q281 → Q73 每条扫描一亿行无回退但耗时增长，均拒绝发布。详见[投影配对](region_reuse.csv)和[扫描回执](scan_coverage.csv)。
+**[新增能力复用与准入](suboperator_coverage.md)** 三组共六条原始 SQL 验证了固定版本跨查询复用。Q559 → Q577 改为逐字典项计算后仍慢于原生，Q731 → Q732 工作量不足，Q281 → Q73 每条扫描一亿行无回退但耗时增长，均拒绝发布。详见[投影配对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/region_reuse.csv)和[扫描回执](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/scan_coverage.csv)。
 
 **[P2 性能与 P3 覆盖](suboperator_coverage.md)** 七条原始业务 SQL 全结果复核中 Q554 两窗转正，Q658 仍在波动内，Q320 两窗异号，四条仍亏损。未增加发布项。扫描选择、多聚合、低基数分组及连接、Sequence 和 FSST 已做有界执行差分，保留显式实验入口。
 

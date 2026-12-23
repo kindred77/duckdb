@@ -40,7 +40,7 @@ control_build_01因误用旧MaterializedQueryResult类型失败，改为本仓�
 
 读控制B2单批中位7.676ms高于两A批约5.8ms，保留该差异。因没有直接读取代码变化，另用原8192行、三批dense后/删除前的持久Delta现场做READ_ONLY隔离：read_control_01四进程各2预热+8正常、结果与native oracle一致/冻结，单进程正常中位old5/4ms、new8/4ms（CLI精度1ms）。同一最终镜像两进程有不同档位，不能独占归因代码或虚称零波动；不以反复采样求绿覆盖它。受控NoOp中位改善及精确Native工作下降为本切片证据，读取控制/默认维护竞争仍独立跟踪。
 
-F:/db_test_data/storage_tuning_20261213/evidence/delta_write_work_20261216a保存baseline/control/candidate/final镜像、真实编译源/source_identity、原始失败/样本/summary/脚本与七次构建日志；[机器检查点](累计Delta写入工作量检查点.json)。普通128MiB/16倍公式和格式均未变，新128行7136107B仍拒绝；回退为移除逐字节相等的continue分支并把encoded Reservation作用域恢复到原解码块，无格式迁移。
+F:/db_test_data/storage_tuning_20261213/evidence/delta_write_work_20261216a保存baseline/control/candidate/final镜像、真实编译源/source_identity、原始失败/样本/summary/脚本与七次构建日志；[机器检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E7%B4%AF%E8%AE%A1Delta%E5%86%99%E5%85%A5%E5%B7%A5%E4%BD%9C%E9%87%8F%E6%A3%80%E6%9F%A5%E7%82%B9.json)。普通128MiB/16倍公式和格式均未变，新128行7136107B仍拒绝；回退为移除逐字节相等的continue分支并把encoded Reservation作用域恢复到原解码块，无格式迁移。
 
 推送前共享分支新增PK输出独立于可复用VectorCache的持有/三source竞争重放测试，以及CTE超大等长字符串每行独立heap定价、Memo cutoff/merge测试。已逐项审查，准备正常合并，公共CostCTEStorageBlock头必须真实重建；本机核心C++仍OFF，不能把远端Linux核验当本机。仅补本NoOp与PK/冻结/三source门及实际CTE/超block字符串SQL，不重跑本ABBA/容量/600秒，集成模块另存。
 

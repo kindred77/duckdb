@@ -1,6 +1,6 @@
 # 连续只读输入与 LLVM 双入口实验
 
-[专项入口](README.md) · [M0 对照](m0.md) · [432 条样本](m2_samples.csv)
+[专项入口](README.md) · [M0 对照](m0.md) · [432 条样本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/m2_samples.csv)
 
 ## 范围与结论
 

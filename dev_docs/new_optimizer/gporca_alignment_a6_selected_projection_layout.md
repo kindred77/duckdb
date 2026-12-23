@@ -10,4 +10,4 @@ CBO 与原生物理工厂共同检查输入、输出数量、同位置引用及�
 
 完整搜索诊断的九项对照一致，成本 DAG 差异为零，候选图保持 126 个组、215 个表达式。可选工作从 492261 降至 476389，减少的 15872 项均为生成工作。必需工作从 308518 降至 305212。原 300000 预算在两种剪枝模式下仍耗尽。
 
-原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入和 16 份参考一致，原有 290 项内容保留。其他原生统计、规则和成本准备的只读接口迁移及第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_selected_projection_layout_v1/result.json)
+原 DISTINCT 第 431 行和 AVG 第 38 行仍失败，失败后的语句未纳入覆盖。验证前后 20547 项源码、10 项运行输入和 16 份参考一致，原有 290 项内容保留。其他原生统计、规则和成本准备的只读接口迁移及第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_selected_projection_layout_v1/result.json)

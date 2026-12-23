@@ -1,6 +1,6 @@
 # 绑定完成依赖与原生过滤候选准备
 
-本切片关闭过滤准备组合中的重复匹配、局部暂停丢绑定及已成立 JOIN 条件残留问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_binding_checkpoints_v1/result.json)。此前[原型诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的工作量数字保留其历史身份。
+本切片关闭过滤准备组合中的重复匹配、局部暂停丢绑定及已成立 JOIN 条件残留问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_binding_checkpoints_v1/result.json)。此前[原型诊断](gporca_alignment_a6_binding_repeat_diagnosis.md)的工作量数字保留其历史身份。
 
 ## 框架与原生职责
 

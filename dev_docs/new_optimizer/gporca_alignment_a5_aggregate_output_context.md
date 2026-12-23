@@ -20,7 +20,7 @@
 
 四组完整空间检查使用测试专用 1000 万预算，不清零共享预算、不禁用其他规则、不放宽 COMPLETED 断言。实际工作量依次为 654158、654158、2017528、13011；对应 groups/expressions 为 299/299、299/299、612/612、20/20。先前 30 万和 200 万诊断停止保留为预算证据，不能据此声称默认预算完成全部探索，也没有修改生产额度。实际默认公共 SQL 与配置另行验证。搜索资源与剪枝/成本校准仍归 A6。
 
-实际来源及日志见[验收结果](acceptance/artifacts/alignment/a5_aggregate_output_context_v1/result.json)。生产改动后 22 个目标重建通过；定向/相邻 **57/57、0 跳过、13 秒**，完整 CBO **668/668、0 跳过、170 秒**；公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3，原冗余排序门 1/1。原 AVG 盈利性第 38 行、DISTINCT 两个计划断言仍失败（DISTINCT 21 通过/2 失败），后续语句不算已验证。原生列裁剪及聚合服务源码未变，沿用前一已发布切片的原生 24/206 范围证据，不机械重复无影响的默认测试。
+实际来源及日志见[验收结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_output_context_v1/result.json)。生产改动后 22 个目标重建通过；定向/相邻 **57/57、0 跳过、13 秒**，完整 CBO **668/668、0 跳过、170 秒**；公共 SQL 3/3，禁用优化器、warnings-as-errors、序列化配置各 3/3，原冗余排序门 1/1。原 AVG 盈利性第 38 行、DISTINCT 两个计划断言仍失败（DISTINCT 21 通过/2 失败），后续语句不算已验证。原生列裁剪及聚合服务源码未变，沿用前一已发布切片的原生 24/206 范围证据，不机械重复无影响的默认测试。
 
 802 份源码/测试、8 个运行文件和 26 份参考文件在各回归阶段前后一致，原有 43 份工作文件保留检查通过。格式检查通过。
 
@@ -30,4 +30,4 @@
 
 ## 远程集成
 
-首次 push 遇到远程存储提交前进，已正常合并，无冲突。[集成核对](acceptance/artifacts/alignment/a5_aggregate_output_context_v1/integration.json)记录 19 个 Rocks/测试/存储文档路径；后端与 programs 关闭且 Rocks 不在 Ninja 活跃闭包。合并前后 802/8/26 身份和原有 43 份文件保留检查完全一致，沿用本纪元验证；没有机械重建或声称运行独立后端测试。
+首次 push 遇到远程存储提交前进，已正常合并，无冲突。[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_output_context_v1/integration.json)记录 19 个 Rocks/测试/存储文档路径；后端与 programs 关闭且 Rocks 不在 Ninja 活跃闭包。合并前后 802/8/26 身份和原有 43 份文件保留检查完全一致，沿用本纪元验证；没有机械重建或声称运行独立后端测试。

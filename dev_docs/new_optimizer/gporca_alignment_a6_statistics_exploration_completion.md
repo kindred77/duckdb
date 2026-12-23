@@ -10,11 +10,11 @@
 
 第二个实际RED（前两个控制通过）：producer组仍存活而CTE定义被回滚或替换时，producer版本本身不足以证明解析关系有效；旧闭包错误保留EXPLORED，只观察到旧producer值7，未重读新producer值9，共四处断言失败。查询级来源索引现已改为同时持有producer与实际定义表达式，证明键及辅助版本包含定义所有者；修复后原控制验证重新探索并读取9，另以独立服务确认当前定义实际解析到新producer；最终三个控制均通过。133项相邻及完整791项结果如上，保留原门失败和未执行后缀。固定CostContext统计快照、实现/优化请求失效及独立提交树验收范围不因此改变。
 
-[本轮结果与原始证据](acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/result.json)记录两组实际RED、最终三个控制、133项相邻检查、精确791项八批完整门及Q16对照。局部验证中断后没有发布半个依赖记录，恢复额度后重新验证；动态Promise、全局读集、额外来源和规则/策略/外层限额继续保守重试。未取得完整应用证明时不把统计规则记为可跨无关变化复用的闭包。
+[本轮结果与原始证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/result.json)记录两组实际RED、最终三个控制、133项相邻检查、精确791项八批完整门及Q16对照。局部验证中断后没有发布半个依赖记录，恢复额度后重新验证；动态Promise、全局读集、额外来源和规则/策略/外层限额继续保守重试。未取得完整应用证明时不把统计规则记为可跨无关变化复用的闭包。
 
 Q16九项打印图/成本对照全部保持，已选子成本DAG差异为0，选定1666、成本162.991455078125。可选工作498772→492261，MATCH减少5592、CONTEXT减少919，其余四类不变；必需工作300207→308518，增加8311。不宣称壁钟提速或成本校准完成。原300000预算两种剪枝仍耗尽（outcome2、选定48、incumbent2024.4154854394662），原DISTINCT为22通过/431行失败，AVG为0通过/38行失败，失败后未执行的语句不计覆盖。
 
-完整门的SYSTEM SAMPLE失败为pushdown=true、预算1000000、1 PERCENT(system,42)的固定/原生行集不一致，仍在原4346行断言。该用例未向SearchEngine提供NativeRuleSearch，本切片的统计探索证明分支未进入；这不能证明故障原因或零间接影响。保留[本轮分流记录](acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/sample_failure_triage.json)、原失败及断言，不重试到通过。历史TopKey取消间歇失败同样未因本轮通过而关闭。
+完整门的SYSTEM SAMPLE失败为pushdown=true、预算1000000、1 PERCENT(system,42)的固定/原生行集不一致，仍在原4346行断言。该用例未向SearchEngine提供NativeRuleSearch，本切片的统计探索证明分支未进入；这不能证明故障原因或零间接影响。保留[本轮分流记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_exploration_completion_v1/sample_failure_triage.json)、原失败及断言，不重试到通过。历史TopKey取消间歇失败同样未因本轮通过而关闭。
 
 验证期间20543项源码、10运行文件和11参考身份保持一致，原有290项工作逐字保留，格式检查通过。各重负载串行、j1/两CPU、测试worker1/maxthreads2/retry0；每批先降温并确认实际低于65°C，连续两次5秒采样达到89°C则终止自有进程树。本纪元完整八批无热中止。
 
@@ -22,4 +22,4 @@ Q16九项打印图/成本对照全部保持，已选子成本DAG差异为0，选
 
 剩余探索闭包、归并/回滚和阶段的统一审计、原生性质接口及全族迁移继续按统一清单推进；此切片不代替固定CostContext生命周期、独立提交树验证或完整第1/2项关闭。
 
-实现提交`51ccf0452bf`。[远程集成核对](acceptance/artifacts/alignment/a6_statistics_exploration_completion_remote_integration_v1/result.json)正常合并`97291b73464`无冲突；变化仅为迁移文档/证据及Rocks扩展/CMake/测试。八项本切片源码、10运行文件、11参考及原290项内容保持，六运行目标预演无构建工作。完整791项与原门结果仍属于上述冻结纪元，未把此次合并写成完整重跑或独立提交树验收。
+实现提交`51ccf0452bf`。[远程集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_exploration_completion_remote_integration_v1/result.json)正常合并`97291b73464`无冲突；变化仅为迁移文档/证据及Rocks扩展/CMake/测试。八项本切片源码、10运行文件、11参考及原290项内容保持，六运行目标预演无构建工作。完整791项与原门结果仍属于上述冻结纪元，未把此次合并写成完整重跑或独立提交树验收。

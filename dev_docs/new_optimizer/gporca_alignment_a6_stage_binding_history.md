@@ -10,4 +10,4 @@ DuckDB 的 Group/Expression 探索状态此前已按阶段重新准备，但完�
 
 定向和相邻检查 95 项通过、0 跳过，覆盖规则、探索 Job、晚到闭包、阶段序列和产品阶段入口。另一条调度回归按新合同验证进入新阶段后重新检查两个绑定，累计回调从 2 增至 4，再次调度同阶段则复用完成状态。
 
-Q16 完整搜索的九项对照一致。可选工作为 366651，必需工作为 279241，前后一致。 原 300000 门在两种剪枝模式下均耗尽，搜索尚未完成。[运行结果](acceptance/artifacts/alignment/a6_stage_binding_history_v1/result.json)
+Q16 完整搜索的九项对照一致。可选工作为 366651，必需工作为 279241，前后一致。 原 300000 门在两种剪枝模式下均耗尽，搜索尚未完成。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_stage_binding_history_v1/result.json)

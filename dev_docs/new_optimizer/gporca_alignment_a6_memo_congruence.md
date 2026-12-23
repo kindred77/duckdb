@@ -1,12 +1,12 @@
 # Memo 合并后的活动表达式去重
 
-本切片已验证。范围是 Memo 同余重建与活动成员不变量，不关闭 Task 8–10、A5 或 A6。见[验收证据](acceptance/artifacts/alignment/a6_memo_congruence_v1/result.json)。
+本切片已验证。范围是 Memo 同余重建与活动成员不变量，不关闭 Task 8–10、A5 或 A6。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_congruence_v1/result.json)。
 
 ## 问题与参考
 
 子组合并后，原来不同的父表达式可能成为相同表达式。现有 RebuildExpressionIndex 只处理所属组不同的同余表达式；组已经相同的重复成员仍参与绑定、变换和实现枚举。
 
-对照本地 GPORCA 的 CMemo::FRehash 与 CGroup::MoveDuplicateGExpr：重建索引时将重复表达式移出活动列表，原对象保留。实际读取文件的 SHA-256 见[参考身份](acceptance/artifacts/alignment/a6_memo_congruence_v1/reference.json)，不将本地参考指纹当成上游版本证明。本切片未搬入 ORCA/GPOS 依赖。
+对照本地 GPORCA 的 CMemo::FRehash 与 CGroup::MoveDuplicateGExpr：重建索引时将重复表达式移出活动列表，原对象保留。实际读取文件的 SHA-256 见[参考身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_congruence_v1/reference.json)，不将本地参考指纹当成上游版本证明。本切片未搬入 ORCA/GPOS 依赖。
 
 ## 实现边界
 
@@ -31,4 +31,4 @@
 
 ## 远程集成
 
-功能提交 f5d3bfa5285 已与远程 dad724e375b 正常合并，无冲突。四项源码差异仅为未进入当前构建图的 RocksDB 实现/测试与未调用的 CI 脚本；两个拥有源码、10 项运行文件及其修改身份保持。725 项完整 CBO 属于功能验收纪元，不将未运行的 RocksDB 门计为通过。见[集成身份](acceptance/artifacts/alignment/a6_memo_congruence_v1/integration.json)。
+功能提交 f5d3bfa5285 已与远程 dad724e375b 正常合并，无冲突。四项源码差异仅为未进入当前构建图的 RocksDB 实现/测试与未调用的 CI 脚本；两个拥有源码、10 项运行文件及其修改身份保持。725 项完整 CBO 属于功能验收纪元，不将未运行的 RocksDB 门计为通过。见[集成身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_memo_congruence_v1/integration.json)。

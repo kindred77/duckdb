@@ -1,6 +1,6 @@
 # A0–A4 实施决定与适配边界
 
-状态：本阶段实施记录的全部 15 项决定，按发生顺序列出。当前验证见 [最终审计](gporca_alignment_a4_audit.md)；原始记录见 [历史决定原文](acceptance/artifacts/alignment/a4_completion_v1/rulings.json)。无 deferred Minor。表中代价限定验证范围，不是待授权事项。
+状态：本阶段实施记录的全部 15 项决定，按发生顺序列出。当前验证见 [最终审计](gporca_alignment_a4_audit.md)；原始记录见 [历史决定原文](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_completion_v1/rulings.json)。无 deferred Minor。表中代价限定验证范围，不是待授权事项。
 
 | 顺序 | 决定 | 代价或需保护的边界 |
 | --- | --- | --- |

@@ -2,7 +2,7 @@
 
 状态：**底层修正已通过分项回归，新增 Q16 完整搜索进展门仍失败**。基线 `b36227f08a1`。本切片不关闭 Task 8–10 或完整 A5/A6，不调整产品30万预算、成本系数、执行内核或生产规则集合。
 
-证据见[范围与结果](acceptance/artifacts/alignment/a6_scan_search_progress_v1/result.json)、[归档说明](acceptance/artifacts/alignment/a6_scan_search_progress_v1/README.md)及[验证阶段原始状态](acceptance/artifacts/alignment/a6_scan_search_progress_v1/validation_results.json)。完整验证中的已知失败保留非零状态，驱动结束不表示全绿。
+证据见[范围与结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_scan_search_progress_v1/result.json)、[归档说明](acceptance/artifacts/alignment/a6_scan_search_progress_v1/README.md)及[验证阶段原始状态](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_scan_search_progress_v1/validation_results.json)。完整验证中的已知失败保留非零状态，驱动结束不表示全绿。
 
 ## 实际缺口与修正
 
@@ -40,6 +40,6 @@
 
 ## 远程集成核对
 
-本切片提交 `30f39946de6` 后正常合并远程 `8f12f9fab05`，无冲突。新增源码输入仅为未配置的 Rocks 存储与测试；十个切片源码哈希、十个运行输入状态及原有用户工作均保持，归档哈希逐项通过。见[集成记录](acceptance/artifacts/alignment/a6_scan_search_progress_v1/integration.json)。未重跑合并后全量测试，705通过/1失败仍绑定上文原验证纪元。
+本切片提交 `30f39946de6` 后正常合并远程 `8f12f9fab05`，无冲突。新增源码输入仅为未配置的 Rocks 存储与测试；十个切片源码哈希、十个运行输入状态及原有用户工作均保持，归档哈希逐项通过。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_scan_search_progress_v1/integration.json)。未重跑合并后全量测试，705通过/1失败仍绑定上文原验证纪元。
 
 后续[绑定与回调开销审计](gporca_alignment_a6_filter_binding_audit.md)已将重点从笼统绑定乘积收窄到整片段处理与局部依赖边界；没有生产修复或新增完整通过门，Q16仍开放。

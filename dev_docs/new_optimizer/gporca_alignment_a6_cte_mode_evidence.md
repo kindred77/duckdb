@@ -8,7 +8,7 @@
 | 物化 | 0 / 0 / 2 | 3 | 24 / 24 | 24 |
 | 混合 | 1 / 0 / 1 | 3 | 24 / 24 | 24 |
 
-这说明直接转发支付了完整内容的物化搬运估计。工作表行数只证明是否保存了 producer 行，不能推算交换、消费者或整个查询的总峰值。九次重放均核对了固定根、结果、已解析消费者和工作表行数。本次未覆盖实际缓冲路径。探针对应 `3fa950fd7ff`，链接库哈希与前一验证纪元一致。随后快进合入的变更均为 Rocks 文件及存储文档，六个 CBO 相关目标的构建预检均无需重建。[探针和日志](acceptance/artifacts/alignment/a6_cte_mode_evidence_v1/manifest.json)
+这说明直接转发支付了完整内容的物化搬运估计。工作表行数只证明是否保存了 producer 行，不能推算交换、消费者或整个查询的总峰值。九次重放均核对了固定根、结果、已解析消费者和工作表行数。本次未覆盖实际缓冲路径。探针对应 `3fa950fd7ff`，链接库哈希与前一验证纪元一致。随后快进合入的变更均为 Rocks 文件及存储文档，六个 CBO 相关目标的构建预检均无需重建。[探针和日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_mode_evidence_v1/manifest.json)
 
 `NativeCTEParameters` 冻结线程、顺序、类型和 producer 能力，`CostOperation::CTE` 始终给 producer wrapper 加一次全量读写、阻塞启动成本和条件物化估计。消费者仍各自通过 scan 计费。实际模式在构建 Pipeline 时由 `CanUseExternalInput`、`CanStopSourceEarly`、源分区及批次条件决定，也受后续依赖修正和资源准入影响。现有 `CBO fixed CTE fanout reselects native modes when the memory budget changes` 已覆盖相同固定根在不同内存配置间切换。故只看 consumer 数、SQL 的 `AS MATERIALIZED` 或 producer 顺序均不足以证明模式。
 

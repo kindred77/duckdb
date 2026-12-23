@@ -67,7 +67,7 @@ search_finished 表示搜索调用已返回，预算停止或无方案也可以�
 - 空序列、非法/重复阶段 ID、后续非法规则、默认无效规则 ID、重复规则 ID 六类错误，均验证真实 cardinality 回调计数为 0，且未 seed、未完成搜索、未构造物理图。
 - 严格已知内存请求下局部 0 且无可行 seed，验证独立 STAGE_LIMIT_WITHOUT_PLAN、零工作、无物理图及准确错误。
 
-[结果](acceptance/artifacts/alignment/a5_5_product_stages_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_5_product_stages_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_product_stages_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_product_stages_v1/identity.json)。
 最终定向 **3/3、0 跳过、7 秒**，完整当前 CBO **602/602、0 跳过、142 秒**，计数重叠。
 本批改变实际产品默认阶段顺序及共同策略预检，影响所有 CBO 入口/规则/原生族，
 因此稳定后运行一次当前完整 CBO 门；不重复另跑已被覆盖的相邻门。完整 CBO 仍不能代替 A6 默认/配置和性能验收。

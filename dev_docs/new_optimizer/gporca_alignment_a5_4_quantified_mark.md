@@ -32,7 +32,7 @@
 - 模型独立检查 8 字节固定状态 + 16 字节主 hash 状态 + 96 字节计数状态 = 120 字节，自身下界一致；119 字节额度拒绝，零状态宽度、两类 spill 标志及 Nested Loop 描述拒绝。
 - 最终定向 6 项通过、0 跳过，包括 16 客户端组合的 48 次正常公共执行和两种选定 NDV 的成本控制。原生 any_all 与三个 MARK 关联 SQL 文件共 23 项通过、0 跳过；相邻 provider/cost/client/builder/statistics 等 104 项通过、0 跳过，计数重叠。
 
-完整当前 CBO **624/624、0 跳过、158 秒**通过；198 份相关源码/测试、7 份运行文件及 26 份参考在最终验证期间保持一致，原有 43 份工作文件保留。见[结果](acceptance/artifacts/alignment/a5_4_quantified_mark_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_quantified_mark_v1/identity.json)。该身份是实际核对范围，不是完整构建依赖闭包。
+完整当前 CBO **624/624、0 跳过、158 秒**通过；198 份相关源码/测试、7 份运行文件及 26 份参考在最终验证期间保持一致，原有 43 份工作文件保留。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_quantified_mark_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_quantified_mark_v1/identity.json)。该身份是实际核对范围，不是完整构建依赖闭包。
 
 本切片不关闭 Task 6 或 A5/A6。Task 6 仍需依据原始合同逐项核对相关服务、CTE、原生物化 owner 与实际重扫能力；全族/规则/入口迁移及旧接口退出归 Task 8，完整产品与配置、资源/语义及成本留出校准归 Task 9–10。不得将本切片的原生估计描述当作已校准的精确峰值或性能保证。
 

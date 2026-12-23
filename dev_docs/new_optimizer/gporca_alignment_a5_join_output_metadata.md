@@ -1,6 +1,6 @@
 # Join 输出统计与片段坐标适配
 
-本批提交 Comparison Join 的输出元数据桥接和片段坐标适配修正；**A5/A6、Task 8–10 继续开放，完整 CBO 不据此判绿**。见[验收记录](acceptance/artifacts/alignment/a5_join_output_metadata_v1/result.json)。此前暂存的三份 Join 源码/测试纳入本批，便于远程 review。
+本批提交 Comparison Join 的输出元数据桥接和片段坐标适配修正；**A5/A6、Task 8–10 继续开放，完整 CBO 不据此判绿**。见[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_join_output_metadata_v1/result.json)。此前暂存的三份 Join 源码/测试纳入本批，便于远程 review。
 
 原生 RelationStats 已持有部分 Join 输出的 NULL/范围事实，但 CBO 列统计侧表未接收。现与 Projection 共用类型及 collation 精确相等的复制路径；事实来自原生输出，不另造 JoinType 推导。NULL 扩展侧和 MARK 标记的不确定性保留。普通十种 JoinType 和既有 scoped current/baseline 矩阵验证侧表、缓存、零可选工作预算和 Memo 不变性；公共 SQL 验证 NULL、COUNT、DISTINCT、参数、重绑定及事务恢复。这些统计矩阵不宣称十种 Join 均完成全部物理/入口验收。
 
@@ -12,4 +12,4 @@
 
 验证绑定20536项源码和10项运行输入，原290份工作保持。本批纳入此前待提交的 Join 桥接，更完整元数据暴露的预算问题继续按原始失败记录跟进。下一步继续搜索开销、原 DISTINCT/AVG 成本门以及完整全族/规则/入口、产品和资源验收。完整提交树构建与最终整体审查尚未完成。
 
-推送时远程已更新至 `92613a91bda`，已无冲突合并 RocksDB 自动维护与宿主内存硬水位检查；9份源码差异均归远程存储/测试路径，当前CBO构建目标无需重编，10项运行输入字节不变。合并后61项片段、Join统计、规则/生命周期及公共SQL回归通过，原290份工作保留。见[集成记录](acceptance/artifacts/alignment/a5_join_output_metadata_remote_integration_v1/result.json)；此前完整CBO及默认/五配置保留各自验证纪元，本机未据此验收远程RocksDB平台范围。
+推送时远程已更新至 `92613a91bda`，已无冲突合并 RocksDB 自动维护与宿主内存硬水位检查；9份源码差异均归远程存储/测试路径，当前CBO构建目标无需重编，10项运行输入字节不变。合并后61项片段、Join统计、规则/生命周期及公共SQL回归通过，原290份工作保留。见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_join_output_metadata_remote_integration_v1/result.json)；此前完整CBO及默认/五配置保留各自验证纪元，本机未据此验收远程RocksDB平台范围。

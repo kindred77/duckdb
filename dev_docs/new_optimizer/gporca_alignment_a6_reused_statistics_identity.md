@@ -1,6 +1,6 @@
 # CostContext 已有固定统计对的身份复验
 
-状态：本切片已实现并通过所列验证，第1–6项整体仍开放。[结果及原始材料](acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)。
+状态：本切片已实现并通过所列验证，第1–6项整体仍开放。[结果及原始材料](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_reused_statistics_identity_v1/result.json)。
 
 GPORCA CCostContext 的统计归属其组和优化上下文；DuckDB适配显式携带查询、事务、参数、Memo版本及组身份。此前复用分支只核对请求键与提供者版本，并检查帧的组依赖仍有效，遗漏帧自身版本/组与请求键的一致性。两侧current/baseline分别覆盖session、transaction、query、parameters、memo及另一有效组，原代码12处均未拒绝。
 
@@ -10,4 +10,4 @@ GPORCA CCostContext 的统计归属其组和优化上下文；DuckDB适配显式
 
 最终48项定向通过，覆盖12组非法身份拒绝、恢复原帧后正常复用及完整统计合同；完整CBO765通过/1个原Q16失败/0跳过、170秒。原Q16预算300000和两种剪枝断言保持；原DISTINCT第431行、AVG第38行及未运行后缀继续开放，本切片未重复对应SQL门。20537源码、10运行文件及3份参考在验证期间一致，原290份工作逐字节保留。格式及源码差异检查通过，混合工作区不代替独立提交树门。
 
-远程并发集成：正常无冲突合入截至d6e63cf521b的9个存储文档/证据/测试文件，3项源码差异均为RocksDB测试；未重叠本切片或原290份工作。六目标预演无需重建，2项实现输入、10运行文件及3份参考未变；合并后13项定向通过。完整765/1数字保留原纪元，见[集成记录](acceptance/artifacts/alignment/a6_reused_statistics_identity_remote_integration_v1/result.json)。
+远程并发集成：正常无冲突合入截至d6e63cf521b的9个存储文档/证据/测试文件，3项源码差异均为RocksDB测试；未重叠本切片或原290份工作。六目标预演无需重建，2项实现输入、10运行文件及3份参考未变；合并后13项定向通过。完整765/1数字保留原纪元，见[集成记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_reused_statistics_identity_remote_integration_v1/result.json)。

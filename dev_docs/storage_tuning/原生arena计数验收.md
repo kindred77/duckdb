@@ -22,7 +22,7 @@ arena_count_before_narrow_01/after_narrow_01均33记录/65字段/4源记录，�
 
 arena_count_operations_01的474条PK/写入记录、全值/类型/旧视图/重开及冻结通过。不以两个控制进程代表全部关键路径对齐、冷态、跨平台或长期容量验收。
 
-输入/二进制/cache及原始证据：F:/db_test_data/storage_tuning_20261213/evidence/arena_count_before_20261215a、arena_count_red_20261215a、arena_count_after_20261215a。新旧全量模块保持各自身份，小摘要见[检查点](原生arena计数检查点.json)。
+输入/二进制/cache及原始证据：F:/db_test_data/storage_tuning_20261213/evidence/arena_count_before_20261215a、arena_count_red_20261215a、arena_count_after_20261215a。新旧全量模块保持各自身份，小摘要见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E5%8E%9F%E7%94%9Farena%E8%AE%A1%E6%95%B0%E6%A3%80%E6%9F%A5%E7%82%B9.json)。
 
 共享远端新增9b1beb7cad8/74ef5088fbc：已审查external hash aggregate成本的merge key、重复状态combine/init、强制导入工作及DebugForceExternal规划捕获；只涉及CBO成本和公共CostAggregateStateWork头。正常合并后六目标真实重建公共头闭包，补原生source/统计/early-staged、arena门及小型强制external分组SQL；不重复本次资源RED、原22项或旧性能矩阵。合并验证待记录。
 

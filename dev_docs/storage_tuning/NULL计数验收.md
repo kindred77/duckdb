@@ -1,6 +1,6 @@
 # NULL位图按字计数验收
 
-2026-12-14。P1/T3当前格式内codec切片通过局部验收，整体P0/P1/P2继续active。见[检查点](NULL计数检查点.json)、[实施方案](实施方案.md)。
+2026-12-14。P1/T3当前格式内codec切片通过局部验收，整体P0/P1/P2继续active。见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/NULL%E8%AE%A1%E6%95%B0%E6%A3%80%E6%9F%A5%E7%82%B9.json)、[实施方案](实施方案.md)。
 
 最新主线窄投影画像supply_remaining_current_01通过：数值/文本ReadData28.111/54.280ms，认证10.517/22.671ms，解码4.410/10.053ms；版本Order初始化仅0.842/0.821ms。认证继续原生mbedtls SHA256，本片没有新增provider、改算法或省校验。
 

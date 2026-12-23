@@ -1,2 +1,0 @@
-src/optimizer/cbo/physical_candidate.cpp
-test/optimizer/cbo_physical_candidates.cpp

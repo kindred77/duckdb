@@ -24,10 +24,10 @@ Q16稳定源码诊断：9项打印候选/成本对照保持，成本DAG差异0�
 
 公共规则上下文及查询服务接线改变，定向不能覆盖所有族的组合，因此按冻结的784项精确清单执行8个不重叠批次，批间降温，保留原用例及断言；此前纪元779/1不冒充本轮结果。
 
-最终784项完整清单分批执行为783通过、1个原Q16预算失败、0跳过；每批精确集合及原始日志均保留。原生压缩、分区及相关统计控制继续通过；既有TopKey取消间歇失败和SYSTEM SAMPLE不稳定问题不因本轮通过关闭。原DISTINCT/AVG计划门及失败后未执行语句仍保留，未修改成本权重、原断言或默认开关。完整[验收证据](acceptance/artifacts/alignment/a6_rule_statistics_service_v1/result.json)绑定本轮源码与运行输入；不替代独立提交树验收。
+最终784项完整清单分批执行为783通过、1个原Q16预算失败、0跳过；每批精确集合及原始日志均保留。原生压缩、分区及相关统计控制继续通过；既有TopKey取消间歇失败和SYSTEM SAMPLE不稳定问题不因本轮通过关闭。原DISTINCT/AVG计划门及失败后未执行语句仍保留，未修改成本权重、原断言或默认开关。完整[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_rule_statistics_service_v1/result.json)绑定本轮源码与运行输入；不替代独立提交树验收。
 
 最终验证前后20543项源码、10项运行输入和9项参考保持一致，原290份工作保持；格式及115项证据清单哈希核对通过。原DISTINCT为22通过/第431行失败，AVG仍第38行失败，后续未执行语句不计覆盖。
 
-远程集成：正常合并f0578cb8538，无冲突。源码变化为7份RocksDB源码/测试和共享头中静态方法声明的访问级别调整，统计服务本批8份源码保持；12个相关目标重建后27项定向通过。新链接Q16探针的9项打印图/成本对照全部保持，成本DAG差异0，工作分项未变；6个运行输入重链接变化已分别登记。完整784项数字保留合并前纪元，不作为合并后重跑。见[集成证据](acceptance/artifacts/alignment/a6_rule_statistics_service_remote_integration_v1/result.json)。
+远程集成：正常合并f0578cb8538，无冲突。源码变化为7份RocksDB源码/测试和共享头中静态方法声明的访问级别调整，统计服务本批8份源码保持；12个相关目标重建后27项定向通过。新链接Q16探针的9项打印图/成本对照全部保持，成本DAG差异0，工作分项未变；6个运行输入重链接变化已分别登记。完整784项数字保留合并前纪元，不作为合并后重跑。见[集成证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_rule_statistics_service_remote_integration_v1/result.json)。
 
-随后远程ee235bcd067仅新增RocksDB字符串写入校验及测试和迁移文档，正常合并无冲突；本批CBO输入、10项运行文件及9项参考保持，原290份工作保持。不重复构建或将此前27项和Q16结果改称重跑，见[后续集成核对](acceptance/artifacts/alignment/a6_rule_statistics_service_remote_integration_v1/second_remote_result.json)。
+随后远程ee235bcd067仅新增RocksDB字符串写入校验及测试和迁移文档，正常合并无冲突；本批CBO输入、10项运行文件及9项参考保持，原290份工作保持。不重复构建或将此前27项和Q16结果改称重跑，见[后续集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_rule_statistics_service_remote_integration_v1/second_remote_result.json)。

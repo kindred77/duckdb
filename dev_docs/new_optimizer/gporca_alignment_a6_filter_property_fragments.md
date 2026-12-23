@@ -1,6 +1,6 @@
 # 原生过滤性质的只读片段复用
 
-本切片仅关闭同一 Memo 版本内重复复制性质查询片段的问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_filter_property_fragments_v1/result.json)。
+本切片仅关闭同一 Memo 版本内重复复制性质查询片段的问题。完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_property_fragments_v1/result.json)。
 
 ## 问题与实现
 
@@ -8,7 +8,7 @@
 
 NativeFilterProperties 现在拥有按原始 group 与表达式 ID 索引的片段，只在同一 Memo 版本内复用，版本改变时清空。原始 group 保留别名槽坐标；各个性质对象独立拥有缓存。冷构造和热查询均消耗实际工作额度，失败或不完整的复制不进入缓存。
 
-复用仅限该类内部的性质读路径；原生推导算法、逻辑候选、预算、规则、成本与固定物理构造不变。没有跨版本或全局缓存，也不缓存蕴含查询的真假结果。实际读取的原生只读算法/适配器文件见[源码指纹](acceptance/artifacts/alignment/a6_filter_property_fragments_v1/reference.json)。
+复用仅限该类内部的性质读路径；原生推导算法、逻辑候选、预算、规则、成本与固定物理构造不变。没有跨版本或全局缓存，也不缓存蕴含查询的真假结果。实际读取的原生只读算法/适配器文件见[源码指纹](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_property_fragments_v1/reference.json)。
 
 ## 验证
 

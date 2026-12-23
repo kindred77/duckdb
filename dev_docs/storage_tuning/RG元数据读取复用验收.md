@@ -39,7 +39,7 @@ A/B源、六模块/cache和两driver分别归档rg_manifest_get_before_20261215a
 
 正常q0 rewritten：A1/A2 79.549/79.773ms，B1/B2 77.397/77.877ms；clean q0 A73.577/71.219、B70.892/71.887，clean非PK q2 A60.136/58.600、B59.562/59.968ms，说明不能统一报所有SQL固定倍数。clean q6：B2/A2 Rocks87.138/85.929、Native40.727/40.373ms，原始变慢保留；q7的B1抬升伴Native控制抬升，B2回到90.034（A2 90.525）ms；sparse q7 B1 94.104、B2 90.053，A90.136/90.585；dense q6从A1 92.556逐步至A2 99.427ms，B94.217/97.823且Native末段同向。未看到可独立于控制/时间漂移、归因到本补丁的稳定回退，不删除任何控制，也不以单个正常窗口推断优化倍数。
 
-整run采样WS峰值A525.43–552.14MiB、B535.74–590.75MiB，区间重叠，B1高值及所有样本保留；含准备/oracle/两后端，不作单查询或产品内存上界。原Node/事务/metadata/native budgets均未改变，没有新缓存容量。完整40组SQL medians、work_control、summary及精确身份位于F盘after归档，仓库[检查点](RG元数据读取复用检查点.json)保留小摘要。无需机械重复ABBA；后续源码机制/矛盾/发布覆盖再补对应范围。
+整run采样WS峰值A525.43–552.14MiB、B535.74–590.75MiB，区间重叠，B1高值及所有样本保留；含准备/oracle/两后端，不作单查询或产品内存上界。原Node/事务/metadata/native budgets均未改变，没有新缓存容量。完整40组SQL medians、work_control、summary及精确身份位于F盘after归档，仓库[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/RG%E5%85%83%E6%95%B0%E6%8D%AE%E8%AF%BB%E5%8F%96%E5%A4%8D%E7%94%A8%E6%A3%80%E6%9F%A5%E7%82%B9.json)保留小摘要。无需机械重复ABBA；后续源码机制/矛盾/发布覆盖再补对应范围。
 
 剩余：P1逐页范围访问、Base认证/解码和持续DML的计划/工作量成本；P0长期稳定/有界容量、P2 PK/写入维护继续。原T4职责待确认及T6延期不变，不改变格式、原模型或提交保护。
 

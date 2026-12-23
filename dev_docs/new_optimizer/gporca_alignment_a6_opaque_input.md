@@ -1,6 +1,6 @@
 # Task 8 / A6：不透明片段输入的语义边界
 
-状态：**布局载体修复已验证；过滤规则局部化、Q16完成门与完整A5/A6继续开放**。基线`33717a1a402`；见[结果及身份](acceptance/artifacts/alignment/a6_opaque_input_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_opaque_input_v1/README.md)。
+状态：**布局载体修复已验证；过滤规则局部化、Q16完成门与完整A5/A6继续开放**。基线`33717a1a402`；见[结果及身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_opaque_input_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_opaque_input_v1/README.md)。
 
 ## 实际问题及修复
 
@@ -30,7 +30,7 @@ NativeRuleFragment原先将不透明Memo子组变成LogicalEmptyResult以提供�
 
 ## 发布集成
 
-功能提交`52310e838bf`后正常合并远程`ee9cda51813`，无冲突。源码增量仅为未配置的Rocks存储与测试；本切片两项源码、十个配置运行输入的状态及原有用户工作保持，活跃CBO与配置构建输入不变。见[集成身份](acceptance/artifacts/alignment/a6_opaque_input_v1/integration.json)。未为未配置扩展重复构建/测试，上文710/1继续绑定原验证纪元。
+功能提交`52310e838bf`后正常合并远程`ee9cda51813`，无冲突。源码增量仅为未配置的Rocks存储与测试；本切片两项源码、十个配置运行输入的状态及原有用户工作保持，活跃CBO与配置构建输入不变。见[集成身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_opaque_input_v1/integration.json)。未为未配置扩展重复构建/测试，上文710/1继续绑定原验证纪元。
 
 ## 后续接入检查点
 

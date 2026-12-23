@@ -1,6 +1,6 @@
 # A5.1c：其余实现与入口审计
 
-状态：**Task 3 / A5.1 已验收**。[最终证据](acceptance/artifacts/alignment/a5_1_task3_closure_v1/result.json)绑定当前源码和运行身份，稳定完整 `[cbo]` 为 **527 通过、0 跳过**，包含匹配的 C++ 与 CBO SQL 用例。以下切片记录保留当时的验收范围，最终状态以本节和下方逐项审计为准。
+状态：**Task 3 / A5.1 已验收**。[最终证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_task3_closure_v1/result.json)绑定当前源码和运行身份，稳定完整 `[cbo]` 为 **527 通过、0 跳过**，包含匹配的 C++ 与 CBO SQL 用例。以下切片记录保留当时的验收范围，最终状态以本节和下方逐项审计为准。
 
 本项覆盖当前 26 个候选工厂实现、ORDER enforcer 与 3 个固定语句包装的统计/定价合同。该计数不替代 S5/S6 全产品矩阵；相关/CTE、全族/规则/入口迁移及 A6 完整产品、配置、资源和性能门继续按 Task 4–10 推进。不得把工厂未枚举的入口归为永久不支持。
 
@@ -32,18 +32,18 @@
 
 最终验证范围在启动前登记于专项 ledger：新增 Window 回归与固定图重复执行；Window 来源/分区/范围/入口，通用候选、共用函数元数据与受影响聚合检查，计划抽取和完整统计 frontier。该切片不重复整个 CBO 或默认/配置/性能门；这些门仍按稳定检查点和 A6 计划执行。
 
-本切片验证结果：[记录](acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。新增回归 1 项（八组合）、相邻 53 项，共 **54 项通过、0 跳过**；固定图每组合执行两次。74 个源码、7 个运行文件在声明范围内身份稳定，原有 43 个路径未变；构建温度峰值 72.0°C，无温控中断。
+本切片验证结果：[记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_window_cost_v1/result.json)。新增回归 1 项（八组合）、相邻 53 项，共 **54 项通过、0 跳过**；固定图每组合执行两次。74 个源码、7 个运行文件在声明范围内身份稳定，原有 43 个路径未变；构建温度峰值 72.0°C，无温控中断。
 
 ## TopKey 切片
 
-[结果](acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。真实 5001 行、50% BERNOULLI 的单来源，以及两个该来源的 UNION ALL，分别在零/正常预算下验证。完整配对计划保留 2500.5/5001 的成本估计和原生计划基数 2500/5001；从禁用 TopKey 优化的 SQL 获取完整结果 oracle，固定图每组合执行两次。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_topkey_cost_v1/result.json)。真实 5001 行、50% BERNOULLI 的单来源，以及两个该来源的 UNION ALL，分别在零/正常预算下验证。完整配对计划保留 2500.5/5001 的成本估计和原生计划基数 2500/5001；从禁用 TopKey 优化的 SQL 获取完整结果 oracle，固定图每组合执行两次。
 
 原代码四组合观察到 26 个失败检查，修复后新增 1 项和相邻 66 项通过、0 跳过。相邻范围含现有 TopKey key/source 矩阵、配对状态、内存、规则、取消恢复及通用候选/抽取检查。统一服务消费完整父/子统计对；四种缺失统计成员均被拒绝。多来源 key 状态仍由原生容量服务计算。删除原 68 行 `FinalizeSelectedRows`，不保留第二条行数专用定价通路。
 
 
 ## Sample 配方切片
 
-[结果](acceptance/artifacts/alignment/a5_1_sample_hint_v1/result.json)。六形态 × 两种预算共十二组合：Bernoulli/System/Reservoir 百分比、融合 System 扫描、嵌套百分比及小数输入后的 System 行采样。原代码只有 14 个输出配方基数检查失败；采样程序、采样率和固定执行检查已通过。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_sample_hint_v1/result.json)。六形态 × 两种预算共十二组合：Bernoulli/System/Reservoir 百分比、融合 System 扫描、嵌套百分比及小数输入后的 System 行采样。原代码只有 14 个输出配方基数检查失败；采样程序、采样率和固定执行检查已通过。
 
 最终配方改用完整输出快照的 `GetCardinalityForPlan`，移除无用成本行数局部变量。原生采样程序仍消费原始选定树的 `EstimateCardinality`，不以成本点估计替换：回归独立检查输入基数 5/2，System 行上限 1 与采样率 0.5。成本保留 2.5/1.25，配方使用原生整数 2/1；含 NULL 的固定 CBO 图每组合执行两次，与原生物理生成器的结果一致。
 
@@ -51,7 +51,7 @@
 
 ## UNNEST 扫描来源切片
 
-[结果](acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。原生扫描已返回 LIST 总长度，但 `ExtractGetStats` 只保存 base_stats/value_bounds，导致现有 UNNEST 服务读不到 list_stats。本切片仅把同一份已复制的 LIST_STATS 接入关系列统计，继续使用原生 `DeriveListStats`、`ScaleListStats` 和 `ExtractUnnestStats`。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_unnest_source_v1/result.json)。原生扫描已返回 LIST 总长度，但 `ExtractGetStats` 只保存 base_stats/value_bounds，导致现有 UNNEST 服务读不到 list_stats。本切片仅把同一份已复制的 LIST_STATS 接入关系列统计，继续使用原生 `DeriveListStats`、`ScaleListStats` 和 `ExtractUnnestStats`。
 
 八形态 × 两预算覆盖已知总长度、Sample 保守保留、CROSS 行复制、list_sort、缺失列统计、过滤、NULL/空列表及更新后的累计统计。首次失败含两个未接纳的 table-in-out 夹具；改用实际两行表保留 CROSS 验证后，原代码有 **84 个行为失败检查、无入口异常**。修复后十六组合固定原生图各执行两次，完整结果与 SQL oracle 一致。
 
@@ -61,7 +61,7 @@
 
 ## 分区聚合的元数据资格切片
 
-[结果](acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。原 `Build` 在原生函数统计准备前调用 `CanUsePartitionedAggregate`，按未准备函数的可选 clustered-update 回调提前丢弃候选。合法的原生 COUNT 保留普通更新内核、缺少可选 clustered 内核时，非 NULL 列统计仍可经实际 `CountPropagateStats` 改写为具备该内核的 COUNT(*)；提前检查遮蔽了这条路径。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_1_partitioned_metadata_v1/result.json)。原 `Build` 在原生函数统计准备前调用 `CanUsePartitionedAggregate`，按未准备函数的可选 clustered-update 回调提前丢弃候选。合法的原生 COUNT 保留普通更新内核、缺少可选 clustered 内核时，非 NULL 列统计仍可经实际 `CountPropagateStats` 改写为具备该内核的 COUNT(*)；提前检查遮蔽了这条路径。
 
 八组合使用真实分区源，覆盖列下推开关、非 NULL/未知列统计和零/正常预算。修正测试源非下推的全列初始化后，原代码复现 10 个行为失败检查，无入口异常。移除重复的早期复制、排序绑定和资格门，保持原分区键请求；资格仍由公共 `PrepareAggregateCost` 在原生元数据准备后最终校验。未知列统计下缺少内核的方案继续被拒绝，不发布分区聚合成本记录。
 

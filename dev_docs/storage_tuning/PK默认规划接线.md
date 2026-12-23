@@ -36,4 +36,4 @@ RED pk_rbo_red_01：默认RBO命中报告full，与新增pk_lookup期望不符�
 
 nested_cli_01首版预期以空单元格代表NULL，当前CLI实际显示字面NULL，六项均由此失败；逐格确认除此之外完全相同，保留原run/spec，另存正确NULL合同spec后新run复验通过，没有修改产品。原生probe计数/核心C++开关仍OFF，此实际SQL门只证明值/类型，不证明CSE工作量收益。
 
-最终模块/源码独立归档cse_merged，构建日志build_logs，机器检查点见[本地索引](PK默认规划接线检查点.json)。前述正常ABBA仍对应pre_merge身份；不以最终链接变化重复同档性能，未新增性能结论。P0/P1/P2其余未决仍按实施方案活跃。
+最终模块/源码独立归档cse_merged，构建日志build_logs，机器检查点见[本地索引](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/PK%E9%BB%98%E8%AE%A4%E8%A7%84%E5%88%92%E6%8E%A5%E7%BA%BF%E6%A3%80%E6%9F%A5%E7%82%B9.json)。前述正常ABBA仍对应pre_merge身份；不以最终链接变化重复同档性能，未新增性能结论。P0/P1/P2其余未决仍按实施方案活跃。

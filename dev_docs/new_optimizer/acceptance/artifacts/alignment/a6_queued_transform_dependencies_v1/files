@@ -1,2 +1,0 @@
-test/optimizer/cbo_rules.cpp
-src/optimizer/cbo/memo_search.cpp

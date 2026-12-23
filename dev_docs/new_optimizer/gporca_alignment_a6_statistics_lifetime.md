@@ -1,6 +1,6 @@
 # 原生统计的组依赖、所有权与固定帧来源
 
-状态：本切片已实现并完成下列验证；完整第1–6项及原Q16/DISTINCT/AVG门仍开放。[结果与原始材料](acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)。
+状态：本切片已实现并完成下列验证；完整第1–6项及原Q16/DISTINCT/AVG门仍开放。[结果与原始材料](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_lifetime_v1/result.json)。
 
 对照本地GPORCA `CGroup::FResetStats` 的组别名/可达输入检查、`PstatsRecursiveDerive` 的组统计复用，以及 `CExpressionHandle`/`CCostContext` 的固定子统计所有权，保留DuckDB原生估计器、查询/Catalog/事务检查及公开Memo版本。组负责逻辑依赖生命周期，查询级提供者保管原生统计数据，固定方案独立冻结current/baseline；不把原生Context/Catalog依赖搬进Memo。此前CTE登记的原子发布修复已独立提交，不重复计为本次根因关闭。
 
@@ -18,4 +18,4 @@
 
 本次是混合工作区验证，不代替独立提交树门。来源登记仍扫描全Memo；完整原生适配、探索闭包、统计/属性统一读取、CTE模式、工作量校准、全族迁移及完整候选/剪枝证明继续按主清单推进，不关闭第1、2或6项。
 
-远程并发集成：正常无冲突合入截至bb5b5866ed1的20个存储文档/证据/测试文件，唯一源码变化是RocksDB测试，不重叠本切片或原290份工作。六运行目标预演无工作，12项实现输入、10个运行文件及3份参考未变；合并后12项定向通过。完整CBO与原SQL数字保持上文纪元，见[集成结果](acceptance/artifacts/alignment/a6_statistics_lifetime_remote_integration_v1/result.json)。
+远程并发集成：正常无冲突合入截至bb5b5866ed1的20个存储文档/证据/测试文件，唯一源码变化是RocksDB测试，不重叠本切片或原290份工作。六运行目标预演无工作，12项实现输入、10个运行文件及3份参考未变；合并后12项定向通过。完整CBO与原SQL数字保持上文纪元，见[集成结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_statistics_lifetime_remote_integration_v1/result.json)。

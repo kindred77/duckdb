@@ -1,2 +1,0 @@
-src/optimizer/cbo/memo.cpp
-test/optimizer/cbo_memo.cpp

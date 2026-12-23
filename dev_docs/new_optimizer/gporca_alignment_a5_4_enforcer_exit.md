@@ -21,7 +21,7 @@
 本轮不重复已验证且实现未变的原生 MARK SQL 23 门；真实 CBO 量词执行已包含在相邻与完整门。完整 A6 默认/配置、产品范围、RSS/外存、并行/取消/错误恢复组合、成本及留出排名仍按 Task 9–10 推进；全族/规则/入口迁移仍按 Task 8 推进。
 
 
-原生后端 owner 补充：既有 `broadcast_spool` 用例 1/1、0 跳过通过，核对真实 swap、四个并发 reader、两次 Reset 的完整 NULL/string/list 数据，以及 Cancel 后输出仍持有正确 pins。它是复用后端的生命周期证据，不冒充 CBO 所选图实际 spill 或任意阻塞事件取消。额外三份实际读取的源码在该检查前后一致，完整 200/7/26 身份亦保持。见[结果](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/result.json)、[完整门身份](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/identity.json)及[原生后端源码](acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/native_spool_identity.json)。
+原生后端 owner 补充：既有 `broadcast_spool` 用例 1/1、0 跳过通过，核对真实 swap、四个并发 reader、两次 Reset 的完整 NULL/string/list 数据，以及 Cancel 后输出仍持有正确 pins。它是复用后端的生命周期证据，不冒充 CBO 所选图实际 spill 或任意阻塞事件取消。额外三份实际读取的源码在该检查前后一致，完整 200/7/26 身份亦保持。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/result.json)、[完整门身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/identity.json)及[原生后端源码](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_enforcer_exit_v1/native_spool_identity.json)。
 
 Task 6 暂不关闭：源码审计发现 CTEProducerRequest 的重优化只由 query 的 SQL order 驱动，原生 source order/batch 等要求的 producer 备选竞争尚无真实对照。下一步用实际原生聚合实现备选检验该流程，不把计数通过或固定 producer 的属性检查当作完整回推证明。
 

@@ -1,6 +1,6 @@
 # Task 8 / A6：范围分区绑定与原生追踪边界
 
-状态：本切片与原 Q16 严格预算门已验证通过，完整 A5/A6 继续开放。[结果与身份](acceptance/artifacts/alignment/a6_partition_binding_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_partition_binding_v1/README.md)。
+状态：本切片与原 Q16 严格预算门已验证通过，完整 A5/A6 继续开放。[结果与身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_partition_binding_v1/result.json)、[原始证据](acceptance/artifacts/alignment/a6_partition_binding_v1/README.md)。
 
 ## 根因与框架修复
 
@@ -44,4 +44,4 @@ Q16 保持原 300000 预算、4096 首阶段、完整规则和原严格断言。
 
 ## 远端集成
 
-实现提交 `38c69a208f3` 后，正常合并远端 `02823a933ad`，无冲突。变更仅含当前未启用的 RocksDB 扩展、对应测试/恢复脚本及迁移文档；当前构建图不含这些扩展/测试输入，六份专项源码、十份实际运行/runner 输入和原有工作哈希保持。未因此机械重复完整 CBO，也未将本切片验证外推为 RocksDB 验证。见[集成身份](acceptance/artifacts/alignment/a6_partition_binding_v1/integration.json)。
+实现提交 `38c69a208f3` 后，正常合并远端 `02823a933ad`，无冲突。变更仅含当前未启用的 RocksDB 扩展、对应测试/恢复脚本及迁移文档；当前构建图不含这些扩展/测试输入，六份专项源码、十份实际运行/runner 输入和原有工作哈希保持。未因此机械重复完整 CBO，也未将本切片验证外推为 RocksDB 验证。见[集成身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_partition_binding_v1/integration.json)。

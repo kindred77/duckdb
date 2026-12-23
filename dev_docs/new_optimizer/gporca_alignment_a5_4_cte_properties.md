@@ -24,7 +24,7 @@ CBO 复用已有冻结线程策略（改用通用字段名 `native_threads`）�
 
 ## 验证
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_properties_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_properties_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_properties_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_properties_v1/identity.json)。
 
 | 检查 | 结果 |
 | --- | --- |

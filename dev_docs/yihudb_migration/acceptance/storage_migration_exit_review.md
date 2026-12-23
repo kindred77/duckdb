@@ -29,4 +29,4 @@ Windows 进程 CPU、内存与 I/O 采样包含数据准备、独立oracle、两
 
 尚未关闭的独立范围：真正并行 SQL source，Linux/sanitizer、分布式/replication、L3、发布文件跨事务追加、前台软减速；完整类型/更多DDL、大事务spill、长期规模和发布打包/真实终端仍按遗留清单处理。原 CBO Q16/SAMPLE/取消问题不由本核对关闭。当前Windows验收不代表全产品上线或未来功能完成。
 
-最终运行及本轮 P0/P1 完成核对见 [本轮检查点](storage_pipeline_exit_checkpoint.json)。
+最终运行及本轮 P0/P1 完成核对见 [本轮检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/yihudb_migration/acceptance/storage_pipeline_exit_checkpoint.json)。

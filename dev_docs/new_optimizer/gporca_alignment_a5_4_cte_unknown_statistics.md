@@ -35,7 +35,7 @@
 
 ## 验证与边界
 
-[结果](acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/identity.json)。
+[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_unknown_statistics_v1/identity.json)。
 最终定向一项通过、0 跳过、2 秒；CTE 联动 37 项通过、0 跳过、11 秒，计数重叠。
 156 份相关源码/测试、7 运行文件、17 参考在联动门前后相同，原有 43 份工作文件保留；范围格式及 diff 检查通过。
 相对前一切片，仅本测试源码与测试 bundle 改变；生产源码、其他运行文件和参考快照不变。

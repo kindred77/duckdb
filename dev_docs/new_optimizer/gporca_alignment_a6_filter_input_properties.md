@@ -1,6 +1,6 @@
 # Task 8 / A6：原生过滤变换的显式输入性质
 
-状态：**原生作用域接口已验证，Memo 性质派生与生产过滤规则局部化仍待完成**。本切片不关闭 Q16 完整搜索、原 DISTINCT/AVG 计划门或 Task 8–10。证据见[结果](acceptance/artifacts/alignment/a6_filter_input_properties_v1/result.json)及[原始记录](acceptance/artifacts/alignment/a6_filter_input_properties_v1/README.md)。
+状态：**原生作用域接口已验证，Memo 性质派生与生产过滤规则局部化仍待完成**。本切片不关闭 Q16 完整搜索、原 DISTINCT/AVG 计划门或 Task 8–10。证据见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_input_properties_v1/result.json)及[原始记录](acceptance/artifacts/alignment/a6_filter_input_properties_v1/README.md)。
 
 ## 改动与边界
 
@@ -28,7 +28,7 @@ FilterPushdown 新增同步 RewriteWithProperties 入口，接收输入的保证
 
 ## 发布集成
 
-功能提交 `56d06a9024c` 后正常合并远程 `2cb31759e64`，无冲突。新增源码只有独立 Rocks 进程恢复测试脚本，其余为存储文档/证据；当前 Rocks 后端未配置，该脚本不属于本轮构建与测试命令。五份功能源码、十个运行输入的完整哈希和状态、原有用户工作保持；见[集成身份](acceptance/artifacts/alignment/a6_filter_input_properties_v1/integration.json)。上文 711/1 保持绑定合并前验证纪元，不宣称执行过新增存储脚本。
+功能提交 `56d06a9024c` 后正常合并远程 `2cb31759e64`，无冲突。新增源码只有独立 Rocks 进程恢复测试脚本，其余为存储文档/证据；当前 Rocks 后端未配置，该脚本不属于本轮构建与测试命令。五份功能源码、十个运行输入的完整哈希和状态、原有用户工作保持；见[集成身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_input_properties_v1/integration.json)。上文 711/1 保持绑定合并前验证纪元，不宣称执行过新增存储脚本。
 
 ## 后续接入检查点
 

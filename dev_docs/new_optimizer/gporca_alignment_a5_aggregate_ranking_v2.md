@@ -2,7 +2,7 @@
 
 状态：八组预检和采样完成，完整 A5/A6 仍未完成。基线 `c0c6e250d61`。生产源码、成本系数、搜索额度及原测试断言未改。
 
-证据：[冻结协议](acceptance/artifacts/alignment/a5_aggregate_ranking_v2/frozen_protocol.json)、[完整分析](acceptance/artifacts/alignment/a5_aggregate_ranking_v2/analysis.json)、[归档及复现边界](acceptance/artifacts/alignment/a5_aggregate_ranking_v2/README.md)。
+证据：[冻结协议](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v2/frozen_protocol.json)、[完整分析](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v2/analysis.json)、[归档及复现边界](acceptance/artifacts/alignment/a5_aggregate_ranking_v2/README.md)。
 
 ## 范围与方法
 
@@ -33,7 +33,7 @@
 
 ## 后续与验收边界
 
-静态核对发现 PrepareAggregateCost 仅为 HASH_AGGREGATE 调用完整哈希内存描述，而 UNGROUPED DISTINCT 的实际执行会创建去重 radix 表；另有 AVG 更新/finalize 的表达式节点代理精度待查。见[源码绑定的后续检查点](acceptance/artifacts/alignment/a5_aggregate_ranking_v2/static_followup.json)。这是静态事实，不作为实测 OOM 或模型缺陷 RED；须补实际 CostContext 与原生资源边界证据。
+静态核对发现 PrepareAggregateCost 仅为 HASH_AGGREGATE 调用完整哈希内存描述，而 UNGROUPED DISTINCT 的实际执行会创建去重 radix 表；另有 AVG 更新/finalize 的表达式节点代理精度待查。见[源码绑定的后续检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_aggregate_ranking_v2/static_followup.json)。这是静态事实，不作为实测 OOM 或模型缺陷 RED；须补实际 CostContext 与原生资源边界证据。
 
 下一步根据这些已登记的数据核对原生聚合更新/finalize 与 CTE 工作量描述；需要进一步证据的项保持开放，不强选方案。不同夹具的结论不能自动迁移到五行 AVG 或百行 DISTINCT 原计划断言，两门及其失败后语句仍需验证。完整 Task 8 全族/规则/入口、Task 9 框架/产品/资源回归与 Task 10 留出校准和最终审计继续开放。
 

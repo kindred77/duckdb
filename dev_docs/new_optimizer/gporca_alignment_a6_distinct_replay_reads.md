@@ -1,6 +1,6 @@
 # DISTINCT 回灌输入的读取成本
 
-本切片补齐原生 DISTINCT 去重后回灌聚合状态的读取字节，完整 Task 8–10、A5/A6 继续开放。见[验收证据](acceptance/artifacts/alignment/a6_distinct_replay_reads_v1/result.json)。
+本切片补齐原生 DISTINCT 去重后回灌聚合状态的读取字节，完整 Task 8–10、A5/A6 继续开放。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_distinct_replay_reads_v1/result.json)。
 
 ## 原因与实现
 

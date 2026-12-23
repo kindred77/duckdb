@@ -1,6 +1,6 @@
 # Q16 规则读集与原生准备的工作归因
 
-状态：只读归因完成，原535805工作量及打印结果保持；完整第1–6项仍开放。[结果、脚本与原始记录](acceptance/artifacts/alignment/a6_work_scope_attribution_v1/result.json)。本批未改生产源码，也未重跑未变版本的完整CBO；原Q16 300000两种剪枝、DISTINCT/AVG及SAMPLE未决记录保持此前纪元。
+状态：只读归因完成，原535805工作量及打印结果保持；完整第1–6项仍开放。[结果、脚本与原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_work_scope_attribution_v1/result.json)。本批未改生产源码，也未重跑未变版本的完整CBO；原Q16 300000两种剪枝、DISTINCT/AVG及SAMPLE未决记录保持此前纪元。
 
 观测从当前生产包装、规则注册器和片段方法重编译，只添加读取公开计数器的嵌套scope。第二份通过派生的公开provider接口及原回调转发观测准备/最终化，NativePhysicalCandidateProvider的私有State仍由原运行库持有。第三份按当前头文件重编译实际SearchBudget::TryConsumeWork方法，保留原停止、异常及计数逻辑，在成功计数后记录调用点；未复制私有搜索State。包含与扣除子调用后的计数分别保存，同一预算的嵌套工作只扣除一次，强制工作单列。
 

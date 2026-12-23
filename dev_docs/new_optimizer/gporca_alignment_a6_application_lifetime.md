@@ -26,10 +26,10 @@ Q16完整诊断542005→536947，减少5058 CONTEXT，其余五类工作不变�
 
 首轮完整CBO因连续两次CPU温度达到89°C被保护脚本中止（返回-9），没有完整结果，不计为通过或功能失败。保留日志；降温后收紧到单逻辑CPU重新验证完整范围，不修改用例或预算。
 
-原DISTINCT仍22通过/第431行失败，AVG仍第38行失败，失败后未执行语句不计覆盖。预算、成本权重、计划断言和默认开关未改变。最终[结果与原始记录](acceptance/artifacts/alignment/a6_application_lifetime_v1/result.json)同时保留首轮热中止及修正前的测试构造记录。
+原DISTINCT仍22通过/第431行失败，AVG仍第38行失败，失败后未执行语句不计覆盖。预算、成本权重、计划断言和默认开关未改变。最终[结果与原始记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_application_lifetime_v1/result.json)同时保留首轮热中止及修正前的测试构造记录。
 
 最终验证前后20540项源码、10项运行输入和7项参考保持一致，原290份工作保持。格式检查及64项证据清单哈希核对通过；混合工作区不代替完整独立提交树验收。
 
-远程存储更新的[集成验证](acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/result.json)无冲突：33项路径中3项RocksDB源码变化，CBO源码、10项运行输入、7项参考及原290份工作保持；六目标预演无构建工作，合并后5项定向通过。完整775/1与原DISTINCT/AVG保留前述验证纪元，不改写为合并后重跑。
+远程存储更新的[集成验证](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/result.json)无冲突：33项路径中3项RocksDB源码变化，CBO源码、10项运行输入、7项参考及原290份工作保持；六目标预演无构建工作，合并后5项定向通过。完整775/1与原DISTINCT/AVG保留前述验证纪元，不改写为合并后重跑。
 
-Push竞态后的[第二次远程集成](acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/second_merge.json)接入11项路径中的8项RocksDB源码/构建变化，新增3份源码使指纹计数变为20543；CBO源码、10项运行输入、7项参考及原290份工作仍保持，六目标预演无构建工作。上述5项定向和完整775/1保留原纪元，不机械重跑或宣称独立提交树验收。
+Push竞态后的[第二次远程集成](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_application_lifetime_remote_integration_v1/second_merge.json)接入11项路径中的8项RocksDB源码/构建变化，新增3份源码使指纹计数变为20543；CBO源码、10项运行输入、7项参考及原290份工作仍保持，六目标预演无构建工作。上述5项定向和完整775/1保留原纪元，不机械重跑或宣称独立提交树验收。

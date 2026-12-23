@@ -16,6 +16,6 @@ Q16完整诊断的9项打印图/成本对照全部保持，成本DAG差异0；�
 
 冻结785项完整CBO清单后，独立核对8个不重叠批次的选择集合，最终783通过、2失败、0跳过。失败为原Q16预算门和已跟踪的SYSTEM SAMPLE固定种子结果不一致；后者本次参数为pushdown=true、limit=0、1 PERCENT (system,42)，第4346行ids与native_ids不同。保留原始失败，不以单项重跑覆盖，不据后续通过关闭原因未定的问题。TopKey取消间歇失败同样保持开放。
 
-原DISTINCT为22通过/第431行失败，AVG为0通过/第38行失败；失败后未执行的语句或子范围不作为覆盖。最终验证前后20543项源码、10项运行输入及9项参考相同，原290份工作保持，格式检查和122项证据哈希核对通过。见[验收证据](acceptance/artifacts/alignment/a6_partition_read_handle_v1/result.json)。本批仅关闭范围分区只读输入切片，完整第1–6项、A5/A6和独立提交树验收继续开放。
+原DISTINCT为22通过/第431行失败，AVG为0通过/第38行失败；失败后未执行的语句或子范围不作为覆盖。最终验证前后20543项源码、10项运行输入及9项参考相同，原290份工作保持，格式检查和122项证据哈希核对通过。见[验收证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_partition_read_handle_v1/result.json)。本批仅关闭范围分区只读输入切片，完整第1–6项、A5/A6和独立提交树验收继续开放。
 
-远程集成：正常合并ef016743ed5，无冲突；仅4份RocksDB源码/测试与6份迁移文档变化，本批6份源码、10项运行文件及9项参考保持，原290份工作保持。六目标构建预演无工作，不机械重复构建/完整测试，也不将上述783/2改称合并后重跑。见[集成核对](acceptance/artifacts/alignment/a6_partition_read_handle_remote_integration_v1/result.json)。
+远程集成：正常合并ef016743ed5，无冲突；仅4份RocksDB源码/测试与6份迁移文档变化，本批6份源码、10项运行文件及9项参考保持，原290份工作保持。六目标构建预演无工作，不机械重复构建/完整测试，也不将上述783/2改称合并后重跑。见[集成核对](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_partition_read_handle_remote_integration_v1/result.json)。

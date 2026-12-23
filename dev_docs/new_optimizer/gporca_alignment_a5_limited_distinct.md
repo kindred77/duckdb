@@ -20,7 +20,7 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 
 ## 验证记录
 
-[最终结果与逐批原始日志](acceptance/artifacts/alignment/a5_limited_distinct_v1/result.json)绑定 1081 个源码/测试文件、10 个运行文件和 28 个参考文件；整个最终验证期间指纹稳定，原有 43 个工作区文件保留。
+[最终结果与逐批原始日志](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_limited_distinct_v1/result.json)绑定 1081 个源码/测试文件、10 个运行文件和 28 个参考文件；整个最终验证期间指纹稳定，原有 43 个工作区文件保留。
 
 | 检查 | 实际结果 |
 | --- | --- |
@@ -43,7 +43,7 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 
 ## 远程集成
 
-功能提交后远程前进两条存储提交，已正常合并。见[集成证据](acceptance/artifacts/alignment/a5_limited_distinct_v1/integration.json)：21 个远程路径与冻结的 1081 文件及原有 43 文件均无交集；两个公共调度头只新增 `DUCKDB_API`，实际 Linux 编译器确认该宏为空，去除空宏后的头文件 token 一致，且当前六目标命令图没有宏覆盖或 Rocks 目标。Rocks 后端关闭；不宣称执行了 Rocks 或 Windows 验证。
+功能提交后远程前进两条存储提交，已正常合并。见[集成证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_limited_distinct_v1/integration.json)：21 个远程路径与冻结的 1081 文件及原有 43 文件均无交集；两个公共调度头只新增 `DUCKDB_API`，实际 Linux 编译器确认该宏为空，去除空宏后的头文件 token 一致，且当前六目标命令图没有宏覆盖或 Rocks 目标。Rocks 后端关闭；不宣称执行了 Rocks 或 Windows 验证。
 
 合并后的 1081 源码/测试、10 运行、28 参考身份与已验证版本逐项相等，22 个功能源码/测试提交 blob 也与测试 SHA 相等。基于明确的 Linux token 等价与构建闭包证据复用本切片验证，没有机械重建或改写历史测试纪元。
 
@@ -63,7 +63,7 @@ LIMITED_DISTINCT 为独立的聚合物理实现。真实 child Job 搜索完整�
 额外 CPU 工作为 `100000 + ceil(100000 / STANDARD_VECTOR_SIZE)`。该检查覆盖直接键的成本归属，
 多键、字符串和不同数据分布的实际耗时校准仍属 A5/A6 待办。
 
-在[原额外 CBO 配置](acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/original_cbo_config.json)下，
+在[原额外 CBO 配置](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_ungrouped_distinct_work_v1/original_cbo_config.json)下，
 `test/sql/aggregate/distinct` 的 23 份普通 `.test` 从本轮修复前 22 通过、1 失败变为
 23 通过、0 跳过。早期 fanout 和 ungrouped FILTER 两份文件本轮修复前已经通过。
 独立的 `test/optimizer/avg_rewrite_profitability.test:38` 在修复前仍有计划差异，
@@ -110,7 +110,7 @@ Linux reldebug 定向及相邻测试 31 项通过，零跳过。未跑全量回�
 
 ## 同基数输入的停止位置
 
-[24 次剖析](acceptance/artifacts/alignment/a6_limited_distinct_stop.csv)使用 reldebug CLI
+[24 次剖析](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_limited_distinct_stop.csv)使用 reldebug CLI
 （SHA256 `2e25d8bc789147be887e3afe006b74626dc132a0d6520a154d6d098b898f91cd`），
 每次独立进程，256MB，线程上限 1 或 2，debug_enable_cbo=true，预算 300000，每组两次。
 对 range(1048576) r(i) 投影 x，取 DISTINCT x 或 struct_pack(a:=x,b:=struct_pack(c:=x))，
@@ -160,7 +160,7 @@ SELECT DISTINCT struct_pack(a:=x,b:=struct_pack(c:=x)) FROM (SELECT k AS x FROM 
 探针将 k 换成 watch_key(k)，按实际线程累计行数并引用输入向量。第二块进入时等待全部
 预期线程到达，超时三秒即失败。由此证明多个线程已消费首块，不要求同时进入合并锁。
 无探针对照不推断线程数。两次单任务构建与测量采样最高 58°C 和 56°C。
-[48 次记录](acceptance/artifacts/alignment/a6_limited_distinct_workers.csv)均为 LIMITED_DISTINCT，
+[48 次记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_limited_distinct_workers.csv)均为 LIMITED_DISTINCT，
 每次取回 32 个不同的合法键，嵌套字段一致。12 次双线程探针均有两个实际线程，
 11 次各读 32768 行，一次为 32768 和 28672。逐次合计等于去重输入。双线程所有试次
 合并输出 52–64 行，外层 LIMIT 截断。原单线程 32768 行停止位置保持。

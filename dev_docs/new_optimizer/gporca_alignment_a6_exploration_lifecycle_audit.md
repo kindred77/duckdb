@@ -2,7 +2,7 @@
 
 后续[Group 探索收尾切片](gporca_alignment_a6_group_exploration_completion.md)已实现并验证初始 Job 排空、已探索表达式的晚到绑定处理及有限候选空间对照；本页以下状态保留初次核对及 RED 纪元，完整第 1 项及第 6 项仍待关闭。
 
-初次核对/RED 纪元状态：已实际复现两处重复孩子探索 Job 的断言失败，当时尚未实施生产修复或提交测试；后续实现与提交范围见本页首部切片。归属 A5 Task 8 第 1 项及 A6 Task 9。文件系统 ABI 集成重建/验证已经完成，见[集成结果](acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。原只读核对身份见[记录](acceptance/artifacts/alignment/a6_exploration_lifecycle_audit_v1/source_review.json)。
+初次核对/RED 纪元状态：已实际复现两处重复孩子探索 Job 的断言失败，当时尚未实施生产修复或提交测试；后续实现与提交范围见本页首部切片。归属 A5 Task 8 第 1 项及 A6 Task 9。文件系统 ABI 集成重建/验证已经完成，见[集成结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_input_coordinates_remote_integration_v1/status.json)。原只读核对身份见[记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_exploration_lifecycle_audit_v1/source_review.json)。
 
 ## 实际参考流程
 

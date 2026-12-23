@@ -22,7 +22,7 @@
 | 产品入口切换 | `1a3a653f1d6` | 255 项定向通过，零跳过 |
 | 候选参数迁移 | `3c8aa8c5cd3` | 209 项定向通过，零跳过 |
 
-Linux x86_64，GCC 13.3，RelWithDebInfo，启用 RocksDB。运行产物包含 CLI、共享库、测试驱动、CBO bundle、RocksDB 扩展与 RocksDB bundle，按阶段核对 SHA-256。各阶段运行使用相同的预存工作区改动。另将 `3c8aa8c5cd3` 的 `src` 独立导出，对 CBO、物理构造和执行接口的三个生产编译单元通过原构建参数的语法编译，核对提交代码及头文件独立性。[性能数据与运行身份](r6_results.json)。
+Linux x86_64，GCC 13.3，RelWithDebInfo，启用 RocksDB。运行产物包含 CLI、共享库、测试驱动、CBO bundle、RocksDB 扩展与 RocksDB bundle，按阶段核对 SHA-256。各阶段运行使用相同的预存工作区改动。另将 `3c8aa8c5cd3` 的 `src` 独立导出，对 CBO、物理构造和执行接口的三个生产编译单元通过原构建参数的语法编译，核对提交代码及头文件独立性。[性能数据与运行身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/cbo_remove_recipes/r6_results.json)。
 
 ## 选中计划、构造与客户端
 
@@ -69,4 +69,4 @@ Linux x86_64，GCC 13.3，RelWithDebInfo，启用 RocksDB。运行产物包含 C
 
 正向配对中位差均落在同轮两侧较大的 IQR 内，没有样本在两个配对块均出现超噪声回退。各样本的进程峰值 RSS 未增加。R5 注册次数与切换前相同，查询返回后存活参数记录为零。Join 聚合、CTE 的峰值存活记录分别从 329 降至 319、从 119 降至 89。其余样本峰值记录数持平。参数对象本体和直属 vector 容量的字节下界下降，引用的程序、统计对象和分配器成本由进程 RSS 另行观察。选中程序复制次数保持一致。普通 CBO 样本的临时逻辑视图为 1 次，需要 TopN／TopKey 冻结的两档样本为 2 次。以上结论限于固定样本与本机配置。
 
-首次独立测量探针编译命中计数器插入位置错误，修复后原冻结输入及三个运行库指纹保持一致。失败轮未产生样本。有效轮的逐项 IQR、原始记录目录、编译和运行产物身份见[数据记录](r6_results.json)。
+首次独立测量探针编译命中计数器插入位置错误，修复后原冻结输入及三个运行库指纹保持一致。失败轮未产生样本。有效轮的逐项 IQR、原始记录目录、编译和运行产物身份见[数据记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/cbo_remove_recipes/r6_results.json)。

@@ -42,6 +42,6 @@ ordinal访问量保持上一切片：dense266240、hot_deleted270336；本轮减
 
 接受依据是搜索比较实际减少和阶段成本下降，正常对照未见可归因的超噪声回退，不仅依赖墙钟；因此不机械再跑ABBA，也不报固定SQL倍数。clean完整聚合正常样本A70.980–73.100ms、B70.310–72.660ms重叠，ReadData诊断53.177→52.776ms；sparse查询6中位数83.203→85.059ms（+1.856ms）保留，两侧样本82.569–90.037ms重叠；不能拿4个样本给p99或完整生产尾部保证。各查询原始样本、完整80计划及控制噪声在F盘原run，未筛掉慢样本。
 
-A/B benchmark源码一致；B仅替换搜索和扩展未参与性能计时的单元用例，详细源/模块身份见[检查点](Delta选择匹配检查点.json)。F证据根F:/db_test_data/storage_tuning_20261213，归档evidence/delta_selection_search_{before,after}_20261214a，原run不可覆盖。回退恢复非索引选择的原生全区间二分，持久数据无需迁移，旧从头搜索已从当前实现替换。
+A/B benchmark源码一致；B仅替换搜索和扩展未参与性能计时的单元用例，详细源/模块身份见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Delta%E9%80%89%E6%8B%A9%E5%8C%B9%E9%85%8D%E6%A3%80%E6%9F%A5%E7%82%B9.json)。F证据根F:/db_test_data/storage_tuning_20261213，归档evidence/delta_selection_search_{before,after}_20261214a，原run不可覆盖。回退恢复非索引选择的原生全区间二分，持久数据无需迁移，旧从头搜索已从当前实现替换。
 
 当前dense位置构造约2.75ms，后续P1按实际成本转向Base认证/解码及其余准备，不能继续归因给已移除的重复搜索。最新clean完整聚合72.523/原生24.848ms，非PK范围59.412/7.392ms，仍未对齐。P0持续写入竞争/多写者/更大容量与P2 PK/写入/维护、T7逐路径验收继续开放；T4职责待确认、T6延期边界保持。

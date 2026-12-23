@@ -136,7 +136,7 @@ R 编号标识阶段，P0、P1 标识本专项内的优先级。按 R0 至 R9 �
 
 ## 业务基线与收口
 
-[原始核账](stage_account.csv)固定 778 个 SQL 编号。完整算子或扫描结构 773，实测 695，双轮命中 691，全成本通过 562（559 份文本），其中排除页脚后 436。余下 216 条分为成本拒绝 129、无输入 78、缺命中 4、无入口 5。自动维护覆盖[编译目录 33 族](automatic_windows.csv)和[宿主页解码 2 族](adaptive_pages.csv)。复算方法和原始条件见[迁移记录](handoff.md)。
+[原始核账](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/stage_account.csv)固定 778 个 SQL 编号。完整算子或扫描结构 773，实测 695，双轮命中 691，全成本通过 562（559 份文本），其中排除页脚后 436。余下 216 条分为成本拒绝 129、无输入 78、缺命中 4、无入口 5。自动维护覆盖[编译目录 33 族](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/automatic_windows.csv)和[宿主页解码 2 族](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/self_evolution/adaptive_pages.csv)。复算方法和原始条件见[迁移记录](handoff.md)。
 
 这些数字是历史合格窗口的并集。完整结构只要求至少一个完整算子或扫描，不能推导整条 SQL 均可编译，也不能推导所有实现同时启用的提速。R0 固定编号与能力映射，后续逐项保留原结果并追加迁移证据。受影响项必须复验，未受影响项说明可沿用依据。不能用新编号抵消原能力丢失，不能用换机波动直接认定收益或回退。
 

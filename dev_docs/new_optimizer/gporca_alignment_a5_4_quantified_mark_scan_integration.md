@@ -8,7 +8,7 @@
 
 通用表函数布局影响活跃核心 ABI，不能因 Rocks 开关关闭而跳过构建。沿用受控 `guarded_build.py` 完整重建本专项运行包，实际 406 个目标已全部构建通过，没有运行混合旧 ABI 的测试。
 
-构建后冻结源码/运行文件/参考身份，定向 **6/6**、原生 MARK SQL **23/23**、完整当前 CBO **624/624、0 跳过、143 秒**通过，计数重叠。199 份相关源码/测试、7 份运行文件、26 份参考在每阶段前后均一致。原有 42 份文件保持原字节，另一份头文件保留原用户改动并可逆向恢复，未把该未提交改动纳入合并提交。见[结果](acceptance/artifacts/alignment/a5_4_quantified_mark_scan_integration_v1/result.json)与[身份](acceptance/artifacts/alignment/a5_4_quantified_mark_scan_integration_v1/identity.json)。身份是实际检查范围，不是完整构建依赖闭包。
+构建后冻结源码/运行文件/参考身份，定向 **6/6**、原生 MARK SQL **23/23**、完整当前 CBO **624/624、0 跳过、143 秒**通过，计数重叠。199 份相关源码/测试、7 份运行文件、26 份参考在每阶段前后均一致。原有 42 份文件保持原字节，另一份头文件保留原用户改动并可逆向恢复，未把该未提交改动纳入合并提交。见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_quantified_mark_scan_integration_v1/result.json)与[身份](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_quantified_mark_scan_integration_v1/identity.json)。身份是实际检查范围，不是完整构建依赖闭包。
 
 前一纪元 624 门早于此次活跃接口及成本/provider 改动，故本次集成完整门有实际必要；没有因禁用扩展机械重复构建或测试。本结果不替代 A6 默认/配置、完整产品及性能门。Task 6 的旧 enforcer 退出和逐项关闭审计、Task 8–10 与 A5/A6 目标继续开放。
 

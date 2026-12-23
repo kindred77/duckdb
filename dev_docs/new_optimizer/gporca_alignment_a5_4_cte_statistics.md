@@ -20,7 +20,7 @@ CTE 的输入是一整个人口，不是每次调用的一个标量参数。因�
 
 ## 定向验证
 
-最终定向 **3 项**、相邻 **152 项通过，0 跳过**（计数重叠，22 秒）。验证期间相关 125 份源码、7 份运行文件、13 份参考指纹一致，原有 43 份工作文件保留；见[验证证据](acceptance/artifacts/alignment/a5_4_cte_statistics_v1/result.json)。
+最终定向 **3 项**、相邻 **152 项通过，0 跳过**（计数重叠，22 秒）。验证期间相关 125 份源码、7 份运行文件、13 份参考指纹一致，原有 43 份工作文件保留；见[验证证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_4_cte_statistics_v1/result.json)。
 
 - Memo 首个用例复现缺少 CTE 快照 trait 的行为失败；补齐后检查物化策略及 consumer 引用身份。后续类型边界错误来自测试中的 EmptyResult carrier 未先解析类型，修正夹具并保留严格布局检查。
 - 实际 CTE 统计服务用例在两个 consumer、两种行数知识状态下复现 4 处缺少 CTE_SCAN 服务失败。

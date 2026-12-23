@@ -1,6 +1,6 @@
 # 原生SHA256能力复用切片
 
-2026-12-14，P1/T3历史接线切片；后续Windows默认成本进展见[默认SHA验收](默认SHA复用验收.md)。本页原成绩与默认Mbed边界属于该历史切片。完整证据与哈希见[检查点](原生SHA复用检查点.json)，原始数据仍在F:/db_test_data/storage_tuning_20261213。整体关键路径对齐尚未完成。
+2026-12-14，P1/T3历史接线切片；后续Windows默认成本进展见[默认SHA验收](默认SHA复用验收.md)。本页原成绩与默认Mbed边界属于该历史切片。完整证据与哈希见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/%E5%8E%9F%E7%94%9FSHA%E5%A4%8D%E7%94%A8%E6%A3%80%E6%9F%A5%E7%82%B9.json)，原始数据仍在F:/db_test_data/storage_tuning_20261213。整体关键路径对齐尚未完成。
 
 ## 实现与边界
 

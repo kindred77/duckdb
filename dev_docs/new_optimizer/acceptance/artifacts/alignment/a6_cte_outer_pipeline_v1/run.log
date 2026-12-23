@@ -1,4 +1,0 @@
-estimate root_read=12 root_write=12 conditional_peak=12
-execute batch_ordered=1 direct=1 buffered=0 materialized=0 working_table_rows=0
-execute batch_ordered=0 direct=0 buffered=1 materialized=0 working_table_rows=0
-execute batch_ordered=1 direct=1 buffered=0 materialized=0 working_table_rows=0

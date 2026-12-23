@@ -2,16 +2,16 @@
 
 状态：**当前授权的五项任务与 A4 已完成**。初次技术验收后的独立全分支 review 发现 7 项 Important，均已观察失败、修复并重验；最终完整 CBO **510/510、0 跳过**。本表覆盖完整 selected/baseline 原生统计与定价、实际 Group/Expression FSM 和 Job、首条原生路径、等待/级别/阶段/预算/取消及旧代码清理、最终审计与 review。A5–A7 的全算子迁移、完整产品/性能及目标平台门仍待后续验收。
 
-审计基线为 A0 开始前 `4a5ede4633d3ffc41012b1c4238ec52d9ae04ad6`。参考采用 [A0 冻结清单](acceptance/artifacts/alignment/a0_reference_v1.json)；实施切片和失败过程见 [实施记录](gporca_alignment_execution.md)。本表以实际生产调用和行为证据为依据，不把新增类型、枚举或单一成功查询当作整体完成证明。
+审计基线为 A0 开始前 `4a5ede4633d3ffc41012b1c4238ec52d9ae04ad6`。参考采用 [A0 冻结清单](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a0_reference_v1.json)；实施切片和失败过程见 [实施记录](gporca_alignment_execution.md)。本表以实际生产调用和行为证据为依据，不把新增类型、枚举或单一成功查询当作整体完成证明。
 
 ## 五项交付物
 
 | 要求 | 当前生产路径与所有权 | 行为证据及结论 |
 | --- | --- | --- |
 | 1：完整原生统计、baseline 与实际定价 | OptimizationContext 拥有请求状态及完成成本；CostContext 固定 child costs、实际定价输入及完整 current/baseline 输出快照。NativeStatisticsProvider 使用原生派生服务，PhysicalCandidateProvider 的子统计需求沿原坐标映射。 | A3.4a–d 的深克隆、完整原生 domain/evidence、固定 current/baseline、前缀变化重算后缀、原子统计对发布、raw/canonical 槽测试均在当前完整 CBO 中通过。`CBO tiny estimated retention cannot establish aggregate hard memory admission` 实际将估计降至小于 1，仍拒绝 1 字节硬额度。缺 baseline 和未完成统计对不能执行/抽取。技术门通过；review 后由最终 510/510 重验。 |
-| 2：实际 FSM 和 typed Job | Memo 的 Group/GroupExpression 按会话与逻辑版本拥有生命周期；Main → GroupOptimization → GroupImplementation → GroupExploration，经 expression/transform Job 完成子组及自身工作。优化 Job 分别持有级别和固定子选择组合状态；Expression 在固定子计划后检查/请求 enforcer，Group 恢复后通过动态成员和请求激活游标收取，当前级别完成后才降级。 | 指定表达式根的匹配 RED、子先于自身的闭包 RED、优先级 LOW/HIGH 顺序 RED、实际依赖等待/恢复、属性失败无 SelfOptimized、生命周期/共享任务审计均已验证；见 [优化 Job](acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)与[生命周期审计](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术门通过；review 后由最终 510/510 重验。 |
-| 3：首条 Scan/Filter/Project/Join + Sort 路径 | CostBasedOptimizer 直接使用 SearchEngine 的统一 Main/Job；物理模板入同一 Memo，按请求准备固定配方；NativePlanSelection 沿 winner 的 children 抽取，NativePhysicalPlanBuilder 构造所选算法。 | [组合执行](acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)在 0/200000 两档预算验证实际 Scan2、Filter、Project、Join、Sort。每个固定物理根在所有搜索对象销毁后执行三次，逐格比较重复、NULL、名称、类型；另有实际 Join winner 算法及 Sort enforcer 构造测试。技术门通过；review 后由最终 510/510 重验。 |
-| 4：恢复、级别、阶段、预算、取消和清理 | SearchScheduler 拥有 Job 与依赖，单队列共享 SearchBudget。Engine 冻结阶段列表、记录阶段结果、选择当前版本有效 winner；无预算重置。选定 CostContext 不可变。 | [阶段序列](acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)的实际阶段结果、预算停止和调用者列表变动均有 RED→GREEN；[阶段边界](acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)覆盖延迟到第二阶段的真实 Memo 变换、root ID 复用、吞掉重入异常及成本准备后取消。旧控制删除见下表。技术门通过；review 后由最终 510/510 重验。 |
+| 2：实际 FSM 和 typed Job | Memo 的 Group/GroupExpression 按会话与逻辑版本拥有生命周期；Main → GroupOptimization → GroupImplementation → GroupExploration，经 expression/transform Job 完成子组及自身工作。优化 Job 分别持有级别和固定子选择组合状态；Expression 在固定子计划后检查/请求 enforcer，Group 恢复后通过动态成员和请求激活游标收取，当前级别完成后才降级。 | 指定表达式根的匹配 RED、子先于自身的闭包 RED、优先级 LOW/HIGH 顺序 RED、实际依赖等待/恢复、属性失败无 SelfOptimized、生命周期/共享任务审计均已验证；见 [优化 Job](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_optimization_jobs_v1/result.json)与[生命周期审计](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。技术门通过；review 后由最终 510/510 重验。 |
+| 3：首条 Scan/Filter/Project/Join + Sort 路径 | CostBasedOptimizer 直接使用 SearchEngine 的统一 Main/Job；物理模板入同一 Memo，按请求准备固定配方；NativePlanSelection 沿 winner 的 children 抽取，NativePhysicalPlanBuilder 构造所选算法。 | [组合执行](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_first_native_path_v1/result.json)在 0/200000 两档预算验证实际 Scan2、Filter、Project、Join、Sort。每个固定物理根在所有搜索对象销毁后执行三次，逐格比较重复、NULL、名称、类型；另有实际 Join winner 算法及 Sort enforcer 构造测试。技术门通过；review 后由最终 510/510 重验。 |
+| 4：恢复、级别、阶段、预算、取消和清理 | SearchScheduler 拥有 Job 与依赖，单队列共享 SearchBudget。Engine 冻结阶段列表、记录阶段结果、选择当前版本有效 winner；无预算重置。选定 CostContext 不可变。 | [阶段序列](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_stage_sequence_v1/result.json)的实际阶段结果、预算停止和调用者列表变动均有 RED→GREEN；[阶段边界](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_stage_boundaries_v1/result.json)覆盖延迟到第二阶段的真实 Memo 变换、root ID 复用、吞掉重入异常及成本准备后取消。旧控制删除见下表。技术门通过；review 后由最终 510/510 重验。 |
 | 5：最终审计、独立 review、提交/push | 本表核对主计划、A0 状态合同和每个技术门；各完成切片已经独立提交，最后 review 针对整个 A0–A4 范围。 | 独立 review 的 7 项 Important 已全部修复；最终完整 CBO 510/510，0 跳过。源码/运行身份和工作区保留证据如下；本项通过。 |
 
 ## 生命周期与异常门
@@ -37,11 +37,11 @@
 
 ## 当前验证身份及限制
 
-review 前基线[构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)和[完整 CBO](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log)：501/501，0 失败、0 跳过，117 秒；生命周期专项 3/3。当前生成构建使用 C++17，无 sanitizer；构建 `-j1`、测试单 worker、两 CPU affinity，并由既有温控驱动保护。66 个源码/构建输入及 7 个运行文件在测试前后身份一致，见[结果](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。
+review 前基线[构建](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/build_result.json)和[完整 CBO](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_lifecycle_audit_v1/green_cycle_fixture/cbo/tests.log)：501/501，0 失败、0 跳过，117 秒；生命周期专项 3/3。当前生成构建使用 C++17，无 sanitizer；构建 `-j1`、测试单 worker、两 CPU affinity，并由既有温控驱动保护。66 个源码/构建输入及 7 个运行文件在测试前后身份一致，见[结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_lifecycle_audit_v1/result.json)。
 
-最终验证为 [R2 完整 CBO 510/510](acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/cbo/tests.log)，0 跳过、107 秒；R1–R7 全部关闭，详见 [review 记录](gporca_alignment_a4_review.md)。R2 专项 2/2 覆盖 LOW/HIGH、两种固定子统计、自然顺序及原生 seed Sort 模板在 0/100000 预算下的实际激活/准备/Job 完成。66 个源码输入与 7 个运行文件在测试前后完全一致，原有 41 路径保留检查通过；73 个冻结参考指纹全部一致。
+最终验证为 [R2 完整 CBO 510/510](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_review_fixes_v1/r2/green_native/cbo/tests.log)，0 跳过、107 秒；R1–R7 全部关闭，详见 [review 记录](gporca_alignment_a4_review.md)。R2 专项 2/2 覆盖 LOW/HIGH、两种固定子统计、自然顺序及原生 seed Sort 模板在 0/100000 预算下的实际激活/准备/Job 完成。66 个源码输入与 7 个运行文件在测试前后完全一致，原有 41 路径保留检查通过；73 个冻结参考指纹全部一致。
 
-原有 41 路径工作保持：公共 `table_function.hpp` 的原有未提交 diff 与[合并前记录](acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)相同，其余 40 路径字节指纹相同。没有 reset、stash、强推或另建 worktree，完成切片仅显式暂存本任务路径。
+原有 41 路径工作保持：公共 `table_function.hpp` 的原有未提交 diff 与[合并前记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_optimization_jobs_v1/post_merge_table_function_v1/preservation.json)相同，其余 40 路径字节指纹相同。没有 reset、stash、强推或另建 worktree，完成切片仅显式暂存本任务路径。
 
 本次不是全产品/全算子、完整默认/配置 CI、性能校准或目标平台验收；这些仍在 A5–A7。相关输入/CTE 的身份合同已建立，但没有原生能力的相关派生明确拒绝，不以代表统计伪造支持。原有 bounded partition metadata RED、Catalog/事务及其他产品任务保留原边界，未纳入首批路径的通过结论。`debug_enable_cbo=false` 保持。
 
@@ -53,4 +53,4 @@ review 前基线[构建](acceptance/artifacts/alignment/a4_lifecycle_audit_v1/gr
 
 ## 独立 review
 
-一次 fresh whole-branch review 已完成，覆盖上述完整范围，发现 7 项 Important、无 Critical。发现及未纳入判断的边界见 [review 记录](gporca_alignment_a4_review.md)。七项发现均已通过失败回归、修复和完整 CBO 重验，修复结论及提交证据已补齐。最终范围核对见 [关闭记录](acceptance/artifacts/alignment/a4_completion_v1/result.json)，实施中的全部适配决定及其代价见 [决定记录](gporca_alignment_decisions.md)。
+一次 fresh whole-branch review 已完成，覆盖上述完整范围，发现 7 项 Important、无 Critical。发现及未纳入判断的边界见 [review 记录](gporca_alignment_a4_review.md)。七项发现均已通过失败回归、修复和完整 CBO 重验，修复结论及提交证据已补齐。最终范围核对见 [关闭记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a4_completion_v1/result.json)，实施中的全部适配决定及其代价见 [决定记录](gporca_alignment_decisions.md)。

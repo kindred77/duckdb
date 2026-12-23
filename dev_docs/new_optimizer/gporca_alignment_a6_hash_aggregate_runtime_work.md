@@ -17,7 +17,7 @@
 
 两个布局的 CBO 输出估计分别为 1604 和 4631。每个聚合函数按该估计计入初始化和终结，合并估计均为零。即使使用真实全局组数，双线程下两种布局的 `combine` 次数仍相差约 16 倍。后续成本输入需要分别表达本地部分状态数、归并扫描行数、重复状态 `combine` 次数及导入初始化。GPORCA 对显式状态合并使用所选孩子的物理输出行数，并在表周转未知时保留输入行数作为风险代理。DuckDB 的原生归并还需区分参与键查找的状态行和实际调用 `combine` 的行。
 
-直接调用存储层 `DistinctStatistics` 的采样和全量路径，复现了两种计划的基数估计。当前构建的向量容量为 2048，交错键每两个向量重复一次。采样沿用固定向量位置，抽样 HLL 和外推估计均为 1604。保留相同键和频次、每轮轮换键的起始位置后，抽样 HLL 为 4626，外推估计为 4631，与聚簇布局一致。三种布局的全量 HLL 都为 4626。这把周期布局造成的采样偏差与 HLL 本身的误差分开，为下一步校准提供了两组独立证据。[探针与实测记录](acceptance/artifacts/alignment/a6_hash_aggregate_runtime_work_v1/result.json)
+直接调用存储层 `DistinctStatistics` 的采样和全量路径，复现了两种计划的基数估计。当前构建的向量容量为 2048，交错键每两个向量重复一次。采样沿用固定向量位置，抽样 HLL 和外推估计均为 1604。保留相同键和频次、每轮轮换键的起始位置后，抽样 HLL 为 4626，外推估计为 4631，与聚簇布局一致。三种布局的全量 HLL 都为 4626。这把周期布局造成的采样偏差与 HLL 本身的误差分开，为下一步校准提供了两组独立证据。[探针与实测记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_aggregate_runtime_work_v1/result.json)
 
 ## 常规扫描任务与向量级验证任务
 
@@ -49,7 +49,7 @@
 
 单表常驻旁路的键查找为零。其余组合中，归并键查找行数等于输出组数加重复状态数。导入行还会各调用一次初始化。当前候选仍把两个聚合函数的重复状态合并估为零，各场景的全局组数都估为 4096。参考 GPORCA 从所选过渡状态读取归并规模的职责，DuckDB 的模型需要同时表达归并阶段是否执行、所有归并状态行、其中的重复状态以及导入初始化。以上是工作量验证，首次输出前的归并量和代价系数仍待校准。
 
-[三次明细](acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/result.json)和[探针补丁](acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/probe.patch)可复跑。将补丁应用到本页早期实测使用的 `a6_hash_aggregate_runtime_work_v1/probe.cpp` 副本，用相同编译参数并加 `-rdynamic` 链接本机 DuckDB 共享库后运行。
+[三次明细](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/result.json)和[探针补丁](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_merge_lookup_work_v1/probe.patch)可复跑。将补丁应用到本页早期实测使用的 `a6_hash_aggregate_runtime_work_v1/probe.cpp` 副本，用相同编译参数并加 `-rdynamic` 链接本机 DuckDB 共享库后运行。
 
 ## 外部归并的键查找与状态工作
 

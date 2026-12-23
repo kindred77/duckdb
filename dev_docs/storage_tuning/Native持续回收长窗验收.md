@@ -24,7 +24,7 @@
 
 采样working set最大636952576B，操作系统报告的进程峰值working set最大652333056B；采样private bytes最大647712768B，峰值pagefile计量最大657289216B。host/native预留峰值分别1904387070/1358954496B，分别报告，不相加，也不等同RSS；本轮pending Base采样均为0。0.5秒外部采样仍有离散性，不能排除采样间瞬时峰值。
 
-源码/六模块/cache/runner与manifest在 `F:/db_test_data/storage_tuning_20261213/evidence/native_stability_final_20261215a`，原始结果在 `runs/native_stability_{smoke,formal}_01`，小摘要见[检查点](Native持续回收长窗检查点.json)。原三轮正式RSS明细缺陷的历史不改写，新窗口使用已修复验证器，原采样变量不会被horizon行覆盖。五个生产镜像逐SHA保持workspace_schema集成版本，仅测试bundle随夹具变化；没有重复完整容量、五状态或原四case。
+源码/六模块/cache/runner与manifest在 `F:/db_test_data/storage_tuning_20261213/evidence/native_stability_final_20261215a`，原始结果在 `runs/native_stability_{smoke,formal}_01`，小摘要见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Native%E6%8C%81%E7%BB%AD%E5%9B%9E%E6%94%B6%E9%95%BF%E7%AA%97%E6%A3%80%E6%9F%A5%E7%82%B9.json)。原三轮正式RSS明细缺陷的历史不改写，新窗口使用已修复验证器，原采样变量不会被horizon行覆盖。五个生产镜像逐SHA保持workspace_schema集成版本，仅测试bundle随夹具变化；没有重复完整容量、五状态或原四case。
 
 本轮是3分钟受控证据，自动Native调度、长期LSM债务/空间收敛、更广熵/宽表/容量及关键路径最终对齐仍开放；默认GC在批量释放后的耗时应继续归因。P1/P2继续，Base缓存A/B、T4原职责和T6延期边界保持。
 

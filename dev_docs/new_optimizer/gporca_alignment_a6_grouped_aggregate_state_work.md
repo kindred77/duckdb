@@ -10,7 +10,7 @@ Hash Aggregate 的状态初始化和 Radix 合并仍待建模。有多个局部�
 
 单并发构建完成 25 步，33 项聚合与相邻检查、5 项完美哈希检查、4 项原生 SQL 通过。完整 CBO 的 798 项分八批运行，797 项通过、0 项跳过，唯一失败为原 Q16 预算门，两个剪枝模式均耗尽原预算。
 
-完整诊断的 1274 条成本记录及子节点关系保持，根计划形状与最终选择保持。431 条记录包含聚合状态工作，所有 CPU 工作量差异均能由本地状态工作、标量项变化和子计划传递解释。所选总成本增加 1，搜索工作仍为可选 492261、必需 308518。原 DISTINCT 第 431 行、AVG 第 38 行仍失败，失败后语句未纳入覆盖。[验收记录](acceptance/artifacts/alignment/a6_grouped_aggregate_state_work_v1/result.json)
+完整诊断的 1274 条成本记录及子节点关系保持，根计划形状与最终选择保持。431 条记录包含聚合状态工作，所有 CPU 工作量差异均能由本地状态工作、标量项变化和子计划传递解释。所选总成本增加 1，搜索工作仍为可选 492261、必需 308518。原 DISTINCT 第 431 行、AVG 第 38 行仍失败，失败后语句未纳入覆盖。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_aggregate_state_work_v1/result.json)
 
 验证前后 20547 项源码、10 项运行输入及 16 份参考的身份一致，原有 290 项内容保留。第 4 项的动态阶段、成本校准与留出验证以及第 1–6 项整体验收继续开放。
 

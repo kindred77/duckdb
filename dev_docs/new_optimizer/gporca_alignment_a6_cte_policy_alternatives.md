@@ -12,4 +12,4 @@ GPORCA 的 `CXformImplementCTEProducer` 把执行方式作为物理候选，并�
 
 完整 CBO 按准确测试名分九批执行 815 项，814 项通过、1 个原预算用例失败、0 项跳过。
 
-原 DISTINCT 与 AVG 验收在第 431 行和第 38 行失败，失败后的语句未计入覆盖。验证期间 20548 项源码、10 项运行输入及 28 份 GPORCA 参考的身份一致。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_cte_policy_alternatives_v1/result.json)
+原 DISTINCT 与 AVG 验收在第 431 行和第 38 行失败，失败后的语句未计入覆盖。验证期间 20548 项源码、10 项运行输入及 28 份 GPORCA 参考的身份一致。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_cte_policy_alternatives_v1/result.json)

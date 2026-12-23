@@ -8,4 +8,4 @@ GPORCA 的 `CExpressionHandle::DeriveStats` 沿当前表达式或 Memo 组取得
 
 同一个分组键放在首列或末列仍取得 [-2, 1]，增加 63 个未引用列带来的统计准备工作增量为 0。48 项定向和相邻检查通过，0 跳过，含所选子统计、别名输入、原生函数改写与固定执行。
 
-Q16 完整搜索的九项候选图及成本对照一致，可选工作 361453→361090，必需工作 277494→277446。两种剪枝模式仍耗尽原 300000 产品预算。[运行结果](acceptance/artifacts/alignment/a6_local_stat_columns_v1/result.json)
+Q16 完整搜索的九项候选图及成本对照一致，可选工作 361453→361090，必需工作 277494→277446。两种剪枝模式仍耗尽原 300000 产品预算。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_local_stat_columns_v1/result.json)

@@ -40,7 +40,7 @@ ScanReadMetrics新增两项uint64计数共16字节，随既有指标对象，A/B
 
 本轮代表仍远未对齐：B1/B2 clean完整聚合71.481/71.507ms对原生24.916/24.970ms，非PK范围59.934/61.022ms对7.588/8.059ms。dense位置构造剩余10.5–10.7ms，包含选择匹配/vector增长/orders，不能把它归给已删除的逐位置select。后续按实际成本继续核实选择匹配和分配、Base认证/解码及其余准备开销，复用已有原语；不为当前查询加特例，不绕过损坏检测。P0持续写入/更大容量、P2 PK/写入维护与T7逐路径门仍开放，T4职责待确认/T6延期不变。
 
-证据根F:/db_test_data/storage_tuning_20261213；A/B源码/六模块/配置归档evidence/delta_range_walk_{before,after}_20261214a。精确输入身份及摘要见[检查点](Delta范围遍历检查点.json)。回退仅恢复ReadData原非索引遍历；不涉及持久格式、数据迁移或产品配置。
+证据根F:/db_test_data/storage_tuning_20261213；A/B源码/六模块/配置归档evidence/delta_range_walk_{before,after}_20261214a。精确输入身份及摘要见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Delta%E8%8C%83%E5%9B%B4%E9%81%8D%E5%8E%86%E6%A3%80%E6%9F%A5%E7%82%B9.json)。回退仅恢复ReadData原非索引遍历；不涉及持久格式、数据迁移或产品配置。
 
 
 合并远端94a2aa90b3e的R3构造器/公共计划辅助后，00d6184caab完整六目标加载链重建通过，delta_range_walk_merge_green_01共36项/43秒、0skip、冻结一致。追加统计/规划/ANALYZE/PREPARE和分组集、DISTINCT、LIMIT、UNNEST、集合运算SQL门；正式CBO入口仍走旧选中计划接口，本机未执行关闭的核心C++测试。合并后源码/六模块/配置归档delta_range_walk_merged_20261214a，存储与benchmark源码逐SHA与B一致；性能ABBA仍为合并前身份，不挪作合并后秒数。

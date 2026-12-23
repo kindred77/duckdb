@@ -34,7 +34,7 @@
 
 ## 证据与后续
 
-原始 run 均在 `F:/db_test_data/storage_tuning_20261213/runs/native_continuous_*`。源码、最终测试 bundle、cache、runner 与 manifest 在 `evidence/native_continuous_final_20261215a`；五个生产模块哈希与前轮归档完全一致并复用原归档引用。正式测试绑定其原 inputs 身份，不冒充最终 runner 的新哈希。小摘要见[检查点](Native持续回收检查点.json)。
+原始 run 均在 `F:/db_test_data/storage_tuning_20261213/runs/native_continuous_*`。源码、最终测试 bundle、cache、runner 与 manifest 在 `evidence/native_continuous_final_20261215a`；五个生产模块哈希与前轮归档完全一致并复用原归档引用。正式测试绑定其原 inputs 身份，不冒充最终 runner 的新哈希。小摘要见[检查点](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/storage_tuning/Native%E6%8C%81%E7%BB%AD%E5%9B%9E%E6%94%B6%E6%A3%80%E6%9F%A5%E7%82%B9.json)。
 
 本切片补齐了受控重复 horizon 的进展证据。P0 更长混合维护债务、正式资源明细与更广容量仍开放；P1 Base 读取/认证及 DML、非 PK 条件/聚合，P2 PK/写入摊销继续推进。
 

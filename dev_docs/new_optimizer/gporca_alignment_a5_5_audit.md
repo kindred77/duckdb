@@ -6,7 +6,7 @@
 ## 要求与当前证据
 
 本表逐条对应[主清单](gporca_alignment.md)和[Task 7](gporca_alignment_a5_a6_plan.md)，没有将未完成的阶段功能转交 A6。
-实际测试名、历史 RED 记录及最终源码身份见[关闭结果](acceptance/artifacts/alignment/a5_5_closure_v1/result.json)。
+实际测试名、历史 RED 记录及最终源码身份见[关闭结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_closure_v1/result.json)。
 
 | 要求 | 实现与实际断言 | 结论 |
 | --- | --- | --- |
@@ -26,7 +26,7 @@
 
 ## 最终运行与身份
 
-最近一次实际完整 `[cbo]` 为 **612/612、0 跳过、134 秒**，运行命令、原始日志哈希及硬件记录见[时间切片结果](acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)。
+最近一次实际完整 `[cbo]` 为 **612/612、0 跳过、134 秒**，运行命令、原始日志哈希及硬件记录见[时间切片结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_5_stage_time_v1/result.json)。
 159 份相关源码/测试、7 个运行文件和 21 份参考在完整门前后、独立存储合并后及本审计时均一致；原有 43 份工作文件保持。
 五个阶段切片的功能 RED 分别为规则 2 测试/9 检查、工作额度 2/26、产品入口 2/46、成本目标 4/17、时间 4/19；已核对原始日志哈希与 Catch 功能失败，而非编译错误或温控中止。
 

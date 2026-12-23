@@ -6,7 +6,7 @@ GPORCA 的 `CPhysical::FUnaryProvidesReqdCols` 通过 `CExpressionHandle::Derive
 
 64 列已登记物理模板的基线中，完整请求和单列请求各使用 131 个可选生成单位。缺失槽位、错误类型、collation 不匹配和不支持的分布在额度 2 时均使候选准备提前停住。修改后，四组拒绝都能在至多一个可选工作单位内完成。同一模板上的单列请求比完整请求少至少 63 个可选生成单位，生成的候选仍保留 64 个输出列。
 
-69 项物理候选、输出布局、来源属性和相邻搜索检查通过，0 跳过。Q16 完整诊断的九项对照一致，可选工作 366651→366651，必需工作 279241→279241。原 300000 产品预算门在两种剪枝模式下均耗尽。[运行结果](acceptance/artifacts/alignment/a6_native_request_output_slots_v1/result.json)
+69 项物理候选、输出布局、来源属性和相邻搜索检查通过，0 跳过。Q16 完整诊断的九项对照一致，可选工作 366651→366651，必需工作 279241→279241。原 300000 产品预算门在两种剪枝模式下均耗尽。[运行结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_native_request_output_slots_v1/result.json)
 
 ## 归并后按所需列集合复用上下文
 
@@ -24,5 +24,5 @@ GPORCA 的 `CPhysical::FUnaryProvidesReqdCols` 通过 `CExpressionHandle::Derive
 反序列举同一集合也复用。改变排序键选择另一实现，缩小列集合另建上下文。
 
 两批定向检查分别通过 181 项和 36 项，均无跳过，覆盖搜索、阶段、Q16、属性、CTE 重优化与外层统计。
-CSE 探针与[上一版 48 条记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/projection_inputs.tsv)
+CSE 探针与[上一版 48 条记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/projection_inputs.tsv)
 逐字节一致。收益由别名回归用例证明，未据此推断常规 CSE 查询提速。

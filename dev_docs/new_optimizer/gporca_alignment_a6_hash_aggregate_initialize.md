@@ -8,4 +8,4 @@ GPORCA 的 `CPhysicalAgg::FAggregateWork` 根据所选物理阶段区分原始�
 
 9 步增量构建和 58 项定向回归通过。完整诊断逐条对照 1274 条成本记录。165 条聚合记录增加了本地初始化成本，369 条 CPU 和总成本变化均可由本地初始化及子计划成本解释。逻辑组、表达式、规则触发、根计划形状、最终选择及搜索工作量一致。两种剪枝模式仍在原 300000 预算处停止。
 
-完整 CBO 共执行 816 项，815 项通过、1 项原预算用例失败、0 项跳过。原 DISTINCT 和 AVG 验收仍分别在第 431 行和第 38 行失败。固定 AVG 对照的两种计划仍返回相同的可空结果，AVG＋SUM 和 SUM＋COUNT 的最小成本均增加四个初始化单位，分别为 45.01953125 和 61.033203125。[验收记录](acceptance/artifacts/alignment/a6_hash_aggregate_initialize_v1/result.json)
+完整 CBO 共执行 816 项，815 项通过、1 项原预算用例失败、0 项跳过。原 DISTINCT 和 AVG 验收仍分别在第 431 行和第 38 行失败。固定 AVG 对照的两种计划仍返回相同的可空结果，AVG＋SUM 和 SUM＋COUNT 的最小成本均增加四个初始化单位，分别为 45.01953125 和 61.033203125。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_hash_aggregate_initialize_v1/result.json)

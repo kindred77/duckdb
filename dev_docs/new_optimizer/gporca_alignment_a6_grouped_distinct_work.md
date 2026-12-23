@@ -1,6 +1,6 @@
 # Task 8 / A6：分组 DISTINCT 原生去重工作量
 
-状态：本切片实现及回归完成；**Q16/AVG 计划门与完整 A5/A6 继续开放**。基线 `ee3638b12c9`。证据见[范围与结果](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/result.json)、[实际 RED](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/red_tests/tests.log)及[归档说明](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/README.md)。
+状态：本切片实现及回归完成；**Q16/AVG 计划门与完整 A5/A6 继续开放**。基线 `ee3638b12c9`。证据见[范围与结果](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/result.json)、[实际 RED](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/red_tests/tests.log)及[归档说明](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/README.md)。
 
 分组 COUNT 与 COUNT DISTINCT 在100行输入的额外CPU均为400，实际固定执行每组分别20/7。未知统计时两者同为4；已知空输入按WHERE false证明零，不把观察为空等同于零语义上界。新增八组合共32次固定根执行，完整VARCHAR/BIGINT及每个g0–g3的结果/唯一性和物理根身份核对；Memo及Engine销毁后各重放两次。初始有六处CPU比较失败，其余结果/内存检查通过。
 
@@ -18,7 +18,7 @@ Q16诊断需分开解释：限定聚合规则搜索在7385工作内完成，原�
 
 ## 当前 Q16 产品记录
 
-[实际成本与阶段记录](acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/q16_observations.json)确认，默认产品第一阶段以2868工作完成，第二阶段消耗其余297132工作，结果为 `BUDGET_WITH_PLAN`，返回原始方案。直接完整规则搜索开/关剪枝也都耗尽，408组/435表达式，未对去重备选完成定价。当前带明确标签的eager诊断确认是探索未完成；这不是无可执行方案。
+[实际成本与阶段记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_grouped_distinct_work_v1/q16_observations.json)确认，默认产品第一阶段以2868工作完成，第二阶段消耗其余297132工作，结果为 `BUDGET_WITH_PLAN`，返回原始方案。直接完整规则搜索开/关剪枝也都耗尽，408组/435表达式，未对去重备选完成定价。当前带明确标签的eager诊断确认是探索未完成；这不是无可执行方案。
 
 限定聚合规则的当前搜索则在7428工作完成：完整原始根成本2029.3020140342601，显式去重根2031.5998269114361，仍按成本选择原始。原始聚合本地额外CPU从86.4变为194.16315626646502，真实去重表工作不再遗漏；新增投影及上层成本也不能忽略。数值是模型工作量，不是计时，不能凭2.3的差额宣称实际快慢。
 

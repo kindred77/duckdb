@@ -20,10 +20,10 @@
 
 ## 验证与适用边界
 
-- [首个框架切片](acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)：左右顺序、零预算、剪枝、非法排列与后缀变化；2 个失败测试、110 处行为检查先 RED，修复后新增及相邻 90 项通过。
-- [原生次序切片](acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)：原生 Hash Join 自然顺序的元数据检查先 RED；接入后真实 Seed/Job 请求的四种预算/剪枝组合及最终相邻 94 项通过，含固定根执行矩阵。
+- [首个框架切片](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_3_child_order_v1/result.json)：左右顺序、零预算、剪枝、非法排列与后缀变化；2 个失败测试、110 处行为检查先 RED，修复后新增及相邻 90 项通过。
+- [原生次序切片](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_3_native_order_v1/result.json)：原生 Hash Join 自然顺序的元数据检查先 RED；接入后真实 Seed/Job 请求的四种预算/剪枝组合及最终相邻 94 项通过，含固定根执行矩阵。
 - 本轮只补已有合同的验证，3 项、10 个依赖/共享/取消组合通过，未修改生产逻辑。首次构建的 Catch 括号语法错误已修正，原日志保留；它不是行为 RED。
-- 最终完整 `[cbo]` 集成门 **547/547、0 跳过，119 秒**，验证前后相关源码、运行文件和参考身份一致；Task 5 / A5.3 已验收。最终结果见 [收尾证据](acceptance/artifacts/alignment/a5_3_task5_closure_v1/result.json)。
+- 最终完整 `[cbo]` 集成门 **547/547、0 跳过，119 秒**，验证前后相关源码、运行文件和参考身份一致；Task 5 / A5.3 已验收。最终结果见 [收尾证据](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_3_task5_closure_v1/result.json)。
 
 收尾门在运行前登记：A5.3 修改了所有 Seed/Expression 子请求形状、回溯和原生 Hash Join 次序，旧完整 543 门早于这些修改；90/94 相邻门不覆盖所有原生算子组合。因此在稳定代码上运行一次完整 `[cbo]`，不因验证用例新增而额外重复相邻门。该范围只含匹配的 C++ 与 CBO SQL，不代表全部 SQL、默认/配置、完整产品域或性能验收。
 

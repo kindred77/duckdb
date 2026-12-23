@@ -10,4 +10,4 @@ Q16 完整搜索的九项诊断对照一致，成本 DAG 差异为零，选中�
 
 按准确测试名分九批执行了 809 项 CBO 用例，808 项通过、1 个原预算用例失败、0 项跳过。
 
-原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败，失败之后的语句未计入覆盖。第 1–6 项整体验收继续开放。[验收记录](acceptance/artifacts/alignment/a6_inflight_expression_closure_v1/result.json)
+原 DISTINCT 与 AVG 验收分别在第 431 行和第 38 行失败，失败之后的语句未计入覆盖。第 1–6 项整体验收继续开放。[验收记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_inflight_expression_closure_v1/result.json)

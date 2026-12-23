@@ -1250,7 +1250,7 @@ ExpressionExecutor，按缓冲区身份核对中间向量、字符串堆和末�
 另固定执行两个候选各 4097 行，核对长度、行号和输出缓冲区，剪枝开关下均选择共享。
 
 Linux reldebug 定向 26 项和相邻回归 685 项通过，零跳过。22 个头文件依赖对象已更新，
-其中 RocksDB 测试对象仅编译。对比 [新记录](acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/nested_case_conversion.tsv)
+其中 RocksDB 测试对象仅编译。对比 [新记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a5_6_cse_planning_work_v1/nested_case_conversion.tsv)
 与 selected_input_remap.tsv，72 行中 64 行完全一致。另 8 行仅涉及开启共享后的
 repeated_aggregate 和 unicode_holdout，两种剪枝设置下生产路径可选工作量各增加 14，
 必需工作量增加 12。隔离路径 GENERATE 增加 11、SCHEDULE 增加 3、必需工作量增加 12。
@@ -1608,9 +1608,9 @@ LEFT JOIN ON i=j AND j=2 仅右侧有约束。原生及相邻 C++ 8/8，补计�
 
 ### E7 过滤表达式与相邻投影的成本输入
 
-cf80e45da5a 加本轮修改。复用[六组客户端对照](acceptance/artifacts/alignment/a6_filter_projection_position.json)
+cf80e45da5a 加本轮修改。复用[六组客户端对照](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_projection_position.json)
 的夹具、设置与 SQL，单线程调用 OptimizePhysicalSelectionForTesting，按所选 CostContext
-自根向下记录[各层成本](acceptance/artifacts/alignment/a6_filter_expression_cost.csv)。A 为直接表达式，
+自根向下记录[各层成本](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_expression_cost.csv)。A 为直接表达式，
 B 为显式投影别名。修复后另把 SELECT 中的求和及外层转换去掉，直接投影 length，保留相同过滤。
 这是分别规划的两条 SQL，不能证明同一 Memo 已生成两种候选。
 
@@ -1640,7 +1640,7 @@ cbo_filter_string_work 在 3 和 80 字节列上先复现成本差 0、转换缓
 
 cbo_filter_string_work 扩展为实际 FilterPushdown 与独立过滤两路。下推前的测试路径继续通过，
 下推后原先缺缓冲且两档宽度成本差为 0，修复后同为 19.25。剪枝开关及 2、17、48 单位恢复
-与连续定价一致。定向及相邻 21 项通过，零跳过。原[分层表](acceptance/artifacts/alignment/a6_filter_expression_cost.csv)
+与连续定价一致。定向及相邻 21 项通过，零跳过。原[分层表](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_expression_cost.csv)
 新增 scan 轮，逐层复核 24 棵选中图。仅默认 A 的六棵树在扫描增加 4235264 单位，
 祖先总价同步变化，算子、行数与其余工作量不变。原聚合默认 A 总价 5119519.07，B 仍为 4554645.47。
 
@@ -1660,7 +1660,7 @@ common_subexpressions，B 开启。local 同时禁用 filter_pushdown。原协�
 未验证自动选胜。单线程、单 CPU、256 MB，按 A/A 和 ABBA 复核总耗时、规划、缓冲池、
 落盘、布局和结果。若低通过率或全过滤超门退化则回核准入，禁止替换控制样本。
 
-[六组自动选胜记录](acceptance/artifacts/alignment/a6_filter_conversion_auto.json)中，B 均在过滤前投影一次。
+[六组自动选胜记录](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_filter_conversion_auto.json)中，B 均在过滤前投影一次。
 按高、低、零通过率排列，默认配置总耗时分别为 32.57→22.50、22.65→21.82、21.67→22.80 ms，
 local 为 31.81→20.96、21.42→21.29、20.86→21.73 ms。结果一致，缓冲池峰值未增加，
 落盘和临时目录峰值均为零。全过滤两组都变慢，未越过总耗时退化门。六组规划均预警，
@@ -1675,7 +1675,7 @@ local 为 31.81→20.96、21.42→21.29、20.86→21.73 ms。结果一致，缓�
 同版 S0 仅取 q01、q02、q03、q04、q11，先记录 Memo 计数与槽位开销，再用原采样器
 复核三条较慢查询的 CPU 栈。无可独立选择的标量替代或显著标量热点时不新增 Scalar Group。
 
-[五例输入、二进制指纹及计数](acceptance/artifacts/alignment/a6_scalar_memo.json)来自 Linux reldebug，
+[五例输入、二进制指纹及计数](https://github.com/kindred77/duckdb/blob/68e81607674c2a1fe4fcef6ab8322fc9731e4e45/dev_docs/new_optimizer/acceptance/artifacts/alignment/a6_scalar_memo.json)来自 Linux reldebug，
 使用 S0 只读库。默认 shell 日志不可查询，首轮未取数，改为 memory 日志单独执行一次 EXPLAIN。
 MemoProfile 的 3、5 统计整个组表达式哈希和判等，6、7 仅统计原绑定未变化的冻结单标量。
 后两项的计时字段未插桩，不按零耗时解释。
