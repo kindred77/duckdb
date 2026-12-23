@@ -109,3 +109,23 @@ WITH RECURSIVE bfs(node) USING KEY(node) AS (
 SELECT * FROM bfs;
 ----
 0
+
+# Counting the symmetric difference prunes the UNION ALL output, but not the EXCEPT keys.
+query I
+WITH RECURSIVE direct(k,v) USING KEY(k) AS (
+	VALUES (1,0),(2,0)
+	UNION ALL
+	SELECT n.k,r.v+1 FROM direct n JOIN recurring.direct r ON r.k=n.k WHERE n.v<1
+), filtered(k,v) USING KEY(k) AS (
+	VALUES (1,0),(2,0)
+	UNION ALL
+	SELECT n.k,r.v+1 FROM filtered n JOIN (SELECT * FROM recurring.filtered WHERE v>=0) r
+	ON r.k=n.k WHERE n.v<1 AND n.k=1
+)
+SELECT count(*) FROM (
+	(SELECT * FROM direct EXCEPT ALL SELECT * FROM filtered)
+	UNION ALL
+	(SELECT * FROM filtered EXCEPT ALL SELECT * FROM direct)
+);
+----
+2

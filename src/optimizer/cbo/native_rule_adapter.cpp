@@ -605,8 +605,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			if (elimination.RemovedJoin()) {
 				prune();
 			}
-			plan->ResolveOperatorTypes();
 		}
+		// Pruning alone can change a UNION ALL layout before the prepared input check.
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
 	}
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&

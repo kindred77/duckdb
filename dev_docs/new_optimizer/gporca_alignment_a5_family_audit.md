@@ -2559,3 +2559,20 @@ recurmap.0ECreL 实际选中两类探测，左侧输出 2、0、1，右侧输出
 recursive_cte_key_identity_projection 通过，recursive_cte_key_probe 第 186 行在进入候选
 枚举前被 UNION 布局检查拒绝，recursive_cte_key_union_plan 第 66 行选 HASH_JOIN。
 原先第 775 行的记录不能代表当前首个失败。下一步修复裁列后的输入校验并复查原断言。
+
+### 裁列后的 UNION ALL 输入类型
+
+4d1f0d5eb51，递归键原第 186 行在 NormalizeInput 后出现 UNION ALL 的 column_count 为 1、
+types 仍有 3 项，两个孩子、无比较类型或关联列。CanOptimizePlan 在 HasImplementation 拒绝，
+尚未进入递归探测候选。原因是 RemoveUnusedColumns 已改布局，类型刷新却依赖可选的连接消除。
+把原 ResolveOperatorTypes 移至最后一次裁列之后，保留集合操作的准入检查与中断检查。
+未增加未裁列输入的遍历。
+
+普通物化双读及单递归控制未复现。recursive_key_fallback.test 新增双递归输入，
+两边仅值列不同，双向 EXCEPT ALL 的计数必须为 2。urec2.QydKn9 修改前同样拒绝，
+urecfix.mbEpAk 改后通过。独立增量树核对 33705 份输入，串行最高 75°C，
+集合、裁列、递归和两份默认原文件等 25 项通过，零跳过。未含 f39114b1802 Rocks 修改。
+
+开发配置预算 300000 三份原文件另跑。identity_projection 通过，key_probe 越过第 186 行，
+首败回到第 775 行 HASH_JOIN 断言。key_union_plan 第 66 行仍选 HASH_JOIN，
+未满足 RECURSIVE_PARTIAL_KEY_JOIN。两处保留原断言。后续优先区分第 66 行是缺少候选还是成本选择。
