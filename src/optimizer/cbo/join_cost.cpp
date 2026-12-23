@@ -1,3 +1,8 @@
+#include "column_data_cost.hpp"
+#include "duckdb/optimizer/cbo/family_parameters.hpp"
+#include "duckdb/common/types/column/column_data_collection_segment.hpp"
+#include "duckdb/main/settings.hpp"
+#include "duckdb/execution/native_plan_helpers.hpp"
 #include "duckdb/optimizer/cbo/operators/join_cost.hpp"
 #include "duckdb/optimizer/cbo/cost_preparation.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
@@ -173,7 +178,7 @@ private:
 	unique_ptr<CorrelatedMarkProgress> mark;
 };
 
-class ComparisonProgram final : public CostProgram {
+class ComparisonProgram : public CostProgram {
 public:
 	bool grouped = false;
 	idx_t fallback = 0;
@@ -221,6 +226,83 @@ public:
 	}
 };
 
+class AsOfLoopRequest final : public RequestCostTask {
+public:
+	bool Quote(const RequestCostInputs &inputs, CostInput &, shared_ptr<const FamilyParameters> &) override {
+		const auto &join =
+		    inputs.memo.GetOperatorSnapshot(inputs.expression).GetOperator().Cast<LogicalComparisonJoin>();
+		return join.HasArbitraryConditions() || Settings::Get<AsofLoopJoinThresholdSetting>(inputs.context);
+	}
+};
+
+class AsOfLoopTask final : public CostPreparationTask {
+public:
+	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
+		const auto &join = inputs.logical.Cast<LogicalComparisonJoin>();
+		const auto &probe = cost.inputs.at(0);
+		if (!join.HasArbitraryConditions() &&
+		    (probe.has_unknown_rows ||
+		     probe.global_rows >= double(Settings::Get<AsofLoopJoinThresholdSetting>(inputs.context)))) {
+			return false;
+		}
+		collection.Materialize(inputs, cost, cost.build_child);
+		// The inverse loop numbers each materialized row.
+		if (cost.column_data_block && !cost.column_data_block->vector_bytes.empty()) {
+			cost.column_data_block->vector_bytes.push_back(ColumnDataCollectionSegment::GetDataSize(sizeof(int64_t)) +
+			                                               ValidityMask::STANDARD_MASK_SIZE);
+		}
+		auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.owner.expression);
+		auto bound =
+		    BindAsOfLoopPlan(inputs.context, join, snapshot.GetChildOutputTypes().at(0).size(), cost.group_state_bytes);
+		if (!bound) {
+			return false;
+		}
+		inputs.parameters = FreezeParameters(std::move(bound));
+		return true;
+	}
+
+private:
+	ColumnDataProgress collection;
+};
+class AsOfLoopProgram final : public ComparisonProgram {
+public:
+	unique_ptr<RequestCostTask> StartRequest() const override {
+		return make_uniq<AsOfLoopRequest>();
+	}
+	unique_ptr<CostPreparationTask> Start() const override {
+		return make_uniq<AsOfLoopTask>();
+	}
+};
+
+class MaterializeJoinTask final : public CostPreparationTask {
+public:
+	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
+		collection.Materialize(inputs, cost, cost.build_child);
+		return true;
+	}
+
+private:
+	ColumnDataProgress collection;
+};
+template <bool PAIRWISE>
+class MaterializeJoinProgram final : public CostProgram {
+public:
+	explicit MaterializeJoinProgram(idx_t nodes) : nodes(nodes) {
+	}
+	unique_ptr<CostPreparationTask> Start() const override {
+		return make_uniq<MaterializeJoinTask>();
+	}
+	double ExpressionWork(const CostInput &cost) const override {
+		auto work = double(nodes) * cost.inputs.at(0).local_rows;
+		if constexpr (PAIRWISE) {
+			work *= cost.inputs.at(1).local_rows;
+		}
+		return MinValue(std::numeric_limits<double>::max(), work);
+	}
+
+private:
+	const idx_t nodes;
+};
 } // namespace
 
 shared_ptr<const CostProgram> HashJoinCost(const NativeScalarProperties &scalar, const LogicalComparisonJoin &join) {
@@ -238,8 +320,19 @@ shared_ptr<const CostProgram> HashJoinCost(const NativeScalarProperties &scalar,
 	return program;
 }
 
-shared_ptr<const CostProgram> ComparisonCost(const NativeScalarProperties &scalar, idx_t comparisons) {
+shared_ptr<const CostProgram> BlockwiseCost(const NativeScalarProperties &scalar) {
+	return make_shared_ptr<const MaterializeJoinProgram<true>>(scalar.node_count);
+}
+shared_ptr<const CostProgram> PositionalCost(const NativeScalarProperties &scalar) {
+	return make_shared_ptr<const MaterializeJoinProgram<false>>(scalar.node_count);
+}
+shared_ptr<const CostProgram> ComparisonCost(const NativeScalarProperties &scalar) {
 	auto program = make_shared_ptr<ComparisonProgram>();
+	program->SetKeys(scalar);
+	return program;
+}
+shared_ptr<const CostProgram> AsOfLoopCost(const NativeScalarProperties &scalar, idx_t comparisons) {
+	auto program = make_shared_ptr<AsOfLoopProgram>();
 	program->SetKeys(scalar);
 	if (comparisons) {
 		program->residual_nodes = scalar.node_count - scalar.left_key_nodes - scalar.right_key_nodes + comparisons;

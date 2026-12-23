@@ -31,6 +31,10 @@ public:
 		}
 	}
 
+	OptimizationLevel Priority() const override {
+		return ALGORITHM == CostOperation::HASH_JOIN ? OptimizationLevel::HIGH : OptimizationLevel::LOW;
+	}
+
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		if constexpr (ALGORITHM == CostOperation::HASH_JOIN) {
 			return HashJoinMapping();

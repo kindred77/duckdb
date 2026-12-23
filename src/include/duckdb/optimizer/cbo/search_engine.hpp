@@ -261,10 +261,6 @@ public:
 	virtual ~PhysicalCandidateProvider() = default;
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
-	virtual OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
-	                                               PhysicalOperatorId implementation) const {
-		return OptimizationLevel::LOW;
-	}
 	virtual optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
 	                                                   const SearchEnvironment &environment, SearchBudget &budget) = 0;
 	//! A bounded set of native incumbent choices, independent of optional exploration.

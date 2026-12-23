@@ -316,13 +316,11 @@ private:
 		}
 		if (recipe.implementation == NativePhysicalImplementation::PARTITIONED_AGGREGATE &&
 		    purpose == NativeSelectionPurpose::EXECUTION) {
-			const auto &child = *plan.children.at(0);
-			auto columns =
-			    provider.GetSingleValuePartitionColumns(child, child.key.required.single_value_partitions, budget);
-			if (!columns) {
-				throw InternalException("Selected partition source no longer satisfies the grouping request");
+			const auto &columns = recipe.AggregateProgram().partition_columns;
+			if (columns.empty()) {
+				throw InternalException("Missing frozen partition source columns");
 			}
-			NativeBinding(*result).Prepare<AggregateExecution>().partition_columns = std::move(*columns);
+			NativeBinding(*result).Prepare<AggregateExecution>().partition_columns = columns;
 		}
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;

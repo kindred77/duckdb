@@ -411,12 +411,8 @@ public:
 			    projection->vector_expressions == nodes ? CostOperation::VECTOR_PROJECTION : CostOperation::PROJECTION;
 		}
 		if (!filter || NeedsColumns()) {
-			auto stats =
-			    NeedsColumns()
-			        ? inputs.statistics.GetGroupStatisticsSnapshot(inputs.memo.GetChildGroups(inputs.expression).at(0))
-			        : nullptr;
 			PrepareProjectionWork(cost, inputs.sources.native_threads, double(nodes), *projection, inputs.environment,
-			                      inputs.work, nullptr, std::move(stats), progress);
+			                      inputs.work, nullptr, inputs.representative_input, progress);
 		}
 		return true;
 	}

@@ -20,6 +20,7 @@ class NativeTableInOutInputPlan;
 struct NativeAggregateCandidateProgram {
 	vector<shared_ptr<const BaseStatistics>> group_statistics;
 	shared_ptr<const NativeAggregateRecipe> expressions;
+	vector<column_t> partition_columns;
 };
 
 struct NativeRegistration {
@@ -71,8 +72,6 @@ public:
 	                                const NativeRuleRegistry &registry);
 	~NativePhysicalCandidateProvider() override;
 	idx_t GetVersion() const override;
-	OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
-	                                       PhysicalOperatorId implementation) const override;
 	StatisticsVersion GetStatisticsVersion() const;
 	vector<PropertyColumn> GetOutputColumns(GroupId group, SearchBudget &budget);
 	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.

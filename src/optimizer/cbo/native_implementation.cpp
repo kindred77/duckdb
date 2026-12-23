@@ -78,67 +78,6 @@ void NativeCTEParameters::ValidateProducer(PhysicalOperator &producer) const {
 	}
 }
 
-static bool IsColumnJoinCondition(const JoinCondition &condition) {
-	return condition.IsComparison() && condition.GetLHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
-	       condition.GetRHS().GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
-}
-
-static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinCondition &condition,
-                                  NativePhysicalImplementation implementation) {
-	using Impl = NativePhysicalImplementation;
-	if (!condition.IsComparison()) {
-		return false;
-	}
-	if (join.join_type == JoinType::MARK) {
-		// Keep the null-safe grouping prefix intact. Only the final scalar key contributes to UNKNOWN.
-		if (join.conditions.size() != join.mark_types.size() + 1 || &condition != &join.conditions.back() ||
-		    condition.GetLHS().GetReturnType().IsNested() || condition.GetRHS().GetReturnType().IsNested()) {
-			return false;
-		}
-		if (!join.mark_types.empty() && condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
-			return false;
-		}
-	}
-	// Hash joins evaluate comparison keys on their own inputs. Admission separately requires an equality key.
-	const bool hash = implementation == Impl::HASH_JOIN && join.join_type != JoinType::MARK;
-	const bool asof = implementation == Impl::ASOF_JOIN || implementation == Impl::ASOF_LOOP_JOIN;
-	switch (condition.GetComparisonType()) {
-	case ExpressionType::COMPARE_EQUAL:
-	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-		if (!asof && implementation != Impl::HASH_JOIN && implementation != Impl::RECURSIVE_KEY_JOIN &&
-		    !(implementation == Impl::DELIM_HASH_JOIN && join.join_type == JoinType::MARK &&
-		      !join.mark_types.empty())) {
-			return false;
-		}
-		break;
-	case ExpressionType::COMPARE_NOTEQUAL:
-	case ExpressionType::COMPARE_DISTINCT_FROM:
-		if (!hash && (implementation != Impl::NESTED_LOOP_JOIN || join.conditions.size() != 1)) {
-			return false;
-		}
-		break;
-	case ExpressionType::COMPARE_LESSTHAN:
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-	case ExpressionType::COMPARE_GREATERTHAN:
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		// A reordered tail expression can be evaluated per matching pair instead of per input.
-		if (!hash && !asof && implementation != Impl::NESTED_LOOP_JOIN &&
-		    !(implementation == Impl::PIECEWISE_MERGE_JOIN && join.conditions.size() == 1) &&
-		    !(implementation == Impl::IE_JOIN && join.conditions.size() == 2)) {
-			return false;
-		}
-		break;
-	default:
-		return false;
-	}
-	auto &left = condition.GetLHS();
-	auto &right = condition.GetRHS();
-	// Binding has already applied collation functions to both sides. Check the resulting key types.
-	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
-	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
-	       !ExpressionBarrier::Contains(right);
-}
-
 static bool SupportsWriterExpression(const Expression &expr, const vector<LogicalType> &types) {
 	if (ExpressionBarrier::Required(expr) || ExpressionBarrier::Contains(expr)) {
 		return false;
@@ -157,54 +96,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 	idx_t arity = 1;
 	LogicalOperatorType expected;
 	switch (implementation) {
-	case NativePhysicalImplementation::UNION_ALL:
-	case NativePhysicalImplementation::UNION_DISTINCT:
-		expected = LogicalOperatorType::LOGICAL_UNION;
-		arity = child_count;
-		break;
-	case NativePhysicalImplementation::EXCEPT_ALL:
-	case NativePhysicalImplementation::EXCEPT_DISTINCT:
-		expected = LogicalOperatorType::LOGICAL_EXCEPT;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::INTERSECT_ALL:
-	case NativePhysicalImplementation::INTERSECT_DISTINCT:
-		expected = LogicalOperatorType::LOGICAL_INTERSECT;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
-		expected = op.type == LogicalOperatorType::LOGICAL_ANY_JOIN ? LogicalOperatorType::LOGICAL_ANY_JOIN
-		                                                            : LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::DELIM_SCAN:
-		expected = LogicalOperatorType::LOGICAL_DELIM_GET;
-		arity = 0;
-		break;
-	case NativePhysicalImplementation::DELIM_HASH_JOIN:
-		expected = LogicalOperatorType::LOGICAL_DELIM_JOIN;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::ASOF_LOOP_JOIN:
-	case NativePhysicalImplementation::ASOF_JOIN:
-		expected = LogicalOperatorType::LOGICAL_ASOF_JOIN;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::RECURSIVE_KEY_JOIN:
-	case NativePhysicalImplementation::HASH_JOIN:
-	case NativePhysicalImplementation::IE_JOIN:
-	case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
-	case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-		expected = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::PARTITIONED_AGGREGATE:
-	case NativePhysicalImplementation::PERFECT_HASH_AGGREGATE:
-	case NativePhysicalImplementation::LIMITED_DISTINCT:
-	case NativePhysicalImplementation::HASH_AGGREGATE:
-	case NativePhysicalImplementation::UNGROUPED_AGGREGATE:
-		expected = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-		break;
 	case NativePhysicalImplementation::SAMPLE_SCAN:
 	case NativePhysicalImplementation::SAMPLE:
 		expected = LogicalOperatorType::LOGICAL_SAMPLE;
@@ -220,15 +111,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		break;
 	case NativePhysicalImplementation::TOP_N:
 		expected = LogicalOperatorType::LOGICAL_TOP_N;
-		break;
-	case NativePhysicalImplementation::POSITIONAL_SCAN:
-	case NativePhysicalImplementation::POSITIONAL_JOIN:
-		expected = LogicalOperatorType::LOGICAL_POSITIONAL_JOIN;
-		arity = 2;
-		break;
-	case NativePhysicalImplementation::CROSS_PRODUCT:
-		expected = LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
-		arity = 2;
 		break;
 	case NativePhysicalImplementation::EXPLAIN:
 		expected = LogicalOperatorType::LOGICAL_EXPLAIN;
@@ -393,18 +275,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 			return "Unsupported native recursive CTE layout or mode";
 		}
 	}
-	if (expected == LogicalOperatorType::LOGICAL_UNION || expected == LogicalOperatorType::LOGICAL_EXCEPT ||
-	    expected == LogicalOperatorType::LOGICAL_INTERSECT) {
-		auto &setop = op.Cast<LogicalSetOperation>();
-		const bool all = implementation == NativePhysicalImplementation::UNION_ALL ||
-		                 implementation == NativePhysicalImplementation::EXCEPT_ALL ||
-		                 implementation == NativePhysicalImplementation::INTERSECT_ALL;
-		if (child_count < 2 || !setop.column_count || (!op.types.empty() && setop.column_count != op.types.size()) ||
-		    setop.setop_all != all || setop.correlated_column_count > setop.column_count ||
-		    (!setop.comparison_types.empty() && setop.comparison_types.size() != setop.column_count)) {
-			return "Native set operation recipe has invalid arity, layout or semantics";
-		}
-	}
 	if (expected == LogicalOperatorType::LOGICAL_SAMPLE) {
 		auto &sample = op.Cast<LogicalSample>();
 		if (!sample.sample_options || sample.sample_options->method == SampleMethod::INVALID ||
@@ -428,176 +298,6 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 		auto &topn = op.Cast<LogicalTopN>();
 		if (topn.orders.empty() || topn.limit > std::numeric_limits<idx_t>::max() - topn.offset) {
 			return "Native physical TopN recipe requires sort keys and a non-overflowing heap size";
-		}
-	}
-	if (implementation == NativePhysicalImplementation::BLOCKWISE_NL_JOIN) {
-		const auto type = op.Cast<LogicalJoin>().join_type;
-		if (type == JoinType::INVALID || type == JoinType::MARK || type == JoinType::SINGLE ||
-		    type == JoinType::RIGHT_SEMI || type == JoinType::RIGHT_ANTI) {
-			return "Unsupported native blockwise join type";
-		}
-		if (expected == LogicalOperatorType::LOGICAL_ANY_JOIN) {
-			const auto &condition = op.Cast<LogicalAnyJoin>().condition;
-			if (!condition || condition->GetReturnType() != LogicalType::BOOLEAN) {
-				return "Native ANY join requires a boolean condition";
-			}
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_ASOF_JOIN) {
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty() ||
-		    (join.join_type != JoinType::INNER && join.join_type != JoinType::LEFT &&
-		     join.join_type != JoinType::RIGHT && join.join_type != JoinType::OUTER)) {
-			return "Unsupported native ASOF shape";
-		}
-		if (implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN && !SupportsAsOfLoopJoin(join)) {
-			return "Unsupported inverse ASOF loop";
-		}
-		idx_t ranges = 0;
-		for (auto &condition : join.conditions) {
-			if (!condition.IsComparison() && implementation == NativePhysicalImplementation::ASOF_LOOP_JOIN &&
-			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
-				continue;
-			}
-			if ((!IsColumnJoinCondition(condition) && !SupportsExpressionKey(join, condition, implementation)) ||
-			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "ASOF requires safe comparison keys of matching types";
-			}
-			switch (condition.GetComparisonType()) {
-			case ExpressionType::COMPARE_EQUAL:
-			case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-				break;
-			case ExpressionType::COMPARE_GREATERTHAN:
-			case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-			case ExpressionType::COMPARE_LESSTHAN:
-			case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-				ranges++;
-				break;
-			default:
-				return "Unsupported ASOF comparison";
-			}
-		}
-		if (ranges != 1) {
-			return "ASOF requires one range key";
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-	    expected == LogicalOperatorType::LOGICAL_DELIM_JOIN) {
-		const bool delim = implementation == NativePhysicalImplementation::DELIM_HASH_JOIN;
-		const bool hash = delim || implementation == NativePhysicalImplementation::HASH_JOIN;
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		if (join.join_type == JoinType::INVALID || join.conditions.empty() ||
-		    delim == join.duplicate_eliminated_columns.empty()) {
-			return "Native comparison join has missing conditions or inconsistent Delim state";
-		}
-		for (auto &key : join.duplicate_eliminated_columns) {
-			if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-				return "Native Delim requires bound producer columns";
-			}
-		}
-		for (auto &condition : join.conditions) {
-			if (hash && join.join_type != JoinType::MARK && !condition.IsComparison() &&
-			    condition.GetJoinExpression().GetReturnType() == LogicalType::BOOLEAN) {
-				continue;
-			}
-			if (!IsColumnJoinCondition(condition) && !SupportsExpressionKey(join, condition, implementation)) {
-				return "Unsupported native comparison join key";
-			}
-			if ((implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN ||
-			     implementation == NativePhysicalImplementation::IE_JOIN) &&
-			    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-				return "Native range join requires matching key types";
-			}
-		}
-		if (join.join_type == JoinType::MARK && !join.mark_types.empty()) {
-			if (!hash || join.mark_types.size() > join.conditions.size() ||
-			    join.conditions.size() - join.mark_types.size() > 1) {
-				return "Native MARK metadata requires hash keys with at most one quantified comparison";
-			}
-			for (idx_t i = 0; i < join.mark_types.size(); i++) {
-				auto &condition = join.conditions[i];
-				if (condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM ||
-				    !condition.GetLHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i]) ||
-				    !condition.GetRHS().GetReturnType().EqualsIncludingCollation(join.mark_types[i])) {
-					return "Native MARK metadata requires matching null-safe key types";
-				}
-			}
-			if (join.conditions.size() > join.mark_types.size()) {
-				auto &condition = join.conditions.back();
-				if (!condition.GetLHS().GetReturnType().EqualsIncludingCollation(condition.GetRHS().GetReturnType())) {
-					return "Native quantified MARK requires matching comparison types";
-				}
-				switch (condition.GetComparisonType()) {
-				case ExpressionType::COMPARE_EQUAL:
-				case ExpressionType::COMPARE_NOTEQUAL:
-				case ExpressionType::COMPARE_LESSTHAN:
-				case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-				case ExpressionType::COMPARE_GREATERTHAN:
-				case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-					break;
-				default:
-					return "Unsupported native quantified MARK comparison";
-				}
-			}
-		}
-		idx_t range_count = 0;
-		if (implementation == NativePhysicalImplementation::RECURSIVE_KEY_JOIN) {
-			if (join.join_type != JoinType::INNER || !join.HasEquality(range_count)) {
-				return "Recursive probe requires an inner equality join";
-			}
-			// The probe emits mapped columns, but residuals reference the full concatenated inputs.
-			if (!join.left_projection_map.empty() || !join.right_projection_map.empty()) {
-				for (auto &condition : join.conditions) {
-					const auto comparison = condition.GetComparisonType();
-					if (comparison != ExpressionType::COMPARE_EQUAL &&
-					    comparison != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
-						return "Projected recursive probe cannot apply residual predicates";
-					}
-				}
-			}
-		}
-		if (hash && !join.HasEquality(range_count)) {
-			return "Native physical hash join recipe requires equality";
-		}
-		if (implementation == NativePhysicalImplementation::IE_JOIN) {
-			join.HasEquality(range_count);
-			if (range_count < 2 || join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_SEMI ||
-			    join.join_type == JoinType::RIGHT_ANTI) {
-				return "Native IEJoin requires two range keys and a supported join type";
-			}
-		}
-		if (implementation == NativePhysicalImplementation::PIECEWISE_MERGE_JOIN) {
-			if (join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_ANTI ||
-			    join.HasEquality(range_count) || !range_count ||
-			    (join.conditions.size() > 1 &&
-			     (join.join_type == JoinType::MARK || join.join_type == JoinType::SEMI ||
-			      join.join_type == JoinType::ANTI || join.join_type == JoinType::RIGHT_SEMI))) {
-				return "Unsupported native piecewise merge join";
-			}
-		}
-		if (implementation == NativePhysicalImplementation::NESTED_LOOP_JOIN) {
-			if (join.join_type == JoinType::SEMI || join.join_type == JoinType::ANTI ||
-			    join.join_type == JoinType::MARK || join.join_type == JoinType::RIGHT_SEMI) {
-				for (auto &condition : join.conditions) {
-					auto type = condition.GetLHS().GetReturnType().InternalType();
-					if (condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM &&
-					    type != PhysicalType::STRUCT && type != PhysicalType::LIST && type != PhysicalType::ARRAY) {
-						return "Native scalar nested loop mark kernel does not support null-safe equality";
-					}
-				}
-			}
-			if (join.join_type == JoinType::SINGLE || join.join_type == JoinType::RIGHT_ANTI ||
-			    (join.join_type == JoinType::MARK && join.conditions.size() != 1) ||
-			    !PhysicalNestedLoopJoin::IsSupported(join.conditions, join.join_type)) {
-				return "Unsupported native physical nested loop join recipe";
-			}
-		}
-	}
-	if (expected == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-		auto &aggregate = op.Cast<LogicalAggregate>();
-		auto ungrouped = aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
-		if (ungrouped != (implementation == NativePhysicalImplementation::UNGROUPED_AGGREGATE)) {
-			return "Native physical aggregate implementation does not match grouping";
 		}
 	}
 	return nullptr;

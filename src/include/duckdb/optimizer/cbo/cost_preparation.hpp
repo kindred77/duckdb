@@ -52,6 +52,7 @@ inline idx_t NativeCandidateEstimatedRows(double rows) {
 namespace cbo {
 
 class FamilyParameters;
+struct CostMetadata;
 struct SelectedLayouts;
 struct SourceStatistics;
 
@@ -61,11 +62,13 @@ struct RequestCostInputs {
 	NativeStatisticsProvider &statistics;
 	SourceStatistics &sources;
 	GroupExpressionId expression;
+	CostMetadata &metadata;
 	const NativeScalarProperties &scalar;
 	const RequiredProperties &required;
 	const SearchEnvironment &environment;
 	NativeCandidateWork &work;
 	std::function<void()> validate;
+	const shared_ptr<const NativeStatisticsSnapshot> &representative_input;
 };
 
 class RequestCostTask {
@@ -73,6 +76,9 @@ public:
 	virtual ~RequestCostTask() = default;
 	virtual bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &outputs,
 	                    DerivedProperties &properties) {
+		return true;
+	}
+	virtual bool RequireInputs(const RequestCostInputs &, vector<RequiredProperties> &) {
 		return true;
 	}
 	virtual bool NeedsColumns() const {
@@ -93,6 +99,9 @@ struct SelectedCostInputs {
 	const Memo &memo;
 	const CostContext &owner;
 	SourceStatistics &sources;
+	CostMetadata &metadata;
+	FinalizedCandidate &selection;
+	const shared_ptr<const FamilyParameters> &initial;
 	SelectedLayouts &layouts;
 	const SearchEnvironment &environment;
 	std::function<NativeStatisticsColumns(idx_t, Memo::SlotMappingProgress &)> columns;

@@ -40,8 +40,6 @@ struct ExpressionOrigin {
 	bool intermediate = false;
 };
 
-enum class OptimizationLevel : uint8_t { LOW, HIGH };
-
 //! An implementation template, independent of estimated costs and frozen construction recipes.
 struct PhysicalExpressionDescriptor {
 	GroupExpressionId origin;

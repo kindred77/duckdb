@@ -6,6 +6,8 @@
 
 namespace duckdb {
 
+enum class OptimizationLevel : uint8_t { LOW, HIGH };
+
 struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 	using TypedIndex::TypedIndex;
 };
@@ -71,6 +73,10 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	virtual OptimizationLevel Priority() const {
+		return OptimizationLevel::LOW;
+	}
+
 	virtual optional_ptr<const ExecutionMapping> Mapping() const {
 		return nullptr;
 	}

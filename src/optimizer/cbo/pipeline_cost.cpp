@@ -1,3 +1,4 @@
+#include "column_data_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/pipeline_cost.hpp"
 #include "source_statistics.hpp"
 #include "duckdb/execution/operator/aggregate/physical_limited_distinct.hpp"
@@ -349,13 +350,19 @@ private:
 class CrossProductTask final : public CostPreparationTask {
 public:
 	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
-		PrepareCrossProduct(cost, inputs);
+		if (!prepared) {
+			PrepareCrossProduct(cost, inputs);
+			prepared = true;
+		}
+		collection.Materialize(inputs, cost, cost.build_child);
 		return true;
 	}
 
 private:
 	unique_ptr<PipelineProgress> pipelines;
 	unique_ptr<PipelineProgress> uncached;
+	ColumnDataProgress collection;
+	bool prepared = false;
 	idx_t cache_column = 0;
 	bool cache_supported = true;
 	void PrepareCrossProduct(CostInput &cost, const SelectedCostInputs &inputs) {

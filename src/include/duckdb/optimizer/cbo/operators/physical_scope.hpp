@@ -129,6 +129,10 @@ using PhysicalAdaptiveCTE = PhysicalCTE<LogicalMaterializedCTE, CostOperation::C
 using PhysicalMaterializedCTE = PhysicalCTE<LogicalMaterializedCTE, CostOperation::CTE>;
 class PhysicalDelimJoin final : public SnapshotOperator<PhysicalDelimJoin, LogicalComparisonJoin> {
 public:
+	OptimizationLevel Priority() const override {
+		return OptimizationLevel::HIGH;
+	}
+
 	using SnapshotOperator::SnapshotOperator;
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return HashJoinMapping();

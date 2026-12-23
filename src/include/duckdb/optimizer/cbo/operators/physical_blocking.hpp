@@ -8,6 +8,8 @@
 namespace duckdb {
 namespace cbo {
 
+shared_ptr<const CostProgram> AggregateCost(CostOperation operation);
+
 template <CostOperation ALGORITHM>
 const ExecutionMapping &AggregateMapping();
 
@@ -25,6 +27,15 @@ public:
 		if (!semantics || semantics->GetOperator().type != LogicalAggregate::TYPE) {
 			throw InternalException("Invalid aggregate parameters");
 		}
+	}
+
+	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &) const override {
+		return AggregateCost(ALGORITHM);
+	}
+	OptimizationLevel Priority() const override {
+		return ALGORITHM == CostOperation::HASH_AGGREGATE || ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE
+		           ? OptimizationLevel::HIGH
+		           : OptimizationLevel::LOW;
 	}
 
 	optional_ptr<const ExecutionMapping> Mapping() const override {

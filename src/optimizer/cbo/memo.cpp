@@ -3400,9 +3400,6 @@ void Memo::RemoveLogicalParents(idx_t first_group) {
 optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
                                                        const std::function<bool()> &permit_insert) {
 	GetOperatorSnapshot(physical.origin);
-	if (physical.optimization_level > OptimizationLevel::HIGH) {
-		throw InvalidInputException("Invalid physical optimization level");
-	}
 	if (!physical.implementation.IsValid()) {
 		throw InternalException("Memo physical expression has no implementation template");
 	}
@@ -3422,6 +3419,10 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	properties.Validate(LocalTopology());
 	if (!physical.op) {
 		throw InternalException("Memo physical expression has no operator definition");
+	}
+	physical.optimization_level = physical.op->Priority();
+	if (physical.optimization_level > OptimizationLevel::HIGH) {
+		throw InvalidInputException("Invalid physical optimization level");
 	}
 	if (physical.op->family != physical.implementation) {
 		throw InternalException("Physical operator family differs from the implementation template");

@@ -129,7 +129,13 @@ public:
 			return CrossProductCost(scalar);
 		}
 		if constexpr (OPERATION == CostOperation::ASOF_LOOP_JOIN) {
-			return ComparisonCost(scalar, this->Parameters().conditions.size());
+			return AsOfLoopCost(scalar, this->Parameters().conditions.size());
+		}
+		if constexpr (OPERATION == CostOperation::POSITIONAL_JOIN) {
+			return PositionalCost(scalar);
+		}
+		if constexpr (std::is_same<LOGICAL, LogicalJoin>::value) {
+			return BlockwiseCost(scalar);
 		}
 		if constexpr (OPERATION == CostOperation::ASOF_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN ||
 		              OPERATION == CostOperation::IE_JOIN) {
@@ -142,10 +148,6 @@ public:
 		input.operation = OPERATION;
 		input.variable_state =
 		    OPERATION != CostOperation::POSITIONAL_SCAN && OPERATION != CostOperation::RECURSIVE_KEY_JOIN;
-		if constexpr (std::is_same<LOGICAL, LogicalJoin>::value) {
-			input.extra_cpu_work =
-			    MinValue(std::numeric_limits<double>::max(), input.extra_cpu_work * input.inputs.at(1).local_rows);
-		}
 		if constexpr (OPERATION == CostOperation::IE_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN) {
 			input.range_join_residuals =
 			    this->Parameters().conditions.size() - (OPERATION == CostOperation::IE_JOIN ? 2 : 1);

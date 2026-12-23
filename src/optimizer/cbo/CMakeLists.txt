@@ -18,6 +18,7 @@ add_library_unity(
   properties.cpp
   statistics_provider.cpp
   cost_model.cpp
+  join_rules.cpp
   join_cost.cpp
   memo_search.cpp
   search_engine.cpp
@@ -32,6 +33,9 @@ add_library_unity(
   projection_cost.cpp
   filter_cost.cpp
   access_execution.cpp
+  cost_metadata.cpp
+  column_data_cost.cpp
+  aggregate_cost.cpp
   aggregate_execution.cpp
   set_execution.cpp
   join_execution.cpp

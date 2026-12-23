@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "cbo_test_operator.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "cbo_cost_graph.hpp"
@@ -77,7 +78,6 @@ public:
 	vector<SearchCandidate> candidates;
 	vector<idx_t> seeds;
 	idx_t version = 0;
-	unordered_map<idx_t, OptimizationLevel> levels;
 	idx_t enumerations = 0;
 	bool multiple_seed_alternatives = false;
 	std::function<void()> on_enumerate;
@@ -86,10 +86,12 @@ public:
 	idx_t GetVersion() const override {
 		return version;
 	}
-	OptimizationLevel GetOptimizationLevel(GroupExpressionId expression,
-	                                       PhysicalOperatorId implementation) const override {
-		auto level = levels.find(implementation.index);
-		return level == levels.end() ? OptimizationLevel::LOW : level->second;
+	void SetLevel(idx_t id, OptimizationLevel priority) {
+		for (auto &candidate : candidates) {
+			if (candidate.physical_operator.index == id) {
+				candidate.op = make_shared_ptr<TestPhysicalOperator>(candidate.physical_operator, priority);
+			}
+		}
 	}
 
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
@@ -144,10 +146,6 @@ public:
 			physical.implementation = candidate.physical_operator;
 			physical.op = candidate.op;
 			physical.implementation_version = version;
-			auto level = levels.find(candidate.physical_operator.index);
-			if (level != levels.end()) {
-				physical.optimization_level = level->second;
-			}
 			cursor.expressions.push_back({std::move(physical), candidate.children});
 		}
 		return true;
@@ -3046,7 +3044,8 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT count(*) FROM range(8)");
+	const bool grouped = GENERATE(false, true);
+	parser.ParseQuery(grouped ? "SELECT i,count(*) FROM range(8) t(i) GROUP BY i" : "SELECT count(*) FROM range(8)");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -3061,7 +3060,12 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 	NativePhysicalCandidateProvider provider(*con.context, memo, statistics);
 	auto expected = provider.GetImplementationTemplates(source, budget);
 	REQUIRE(expected.complete);
-	REQUIRE(expected.expressions.size() > 1);
+	if (grouped) {
+		REQUIRE(expected.expressions.size() > 1);
+	} else {
+		REQUIRE(expected.expressions.size() == 1);
+		REQUIRE(expected.expressions[0].physical.op->TryCast<cbo::PhysicalUngroupedAggregate>());
+	}
 	ImplementationTemplateCursor cursor;
 	for (idx_t i = 0; i < expected.expressions.size(); i++) {
 		SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
@@ -3959,7 +3963,7 @@ TEST_CASE("CBO optimization prices higher levels before damping to low", "[cbo][
 	provider.candidates = {FrameworkLeaf(expression, 1, 4), FrameworkLeaf(expression, 2, 2),
 	                       FrameworkLeaf(expression, 9, 20)};
 	provider.seeds = {9};
-	provider.levels[2] = OptimizationLevel::HIGH;
+	provider.SetLevel(2, OptimizationLevel::HIGH);
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
@@ -4874,8 +4878,8 @@ TEST_CASE("CBO fixed child combinations trigger enforcers before group priority 
 	provider.candidates.push_back(std::move(parent));
 	provider.candidates.push_back(FrameworkSort(expression, root));
 	provider.seeds = {1, 4};
-	provider.levels[3] = level;
-	provider.levels[4] = level;
+	provider.SetLevel(3, level);
+	provider.SetLevel(4, level);
 	SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
 	auto result = engine.Optimize(root, FrameworkRequest(true));
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
@@ -6279,8 +6283,8 @@ TEST_CASE("CBO late high priority enforcers remain eligible after damping",
 		requests++;
 		return FrameworkRequest();
 	};
-	provider.levels[2] = OptimizationLevel::HIGH;
-	provider.levels[3] = OptimizationLevel::HIGH;
+	provider.SetLevel(2, OptimizationLevel::HIGH);
+	provider.SetLevel(3, OptimizationLevel::HIGH);
 	SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
 
 	idx_t stops = 0;
@@ -6504,7 +6508,7 @@ TEST_CASE("CBO same-stage retries retain progress through pricing", "[cbo][cbo_s
 		for (idx_t id = 1; id <= width; id++) {
 			provider.candidates.push_back(FrameworkLeaf(source, id, double(width + 1 - id)));
 			if (mixed && id % 2 == 1) {
-				provider.levels[id] = OptimizationLevel::HIGH;
+				provider.SetLevel(id, OptimizationLevel::HIGH);
 			}
 		}
 		if (seed) {

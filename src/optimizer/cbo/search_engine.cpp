@@ -839,8 +839,6 @@ struct SearchEngine::State {
 		physical.implementation = candidate.physical_operator;
 		physical.op = candidate.op;
 		physical.implementation_version = context.key.implementations;
-		physical.optimization_level =
-		    implementations.GetOptimizationLevel(candidate.expression, candidate.physical_operator);
 		physical.enforcer = candidate.enforcer;
 		if (candidate.enforcer) {
 			physical.order = context.key.required.order;
