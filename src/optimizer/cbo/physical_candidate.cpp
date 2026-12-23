@@ -6305,7 +6305,6 @@ struct NativePhysicalCandidateProvider::State {
 		}
 		const auto source_kind = definition->Sources();
 		const bool cte = implementation == NativePhysicalImplementation::MATERIALIZED_CTE;
-		const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		const bool required_materialization = cte && RequiresCTEMaterialization(environment);
 		const bool materialize_cte = cte && definition->TryCast<cbo::PhysicalMaterializedCTE>();
 		if (required_materialization && !materialize_cte) {
@@ -6314,7 +6313,6 @@ struct NativePhysicalCandidateProvider::State {
 
 		const bool cte_scan = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
 		const idx_t source_child = definition->SourceChild();
-		const auto cte_id = (cte || recursive) ? op.Cast<LogicalCTE>().table_index : TableIndex();
 		if (required.single_source && source_kind == NativeSourceKind::MULTIPLE) {
 			return nullopt;
 		}
@@ -6325,11 +6323,6 @@ struct NativePhysicalCandidateProvider::State {
 		result.expression = expression;
 		result.op = definition;
 		result.children = children;
-		vector<TableIndex> delim_scans;
-		if (auto delim = definition->TryCast<cbo::PhysicalDelimJoin>()) {
-			result.cost.delim_producer = delim->Producer();
-			delim_scans = statistics.GetDelimScans(expression);
-		}
 		CandidateLayout scratch;
 		auto &layout = resume ? *resume : scratch;
 		PrepareOutputLayout(expression, layout, work);
@@ -6814,8 +6807,7 @@ struct NativePhysicalCandidateProvider::State {
 			break;
 		}
 		result.child_request = [child_requests = std::move(child_requests), output_to_input = std::move(order_inputs),
-		                        source_child, cte_id, cte_policy = result.cost.cte_policy, recursive,
-		                        delim_scans = std::move(delim_scans), delim_producer = result.cost.delim_producer,
+		                        this, definition, expression, source_child,
 		                        push_order](idx_t index, const OptimizationContextKey &context_key,
 		                                    const vector<shared_ptr<const CostContext>> &previous) {
 			const auto &required = context_key.required;
@@ -6835,32 +6827,7 @@ struct NativePhysicalCandidateProvider::State {
 				}
 			}
 			ChildOptimizationRequest result(std::move(request));
-			if (delim_producer.IsValid() && index != delim_producer.GetIndex()) {
-				auto &producer = previous.at(delim_producer.GetIndex());
-				if (!producer || !producer->statistics || !producer->baseline_statistics) {
-					throw InternalException("Delim consumer needs selected producer statistics");
-				}
-				auto inputs = context_key.inputs;
-				// PrepareStatisticsRequests maps join output slots onto the consumer child.
-				inputs.relational = {};
-				for (auto scan : delim_scans) {
-					inputs.cte_statistics.push_back({scan, producer->statistics, producer->baseline_statistics});
-				}
-				result.inputs = std::move(inputs);
-			}
-			if (cte_id.IsValid() && index == 1) {
-				if (previous.size() != 2 || !previous[0] || !previous[0]->statistics ||
-				    !previous[0]->baseline_statistics) {
-					throw InternalException("Native CTE query requires its selected producer statistics pair");
-				}
-				auto inputs = context_key.inputs;
-				if (recursive) {
-					inputs.relational = {};
-				}
-				inputs.cte_statistics.push_back({cte_id, previous[0]->statistics, previous[0]->baseline_statistics});
-				inputs.cte_plans.push_back({cte_id, previous[0], cte_policy});
-				result.inputs = std::move(inputs);
-			}
+			definition->RefineInput({index, expression, context_key, previous, statistics}, result);
 			return result;
 		};
 		if (version != GetMemoVersion()) {

@@ -2,6 +2,7 @@
 
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
+#include "duckdb/optimizer/cbo/search_engine.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -45,6 +46,21 @@ public:
 	SourceContract SourceProperties() const override {
 		return OPERATION == CostOperation::CTE ? SourceContract::Forward(SourceRouting::INPUT)
 		                                       : SourceContract::Own(OrderPreservationType::INSERTION_ORDER);
+	}
+
+	void RefineInput(const InputRequestContext &ctx, ChildOptimizationRequest &request) const override {
+		if (ctx.slot == 0) {
+			return;
+		}
+		const auto &producer = ctx.Producer(0);
+		auto inputs = ctx.parent.inputs;
+		if constexpr (OPERATION != CostOperation::CTE) {
+			inputs.relational = {};
+		}
+		const auto id = this->Parameters().table_index;
+		inputs.cte_statistics.push_back({id, producer->statistics, producer->baseline_statistics});
+		inputs.cte_plans.push_back({id, producer, Policy()});
+		request.inputs = std::move(inputs);
 	}
 
 	void ConfigureCost(CostInput &input) const override {
@@ -107,8 +123,22 @@ public:
 	vector<idx_t> ChildOptimizationOrder() const override {
 		return {Producer(), 1 - Producer()};
 	}
+	void RefineInput(const InputRequestContext &ctx, ChildOptimizationRequest &request) const override {
+		if (ctx.slot == Producer()) {
+			return;
+		}
+		const auto &producer = ctx.Producer(Producer());
+		auto inputs = ctx.parent.inputs;
+		inputs.relational = {};
+		for (auto scan : ctx.statistics.GetDelimScans(ctx.expression)) {
+			inputs.cte_statistics.push_back({scan, producer->statistics, producer->baseline_statistics});
+		}
+		request.inputs = std::move(inputs);
+	}
+
 	void ConfigureCost(CostInput &input) const override {
 		input.operation = CostOperation::HASH_JOIN;
+		input.delim_producer = Producer();
 		input.variable_state = true;
 	}
 

@@ -174,6 +174,27 @@ struct ChildOptimizationRequest {
 	optional<OptimizationInputs> inputs;
 };
 
+namespace cbo {
+
+//! Borrowed only while deriving one child request. Slot order is independent of scheduling order.
+struct InputRequestContext {
+	idx_t slot;
+	GroupExpressionId expression;
+	const OptimizationContextKey &parent;
+	const vector<shared_ptr<const CostContext>> &selected;
+	NativeStatisticsProvider &statistics;
+
+	const shared_ptr<const CostContext> &Producer(idx_t index) const {
+		if (index == slot || index >= selected.size() || !selected[index] || !selected[index]->statistics ||
+		    !selected[index]->baseline_statistics) {
+			throw InternalException("Physical input requires a selected producer statistics pair");
+		}
+		return selected[index];
+	}
+};
+
+} // namespace cbo
+
 struct FinalizedCandidate {
 	ImplementationId implementation;
 	DerivedProperties properties;

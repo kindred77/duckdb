@@ -303,6 +303,52 @@ TEST_CASE("CBO prepared operators must match the interned definition structurall
 	con.Rollback();
 }
 
+TEST_CASE("CBO validates fixed contexts before accepting either seed or optional plans",
+          "[cbo][cbo_physical_context]") {
+	class Guarded final : public cbo::TypedPhysicalOperator<Guarded> {
+	public:
+		Guarded() : TypedPhysicalOperator(PhysicalOperatorId(1)) {
+		}
+		hash_t HashParameters() const override {
+			return 0;
+		}
+		bool Equals(const Guarded &) const {
+			return true;
+		}
+		bool ValidContext(const CostContext &ctx) const override {
+			return ctx.statistics && ctx.baseline_statistics && ctx.properties.columns.size() == 1 &&
+			       ctx.key.environment.correlation == 17;
+		}
+		bool AllowsEnforcement(const RequiredProperties &, const DerivedProperties &) const override {
+			return false;
+		}
+	};
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto valid : {false, true}) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		auto guarded = FrameworkLeaf(expression, 1, 1);
+		guarded.op = make_shared_ptr<Guarded>();
+		provider.candidates = {guarded, FrameworkLeaf(expression, 2, 3)};
+		provider.seeds = {1};
+		SearchEnvironment environment;
+		environment.correlation = valid ? 17 : 18;
+		SearchEngine engine(memo, statistics, budget, provider);
+		auto result = engine.Optimize(root, FrameworkRequest(), environment);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(valid ? 1 : 2));
+		CHECK(guarded.op->Enforce(FrameworkRequest(true), result.best->properties, environment.topology) ==
+		      cbo::Enforcement::PROHIBITED);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO context search separates Any and ordered winners", "[cbo][cbo_search_engine]") {
 	DuckDB db(nullptr);
 	Connection con(db);

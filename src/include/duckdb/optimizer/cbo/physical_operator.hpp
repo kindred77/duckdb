@@ -12,6 +12,8 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 
 struct GroupExpressionId;
 struct CostInput;
+struct CostContext;
+struct ChildOptimizationRequest;
 
 struct PhysicalSourceCapabilities {
 	OrderPreservationType source_order = OrderPreservationType::INSERTION_ORDER;
@@ -20,6 +22,9 @@ struct PhysicalSourceCapabilities {
 
 namespace cbo {
 class LocalCostModel;
+struct InputRequestContext;
+
+enum class Enforcement : uint8_t { SATISFIED, REQUIRED, PROHIBITED };
 
 enum class InputRole : uint8_t { INPUT, PROBE, BUILD };
 enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE, SELECTED };
@@ -97,6 +102,27 @@ public:
 	}
 
 	virtual void RequireInput(idx_t slot, const RequiredProperties &parent, RequiredProperties &input) const {
+	}
+
+	//! Refine a prepared input with the children already selected for this request.
+	virtual void RefineInput(const InputRequestContext &, ChildOptimizationRequest &) const {
+	}
+
+	//! Called after child selection and property derivation, before costing or enforcement.
+	virtual bool ValidContext(const CostContext &) const {
+		return true;
+	}
+
+	virtual bool AllowsEnforcement(const RequiredProperties &, const DerivedProperties &) const {
+		return !EnforcedOrder();
+	}
+
+	Enforcement Enforce(const RequiredProperties &required, const DerivedProperties &delivered,
+	                    const LocalTopology &topology) const {
+		if (delivered.Satisfies(required, topology)) {
+			return Enforcement::SATISFIED;
+		}
+		return AllowsEnforcement(required, delivered) ? Enforcement::REQUIRED : Enforcement::PROHIBITED;
 	}
 
 	virtual void DeriveLocalProperties(DerivedProperties &output) const {

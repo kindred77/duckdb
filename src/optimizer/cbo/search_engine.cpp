@@ -1074,6 +1074,9 @@ struct SearchEngine::State {
 			}
 		}
 		plan->input = CostForContext(std::move(finalized.cost), context.key);
+		if (!candidate.op->ValidContext(*plan)) {
+			return nullptr;
+		}
 		if (!initial && plan->derive_plan_statistics && !plan->enforcer && !plan->statistics_refined) {
 			logical_statistics.insert_or_assign(LogicalStatisticsHash(*plan), plan);
 		}
@@ -1436,7 +1439,8 @@ struct SearchEngine::State {
 				progress.pending = PrepareCost(context, frame.id, candidate, frame.children, true);
 			}
 			auto &plan = progress.pending;
-			if (plan && plan->properties.Satisfies(context.key.required, context.key.environment.topology)) {
+			if (plan && candidate.op->Enforce(context.key.required, plan->properties,
+			                                  context.key.environment.topology) == cbo::Enforcement::SATISFIED) {
 				if (!mandatory && budget.DeadlineReached()) {
 					return false;
 				}
@@ -1576,7 +1580,13 @@ struct SearchEngine::State {
 				if (!pending) {
 					return NextCombination();
 				}
-				if (!pending->properties.Satisfies(owner.key.required, owner.key.environment.topology)) {
+				const auto enforcement =
+				    candidate.op->Enforce(owner.key.required, pending->properties, owner.key.environment.topology);
+				if (enforcement == cbo::Enforcement::PROHIBITED) {
+					pending.reset();
+					return NextCombination();
+				}
+				if (enforcement == cbo::Enforcement::REQUIRED) {
 					if (enforcers.empty()) {
 						auto batch = search.implementations.GetEnforcers(*pending, search.budget);
 						search.CheckStable();
