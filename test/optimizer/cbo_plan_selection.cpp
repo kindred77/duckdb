@@ -1,3 +1,7 @@
+#include "duckdb/optimizer/cbo/rule_registry.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -10323,4 +10327,318 @@ TEST_CASE("CBO grouped aggregate startup prices the first finalized output vecto
 	REQUIRE_NO_FAIL(*returned);
 	REQUIRE(returned->Collection().Count() == fixture_rows + idx_t(has_total));
 	CHECK(returned->Collection().GetValue(0, 0).IsNull() == total_first);
+}
+
+namespace {
+struct TestPublicationCatalog {
+	idx_t current = 1;
+	idx_t bound = 0;
+	idx_t executed = 0;
+	idx_t revoked = 0;
+	weak_ptr<idx_t> lease;
+};
+
+struct TestFusionState : public OperatorState {
+	TestFusionState(ExecutionContext &context, optional_ptr<Expression> filter) : rows(STANDARD_VECTOR_SIZE) {
+		if (filter) {
+			executor = make_uniq<ExpressionExecutor>(context.client, *filter);
+		}
+	}
+	unique_ptr<ExpressionExecutor> executor;
+	SelectionVector rows;
+};
+
+class TestFusionOperator final : public PhysicalOperator {
+public:
+	TestFusionOperator(PhysicalPlan &plan, vector<LogicalType> types, unique_ptr<Expression> predicate_p,
+	                   vector<column_t> columns_p, shared_ptr<TestPublicationCatalog> catalog_p,
+	                   shared_ptr<idx_t> lease_p)
+	    : PhysicalOperator(plan, PhysicalOperatorType::EXTENSION, std::move(types), 0),
+	      predicate(std::move(predicate_p)), columns(std::move(columns_p)), catalog(std::move(catalog_p)),
+	      lease(std::move(lease_p)) {
+	}
+
+	string GetName() const override {
+		return predicate ? "TEST_FUSED_FILTER_PROJECT" : "TEST_PROJECT";
+	}
+
+	unique_ptr<OperatorState> GetOperatorState(ExecutionContext &context) const override {
+		return make_uniq<TestFusionState>(context, predicate.get());
+	}
+
+	OperatorResultType Execute(ExecutionContext &, DataChunk &input, DataChunk &chunk, GlobalOperatorState &,
+	                           OperatorState &state) const override {
+		auto &local = state.Cast<TestFusionState>();
+		const auto count = local.executor ? local.executor->SelectExpression(input, local.rows) : input.size();
+		catalog->executed = *lease;
+		if (count) {
+			chunk.ReferenceColumns(input, columns);
+			if (count != input.size()) {
+				chunk.Slice(local.rows, count);
+			}
+		}
+		return OperatorResultType::NEED_MORE_INPUT;
+	}
+
+private:
+	unique_ptr<Expression> predicate;
+	vector<column_t> columns;
+	shared_ptr<TestPublicationCatalog> catalog;
+	shared_ptr<idx_t> lease;
+};
+
+class TestFusionCost final : public cbo::LocalCostModel {
+public:
+	explicit TestFusionCost(double price_p, double reservation_p = 0) : price(price_p), reservation(reservation_p) {
+	}
+	cbo::LocalCost Estimate(const cbo::LocalCostInput &request) const override {
+		cbo::LocalCost quote;
+		quote.cpu_work = request.inputs.at(0).local_rows * price;
+		quote.state_bytes = reservation;
+		return quote;
+	}
+
+private:
+	double price;
+	double reservation;
+};
+
+cbo::UnaryPublication SnapshotFusion(shared_ptr<TestPublicationCatalog> catalog, double first, double second,
+                                     bool standalone = false) {
+	cbo::UnaryPublication rule;
+	rule.provider = "test";
+	rule.name = standalone ? "project" : "filter_project";
+	rule.family = PhysicalOperatorId(standalone ? 1101 : 1100);
+	rule.generation = catalog->current;
+	rule.abi = 1;
+	rule.pattern = {LogicalProjection::TYPE};
+	if (!standalone) {
+		rule.pattern.push_back(LogicalFilter::TYPE);
+	}
+	rule.supports = [](const vector<reference<const LogicalOperator>> &operators) {
+		if (operators.size() > 1) {
+			const auto &filter = operators.at(1).get().Cast<LogicalFilter>();
+			if (!filter.projection_map.empty() || filter.expressions.size() != 1 || filter.project_none) {
+				return false;
+			}
+		}
+		for (auto &expression : operators[0].get().expressions) {
+			if (expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+		return true;
+	};
+	for (idx_t id = 1; id <= catalog->current; id++) {
+		const auto price = id == 1 ? first : (id == 2 ? second : 0.0);
+		cbo::PublishedVersion entry;
+		entry.version = id;
+		entry.evidence = rule.generation * 100 + id;
+		entry.abi = rule.abi;
+		if (price >= 0) {
+			entry.model = make_shared_ptr<TestFusionCost>(price);
+		}
+		entry.bind = [catalog, id](ClientContext &, LogicalOperator &op,
+		                           vector<unique_ptr<LogicalOperator>> &covered) -> cbo::UnaryFactory {
+			if (catalog->revoked == id) {
+				return {};
+			}
+			auto lease = make_shared_ptr<idx_t>(id);
+			catalog->lease = lease;
+			catalog->bound = id;
+			vector<column_t> columns;
+			for (auto &expr : op.expressions) {
+				columns.push_back(expr->Cast<BoundReferenceExpression>().Index());
+			}
+			shared_ptr<Expression> predicate;
+			if (!covered.empty()) {
+				predicate = shared_ptr<Expression>(std::move(covered.at(0)->expressions.at(0)));
+			}
+			return [types = op.types, columns, predicate, catalog,
+			        lease](PhysicalPlanGenerator &generator, PhysicalOperator &source) -> PhysicalOperator & {
+				auto &result = generator.Make<TestFusionOperator>(types, predicate ? predicate->Copy() : nullptr,
+				                                                  columns, catalog, lease);
+				result.children.emplace_back(source);
+				return result;
+			};
+		};
+		rule.versions.push_back(std::move(entry));
+	}
+	return rule;
+}
+} // namespace
+
+TEST_CASE("CBO published versions compete on the physical frontier and bind exactly once", "[cbo][cbo_publication]") {
+	enum class Case : uint8_t {
+		DISABLED,
+		NO_QUOTE,
+		EXPENSIVE,
+		FIRST,
+		SECOND,
+		REVOKED,
+		VOLATILE,
+		MEMORY,
+		STANDALONE,
+		THIRD
+	};
+	const auto scenario = GENERATE(Case::DISABLED, Case::NO_QUOTE, Case::EXPENSIVE, Case::FIRST, Case::SECOND,
+	                               Case::REVOKED, Case::VOLATILE, Case::MEMORY, Case::STANDALONE, Case::THIRD);
+	CAPTURE(scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE published_input(k INTEGER,v INTEGER); INSERT INTO published_input VALUES "
+	                          "(1,20),(NULL,40),(-1,70),(3,NULL),(6,90)"));
+	const bool standalone = scenario == Case::STANDALONE;
+	const string sql = standalone                   ? "SELECT v, k, v AS repeated FROM published_input"
+	                   : scenario == Case::VOLATILE ? "SELECT random(), k FROM published_input WHERE k > 0"
+	                                                : "SELECT v, k, v AS repeated FROM published_input WHERE k > 0";
+	auto expected = con.Query(sql);
+	REQUIRE_NO_FAIL(*expected);
+	auto catalog = make_shared_ptr<TestPublicationCatalog>();
+	const idx_t generation = scenario == Case::THIRD ? 3 : 2;
+	catalog->current = generation;
+	const idx_t winner = scenario == Case::THIRD ? 3
+	                     : (scenario == Case::FIRST || standalone)
+	                         ? 1
+	                         : (scenario == Case::SECOND || scenario == Case::REVOKED ? 2 : 0);
+	{
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		con.BeginTransaction();
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		auto seal = [&]() {
+			NativeRuleRegistry registry;
+			RegisterNativeImplementationRules(registry);
+			const auto expensive = scenario == Case::NO_QUOTE ? -1.0 : 1e9;
+			if (scenario != Case::DISABLED) {
+				auto snapshot =
+				    SnapshotFusion(catalog, winner == 1 ? 0.01 : expensive,
+				                   winner == 2 || scenario == Case::VOLATILE ? 0.01 : expensive, standalone);
+				if (scenario == Case::MEMORY) {
+					for (auto &entry : snapshot.versions) {
+						entry.model = make_shared_ptr<TestFusionCost>(0.01, 1e12);
+					}
+				}
+				registry.RegisterPublication(std::move(snapshot));
+			}
+			registry.Freeze();
+			Memo memo;
+			shared_ptr<Binder> binder;
+			auto root = BindSelectedQuery(con, memo, sql, binder);
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			NativePhysicalCandidateProvider provider(*con.context, memo, statistics, registry);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, false);
+			SearchEnvironment environment;
+			environment.resources.memory_limit_bytes = 1e9;
+			auto paused = engine.OptimizeStages(root, required, {{SearchStageId(0), nullopt, 1}}, environment);
+			REQUIRE(paused.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			catalog->current++;
+			auto result = engine.Optimize(root, required, environment);
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			idx_t published = 0;
+			for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+				if (candidate->input.operation == CostOperation::PROVIDER) {
+					published++;
+					REQUIRE(candidate->children.size() == 1);
+					if (scenario == Case::MEMORY) {
+						CHECK_FALSE(candidate->cost.feasible);
+					} else {
+						CHECK(candidate->cost.child_cost == candidate->children[0]->cost.total);
+					}
+					CHECK(candidate->children[0]->input.operation == CostOperation::SCAN);
+				}
+			}
+			CHECK(published == (winner || scenario == Case::EXPENSIVE || scenario == Case::MEMORY ? generation : 0));
+			auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *binder);
+			REQUIRE(tree->op);
+			if (winner) {
+				REQUIRE(tree->op->TryCast<cbo::PublishedOperator>());
+				CHECK(tree->op->TryCast<cbo::PublishedOperator>()->snapshot->generation == generation);
+				CHECK(tree->op->TryCast<cbo::PublishedOperator>()->version.version == winner);
+				CHECK(tree->children.at(0)->children.empty());
+				const auto &descriptor = memo.GetPhysicalExpression(result.best->physical_expression);
+				REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(descriptor, {root}),
+				                    Catch::Contains("Invalid unary coverage input"));
+				auto wrong_version = *result.best;
+				for (const auto &choice : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+					if (choice->input.operation == CostOperation::PROVIDER &&
+					    choice->physical_expression != result.best->physical_expression) {
+						wrong_version.physical_expression = choice->physical_expression;
+					}
+				}
+				REQUIRE(wrong_version.physical_expression != result.best->physical_expression);
+				REQUIRE_THROWS_WITH(
+				    NativePlanSelection::ExtractPhysicalTree(memo, root, wrong_version, provider, budget, *binder),
+				    Catch::Contains("Changed physical publication or coverage"));
+			} else {
+				CHECK_FALSE(tree->op->TryCast<cbo::PublishedOperator>());
+			}
+			if (scenario == Case::REVOKED) {
+				catalog->revoked = winner;
+			}
+			return NativePlanSelection::Seal(*con.context, {std::move(tree)});
+		};
+		if (scenario == Case::REVOKED) {
+			REQUIRE_THROWS_WITH(seal(), Catch::Contains("publication version unavailable"));
+			CHECK(catalog->bound == 0);
+			con.Rollback();
+			return;
+		}
+		auto sealed = seal();
+		CHECK(catalog->bound == winner);
+		catalog->current++;
+		owner.physical_plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+		owner.properties.always_require_rebind = false;
+		CHECK(SelectedPhysicalCount(owner.physical_plan->Root(), PhysicalOperatorType::EXTENSION) ==
+		      idx_t(winner != 0));
+		con.Commit();
+		for (idx_t iteration = 0; iteration < 2; iteration++) {
+			auto result = prepared->Execute();
+			REQUIRE_NO_FAIL(*result);
+			CHECK(catalog->executed == winner);
+			CHECK(catalog->lease.expired() == (winner == 0));
+			REQUIRE(result->Collection().Count() == expected->Collection().Count());
+			for (idx_t row = 0; row < expected->Collection().Count(); row++) {
+				for (idx_t column = scenario == Case::VOLATILE ? 1 : 0; column < expected->ColumnCount(); column++) {
+					CHECK(Value::NotDistinctFrom(result->Collection().GetValue(column, row),
+					                             expected->Collection().GetValue(column, row)));
+				}
+			}
+		}
+	}
+	CHECK(catalog->lease.expired());
+}
+
+TEST_CASE("CBO publication registry rejects incompatible or ambiguous snapshots", "[cbo][cbo_publication]") {
+	auto catalog = make_shared_ptr<TestPublicationCatalog>();
+	NativeRuleRegistry registry;
+	RegisterNativeImplementationRules(registry);
+	auto snapshot = SnapshotFusion(catalog, 1, 2);
+	auto incompatible = snapshot;
+	incompatible.versions[0].abi++;
+	REQUIRE_THROWS(registry.RegisterPublication(incompatible));
+	auto duplicate = snapshot;
+	duplicate.versions.push_back(snapshot.versions[0]);
+	REQUIRE_THROWS(registry.RegisterPublication(duplicate));
+	auto missing_evidence = snapshot;
+	missing_evidence.versions[0].evidence = 0;
+	REQUIRE_THROWS(registry.RegisterPublication(missing_evidence));
+	auto missing_binding = snapshot;
+	missing_binding.versions[0].bind = {};
+	REQUIRE_THROWS(registry.RegisterPublication(missing_binding));
+	registry.RegisterPublication(snapshot);
+	REQUIRE_THROWS(registry.RegisterPublication(snapshot));
+	registry.Freeze();
+	catalog->current++;
+	auto next = SnapshotFusion(catalog, 1, 2);
+	REQUIRE_THROWS(registry.RegisterPublication(next));
+	NativeRuleRegistry refreshed;
+	refreshed.RegisterPublication(next);
+	refreshed.Freeze();
+	CHECK(registry.Implementations().back().publication->versions.size() == 1);
+	CHECK(refreshed.Implementations().back().publication->versions.size() == 2);
 }

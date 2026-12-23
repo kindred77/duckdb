@@ -116,6 +116,7 @@ enum class NativePhysicalImplementation : uint8_t {
 	VACUUM,
 	SET_VARIABLE,
 	RECURSIVE_KEY_JOIN,
+	PUBLISHED,
 };
 
 //! Constructs an already selected graph using the native planner's arena and lifecycle.

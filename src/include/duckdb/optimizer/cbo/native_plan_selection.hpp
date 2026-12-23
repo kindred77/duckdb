@@ -1,6 +1,7 @@
 #pragma once
 
 #include "duckdb/optimizer/cbo/physical_candidate.hpp"
+#include "duckdb/optimizer/cbo/operators/published.hpp"
 
 #include "duckdb/execution/cbo_plan_translator.hpp"
 #include "duckdb/execution/native_scan_binding.hpp"
@@ -28,6 +29,8 @@ struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBind
 	unique_ptr<LogicalOperator> local_operator;
 	vector<BoundOrderByNode> enforced_keys;
 	NativeSelectedProgram program;
+	vector<unique_ptr<LogicalOperator>> covered;
+	cbo::UnaryFactory factory;
 	unique_ptr<NativeScanBinding> scan;
 	optional<bool> omit_projection;
 	optional<NativeFilterBinding> filter;

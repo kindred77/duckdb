@@ -114,6 +114,8 @@ struct NativeRuleDefinition {
 
 namespace cbo {
 
+struct UnaryPublication;
+
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
 struct ImplementationRule {
 	string name;
@@ -121,6 +123,8 @@ struct ImplementationRule {
 	MemoPattern pattern;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;
 	std::function<ImplementationTemplate(const Memo &, GroupExpressionId)> generate;
+
+	shared_ptr<const UnaryPublication> publication;
 
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
 	ImplementationTemplate Apply(const Memo &memo, GroupExpressionId expression) const;
@@ -137,6 +141,7 @@ public:
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
 	RuleId RegisterRule(NativeRuleDefinition rule);
 	void RegisterImplementation(cbo::ImplementationRule rule);
+	void RegisterPublication(cbo::UnaryPublication snapshot);
 	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;

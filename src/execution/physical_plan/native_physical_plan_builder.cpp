@@ -892,6 +892,27 @@ bool PreflightSelectedNode(ClientContext &context, cbo::PhysicalExpression &node
                            bool allow_projection = false) {
 	auto &binding = NativeBinding(node);
 	context.InterruptCheck();
+	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
+		if (!node.op || !node.op->TryCast<cbo::PublishedOperator>() || node.op->family != binding.physical_operator ||
+		    node.children.size() != 1 ||
+		    node.op->TryCast<cbo::PublishedOperator>()->path.size() != binding.covered.size() + 1) {
+			throw InternalException("Changed published physical operator before sealing");
+		}
+		reference<LogicalOperator> current(logical);
+		node.repeatable = true;
+		for (idx_t i = 0; i <= binding.covered.size(); i++) {
+			auto &part = current.get();
+			if (part.children.size() != 1 || part.HasLocalSideEffects()) {
+				throw InternalException("Changed published unary operator layout");
+			}
+			node.repeatable &=
+			    ClassifyLogicalOperatorLocalRepeatability(part) == LogicalOperatorRepeatability::REPEATABLE;
+			current = *part.children[0];
+		}
+		node.subtree_has_side_effects = PreflightSelectedNode(context, *node.children[0], current.get(), preflight);
+		node.repeatable &= !node.subtree_has_side_effects;
+		return node.subtree_has_side_effects;
+	}
 	if (auto rejection = NativeImplementationRejection(logical, binding.implementation, node.children.size())) {
 		throw NotImplementedException("%s", rejection);
 	}
@@ -1251,6 +1272,14 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 	for (auto &child : node.children) {
 		FreezeSelectedBindings(context, *child);
 	}
+	if (binding.implementation == NativePhysicalImplementation::PUBLISHED) {
+		binding.factory =
+		    node.op->TryCast<cbo::PublishedOperator>()->version.bind(context, *binding.local_operator, binding.covered);
+		if (!binding.factory) {
+			throw InvalidInputException("Selected publication version unavailable");
+		}
+		return;
+	}
 	switch (binding.implementation) {
 	case NativePhysicalImplementation::TABLE_SCAN:
 	case NativePhysicalImplementation::STAGED_TABLE_SCAN:
@@ -1388,6 +1417,13 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 	auto child = [&](idx_t slot) -> PhysicalOperator & {
 		return CreateSelectedPlan(generator, *node.children[slot]);
 	};
+	if (binding.factory) {
+		auto &result = binding.factory(generator, child(0));
+		if (result.GetTypes() != local.types) {
+			throw InternalException("Published physical operator changed output layout");
+		}
+		return result;
+	}
 	auto price = [&](PhysicalOperator &op) -> PhysicalOperator & {
 		auto rows = node.children.front()->known_rows;
 		selfevol::FilterExperiment::PriceOperator(

@@ -60,6 +60,7 @@ struct NativeCandidateParameters {
 	idx_t memo_version;
 	idx_t memo_revision;
 	NativeCandidateProgram program;
+	shared_ptr<const cbo::PhysicalOperator> publication;
 
 	const NativeAggregateCandidateProgram &AggregateProgram() const {
 		return std::get<NativeAggregateCandidateProgram>(program);

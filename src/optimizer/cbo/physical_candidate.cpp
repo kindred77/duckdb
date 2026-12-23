@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
 #include "duckdb/common/no_destructor.hpp"
@@ -489,7 +490,7 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
                                                            bool filter_source = false) {
 	vector<NativePhysicalImplementation> matches;
 	for (const auto &rule : registry.Implementations()) {
-		if (rule.Matches(op, child_count)) {
+		if (!rule.publication && rule.Matches(op, child_count)) {
 			matches.push_back(DecodeNativePhysicalOperator(rule.family));
 		}
 	}
@@ -1220,7 +1221,7 @@ struct NativePhysicalCandidateProvider::State {
 		auto parameters = make_shared_ptr<const NativeCandidateParameters>(NativeCandidateParameters {
 		    ImplementationId(registered_implementations), expression, implementation,
 		    EncodeNativePhysicalOperator(implementation, alternate), order, estimated_cardinality, registration_version,
-		    version.first, version.second, std::move(program)});
+		    version.first, version.second, std::move(program), nullptr});
 		registered_implementations++;
 		return parameters;
 	}
@@ -6337,6 +6338,7 @@ struct NativePhysicalCandidateProvider::State {
 	};
 
 	struct CandidateLayout {
+		vector<PropertyColumn> published_input;
 		bool started = false;
 		vector<CostRelation> cost_inputs;
 		shared_ptr<const NativeStatisticsSnapshot> representative_input;
@@ -6381,6 +6383,116 @@ struct NativePhysicalCandidateProvider::State {
 		CandidateLayout layout;
 	};
 	unique_ptr<Preparation> suspended;
+
+	optional<ImplementationTemplate> Publish(const shared_ptr<const cbo::UnaryPublication> &snapshot_rule,
+	                                         idx_t version_index, GroupExpressionId expression,
+	                                         NativeCandidateWork &work) {
+		const auto &rule = *snapshot_rule;
+		if (!rule.versions[version_index].model) {
+			return nullopt;
+		}
+		vector<GroupExpressionId> path;
+		vector<shared_ptr<const NativeOperatorSnapshot>> semantics;
+		vector<reference<const LogicalOperator>> operators;
+		auto current = expression;
+		for (auto type : rule.pattern) {
+			auto snapshot = memo.GetOperatorSnapshotOwner(current);
+			const auto &logical = snapshot->GetOperator();
+			const auto &inputs = memo.GetChildGroups(current);
+			if (logical.type != type || inputs.size() != 1 || inputs[0] != memo.ResolveGroup(inputs[0]) ||
+			    logical.HasLocalSideEffects() ||
+			    memo.GetExpressionGroup(current) != memo.ResolveGroup(memo.GetExpressionGroup(current))) {
+				return nullopt;
+			}
+			const auto &scalar = snapshot->GetScalarProperties([&]() { work.Step(); });
+			if (!scalar.supported_bindings || !scalar.can_push_order || scalar.has_expression_barrier ||
+			    scalar.requires_ordered_execution) {
+				return nullopt;
+			}
+			// This ABI accepts transparent interior layouts only.
+			if (!path.empty() && (snapshot->GetOutputBindings() != snapshot->GetChildOutputBindings()[0] ||
+			                      semantics.back()->GetChildOutputBindings()[0] != snapshot->GetOutputBindings() ||
+			                      logical.types != snapshot->GetChildOutputTypes()[0])) {
+				return nullopt;
+			}
+			path.push_back(current);
+			semantics.push_back(snapshot);
+			operators.emplace_back(logical);
+			current = memo.GetRepresentativeExpressionId(inputs[0]);
+		}
+		if (!rule.supports(operators)) {
+			return nullopt;
+		}
+		auto op = make_shared_ptr<const cbo::PublishedOperator>(snapshot_rule, version_index, std::move(path),
+		                                                        std::move(semantics));
+		ImplementationTemplate result;
+		result.children = {op->Input(memo, expression)};
+		result.physical.op = op;
+		result.physical.origin = expression;
+		result.physical.implementation = rule.family;
+		result.physical.implementation_version = GetVersion();
+		return result;
+	}
+
+	SearchCandidate PreparePublication(const PhysicalExpressionDescriptor &descriptor, NativeCandidateWork &work,
+	                                   CandidateLayout &layout, const RequiredProperties &required) {
+		const auto &op = *descriptor.op->TryCast<cbo::PublishedOperator>();
+		const auto group = memo.GetExpressionGroup(descriptor.origin);
+		const auto input = op.Input(memo, descriptor.origin);
+		const auto &rules = registry.Implementations();
+		if (std::none_of(rules.begin(), rules.end(), [&](const cbo::ImplementationRule &rule) {
+			    return rule.publication == op.snapshot && rule.family == descriptor.implementation;
+		    })) {
+			throw InternalException("Foreign published implementation snapshot");
+		}
+		AppendColumns(group, work, layout.columns);
+		AppendColumns(input, work, layout.published_input);
+		SearchCandidate result;
+		result.expression = descriptor.origin;
+		result.physical_operator = descriptor.implementation;
+		result.op = descriptor.op;
+		result.executable = true;
+		result.children = {input};
+		result.derive_plan_statistics = true;
+		RequiredProperties child;
+		child.columns = std::move(layout.published_input);
+		op.RequireInput(0, required, child);
+		result.child_request = [child](idx_t, const OptimizationContextKey &,
+		                               const vector<shared_ptr<const CostContext>> &) {
+			return ChildOptimizationRequest(child);
+		};
+		auto output = NativeCandidateProperties(std::move(layout.columns));
+		if (registered_implementations >= 100000) {
+			throw InvalidInputException("Physical implementation limit exceeded");
+		}
+		const auto estimate = statistics.GetExpressionEstimate(descriptor.origin);
+		auto parameters = make_shared_ptr<const NativeCandidateParameters>(
+		    NativeCandidateParameters {ImplementationId(registered_implementations++),
+		                               descriptor.origin,
+		                               NativePhysicalImplementation::PUBLISHED,
+		                               descriptor.implementation,
+		                               {},
+		                               estimate.estimated_rows,
+		                               GetVersion(),
+		                               memo.GetVersion(),
+		                               memo.GetRevision(),
+		                               {},
+		                               descriptor.op});
+		BindNativeParameters(result, parameters);
+		result.finalize = [parameters, output](const CostContext &owner, SearchBudget &,
+		                                       bool) -> optional<FinalizedCandidate> {
+			FinalizedCandidate fixed;
+			BindNativeParameters(fixed, parameters);
+			fixed.properties = output;
+			const auto &source = *owner.children.at(0);
+			parameters->publication->DeriveProperties({source.properties}, fixed.properties);
+			fixed.cost.operation = CostOperation::PROVIDER;
+			fixed.cost.output = CostRelation::FromSingleHostStatistics(*owner.statistics);
+			fixed.cost.inputs = {SelectedInputRelation(source)};
+			return fixed;
+		};
+		return result;
+	}
 
 	ImplementationTemplate Implement(GroupExpressionId expression, PhysicalOperatorId implementation) const {
 		for (const auto &rule : registry.Implementations()) {
@@ -7758,6 +7870,9 @@ idx_t NativePhysicalCandidateProvider::GetVersion() const {
 }
 OptimizationLevel NativePhysicalCandidateProvider::GetOptimizationLevel(GroupExpressionId expression,
                                                                         PhysicalOperatorId implementation) const {
+	if (implementation.index >= cbo::UnaryPublication::FIRST_FAMILY) {
+		return OptimizationLevel::LOW;
+	}
 	auto kind = DecodeNativePhysicalOperator(implementation);
 	if (kind == NativePhysicalImplementation::DELIM_HASH_JOIN || kind == NativePhysicalImplementation::HASH_JOIN ||
 	    kind == NativePhysicalImplementation::HASH_AGGREGATE ||
@@ -7905,6 +8020,24 @@ bool NativePhysicalCandidateProvider::AppendImplementationTemplates(GroupExpress
 				cursor.expressions.push_back(std::move(alternative));
 			}
 		}
+		idx_t published = 0;
+		for (const auto &rule : state->registry.Implementations()) {
+			if (!rule.publication || !rule.Matches(state->memo.GetOperatorSnapshot(expression).GetOperator(),
+			                                       state->memo.GetChildGroups(expression).size())) {
+				continue;
+			}
+			for (idx_t index = 0; index < rule.publication->versions.size(); index++) {
+				if (published++ < cursor.next_input) {
+					continue;
+				}
+				auto alternative = state->Publish(rule.publication, index, expression, work);
+				work.Step();
+				if (alternative) {
+					cursor.expressions.push_back(std::move(*alternative));
+				}
+				cursor.next_input++;
+			}
+		}
 	} catch (const NativeCandidateBudgetExhausted &) {
 		return false;
 	}
@@ -7948,7 +8081,10 @@ SearchCandidateBatch NativePhysicalCandidateProvider::State::Prepare(GroupId gro
 		}
 		optional<SearchCandidate> candidate;
 
-		if (!physical || physical->enforcer) {
+		if (physical && physical->op && physical->op->TryCast<cbo::PublishedOperator>()) {
+			CandidateLayout temporary;
+			candidate = PreparePublication(*physical, work, progress ? *progress : temporary, required);
+		} else if (!physical || physical->enforcer) {
 			if (physical &&
 			    (DecodeNativePhysicalOperator(physical->implementation) != NativePhysicalImplementation::ORDER ||
 			     !(physical->order == required.order))) {
@@ -8081,6 +8217,9 @@ NativePhysicalSourceCapabilities NativePhysicalCandidateProvider::GetSourceCapab
 				return {OrderPreservationType::INSERTION_ORDER, false};
 			}
 			return state->CTESourceCapabilities(describe(*cte->producer, depth + 1), cte->execution_policy);
+		}
+		if (recipe.publication) {
+			return children.at(0);
 		}
 		if (auto window = recipe.GetProgram<NativeWindowRecipe>()) {
 			auto program = window->Copy();

@@ -10,6 +10,8 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 	using TypedIndex::TypedIndex;
 };
 
+struct GroupExpressionId;
+
 namespace cbo {
 class LocalCostModel;
 
@@ -26,6 +28,11 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	//! Logical steps in root-to-input order when one physical input covers a unary chain.
+	virtual optional_ptr<const vector<GroupExpressionId>> UnaryCoverage() const {
+		return nullptr;
+	}
+
 	virtual optional_ptr<const LocalCostModel> CostModel() const {
 		return nullptr;
 	}
@@ -68,6 +75,14 @@ public:
 	                              DerivedProperties &output) const {
 	}
 
+	template <class OP>
+	optional_ptr<const OP> TryCast() const {
+		if (&ParameterType() != &OP::TypeTag()) {
+			return nullptr;
+		}
+		return static_cast<const OP &>(*this);
+	}
+
 	hash_t HashValue() const {
 		return CombineHash(Hash(family.index), HashParameters());
 	}
@@ -89,7 +104,12 @@ protected:
 	using PhysicalOperator::PhysicalOperator;
 
 private:
+	friend class PhysicalOperator;
 	const uint8_t &ParameterType() const final {
+		return TypeTag();
+	}
+
+	static const uint8_t &TypeTag() {
 		static constexpr uint8_t tag = 0;
 		return tag;
 	}

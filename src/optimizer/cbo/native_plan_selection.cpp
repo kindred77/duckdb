@@ -48,12 +48,24 @@ unique_ptr<LogicalOperator> TakeLogicalTree(cbo::PhysicalExpression &selected, i
 	if (observe) {
 		observe(selected, *logical);
 	}
-	logical->children.reserve(selected.children.size());
+	reference<LogicalOperator> leaf(*logical);
+	for (auto &covered : NativeBinding(selected).covered) {
+		checkpoint();
+		if (!covered || !covered->children.empty() || ++depth >= 1000 || ++nodes > 100000) {
+			throw InternalException("Invalid covered logical operator");
+		}
+		if (entries) {
+			entries->push_back({*covered, covered->type});
+		}
+		leaf.get().children.push_back(std::move(covered));
+		leaf = *leaf.get().children[0];
+	}
+	leaf.get().children.reserve(selected.children.size());
 	for (auto &child : selected.children) {
 		if (!child) {
 			throw InternalException("Native selected logical view has a missing child");
 		}
-		logical->children.push_back(TakeLogicalTree(*child, depth + 1, nodes, checkpoint, entries, observe));
+		leaf.get().children.push_back(TakeLogicalTree(*child, depth + 1, nodes, checkpoint, entries, observe));
 	}
 	return logical;
 }
@@ -67,10 +79,23 @@ void RestoreLogicalView(cbo::PhysicalExpression &selected, unique_ptr<LogicalOpe
 	    logical->children.size() != selected.children.size()) {
 		throw InternalException("Native selected logical view changed operator structure");
 	}
-	for (idx_t slot = 0; slot < selected.children.size(); slot++) {
-		RestoreLogicalView(*selected.children[slot], std::move(logical->children[slot]), entries, position, checkpoint);
+	reference<LogicalOperator> leaf(*logical);
+	for (auto &covered : NativeBinding(selected).covered) {
+		checkpoint();
+		const auto &item = entries.at(position++);
+		covered = std::move(leaf.get().children.at(0));
+		leaf.get().children.clear();
+		if (!covered || covered.get() != item.logical.get() || covered->type != item.type ||
+		    covered->children.size() != 1) {
+			throw InternalException("Changed covered logical operator");
+		}
+		leaf = *covered;
 	}
-	logical->children.clear();
+	for (idx_t slot = 0; slot < selected.children.size(); slot++) {
+		RestoreLogicalView(*selected.children[slot], std::move(leaf.get().children[slot]), entries, position,
+		                   checkpoint);
+	}
+	leaf.get().children.clear();
 	NativeBinding(selected).local_operator = std::move(logical);
 }
 
@@ -320,6 +345,12 @@ private:
 			if (physical_children.size() != 1 || memo.ResolveGroup(physical_children[0]) != plan.key.group) {
 				throw InternalException("Native enforcer has invalid physical Memo children");
 			}
+		} else if (recipe.publication) {
+			if (recipe.publication != physical.op || !physical.op->TryCast<cbo::PublishedOperator>() ||
+			    physical_children.size() != 1 ||
+			    physical_children[0] != physical.op->TryCast<cbo::PublishedOperator>()->Input(memo, plan.expression)) {
+				throw InternalException("Changed physical publication or coverage");
+			}
 		} else if (physical_children != memo.GetChildGroups(plan.expression)) {
 			throw InternalException("Native selection has different physical Memo children");
 		}
@@ -362,6 +393,14 @@ private:
 		} else {
 			NativeBinding(*result).local_operator =
 			    memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
+			if (recipe.publication) {
+				const auto &path = recipe.publication->TryCast<cbo::PublishedOperator>()->path;
+				for (idx_t i = 1; i < path.size(); i++) {
+					budget.RecordMandatoryWork();
+					NativeBinding(*result).covered.push_back(
+					    memo.GetOperatorSnapshot(path[i]).CopyOperatorWithoutChildren());
+				}
+			}
 			NativeBinding(*result).program = CopySelectedProgram(recipe);
 		}
 		TableIndex cte_id;
@@ -595,6 +634,10 @@ private:
 				checkpoint();
 				replacements.emplace(ColumnBinding(rec.table_index, column), ColumnBinding(cte_instance, column));
 			}
+		}
+		for (auto &covered : NativeBinding(node).covered) {
+			NativeRuleFragment::RebindLocalOperator(*covered, binder, replacements, false, checkpoint);
+			NativeRuleFragment::ResolveLocalLayout(*covered, inputs);
 		}
 		auto instances =
 		    NativeRuleFragment::RebindLocalOperator(logical, binder, replacements, inputs.empty(), checkpoint);

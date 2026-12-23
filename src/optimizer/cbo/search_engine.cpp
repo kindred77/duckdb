@@ -210,6 +210,24 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		current = current_children[0];
 		baseline = baseline_children[0];
 	} else if (needs_new) {
+		if (physical_expression.IsValid()) {
+			const auto &op = memo.GetPhysicalExpression(physical_expression).op;
+			if (op && op->UnaryCoverage()) {
+				const auto &cover = *op->UnaryCoverage();
+				for (idx_t i = cover.size(); i > 1; i--) {
+					budget.RecordMandatoryWork();
+					const auto step = cover[i - 1];
+					const auto group = memo.GetExpressionGroup(step);
+					baseline_children = {provider.GetPlanStatisticsSnapshot(step, group, baseline_children,
+					                                                        baseline_outer, baseline_ctes)};
+					current_children =
+					    child_delta
+					        ? vector<shared_ptr<const NativeStatisticsSnapshot>> {provider.GetPlanStatisticsSnapshot(
+					              step, group, current_children, current_outer, current_ctes)}
+					        : baseline_children;
+				}
+			}
+		}
 		baseline =
 		    provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children, baseline_outer, baseline_ctes);
 		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children,

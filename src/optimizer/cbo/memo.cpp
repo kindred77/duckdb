@@ -3431,6 +3431,29 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	     ResolveGroup(children.at(0)) != group)) {
 		throw InternalException("Invalid physical order enforcement");
 	}
+	if (physical.op && physical.op->UnaryCoverage()) {
+		const auto &path = *physical.op->UnaryCoverage();
+		if (physical.enforcer || children.size() != 1 || path.empty() || path.front() != physical.origin) {
+			throw InternalException("Invalid unary coverage root");
+		}
+		auto expected = group;
+		unordered_set<idx_t> seen;
+		for (auto step : path) {
+			if (!permit()) {
+				return nullopt;
+			}
+			GetOperatorSnapshot(step);
+			const auto &inputs = GetChildGroups(step);
+			if (inputs.size() != 1 || GetExpressionGroup(step) != expected ||
+			    !seen.insert(ResolveGroup(expected).index).second) {
+				throw InternalException("Invalid unary coverage path");
+			}
+			expected = inputs[0];
+		}
+		if (expected != children[0] || seen.count(ResolveGroup(expected).index)) {
+			throw InternalException("Invalid unary coverage input");
+		}
+	}
 	auto operator_hash = physical.op ? physical.op->HashValue() : Hash(physical.implementation.index);
 	auto hash = CombineHash(Hash(physical.origin.index), operator_hash);
 	hash = CombineHash(hash, Hash(physical.implementation_version));

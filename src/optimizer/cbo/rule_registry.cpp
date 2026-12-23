@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/logging/planning_callback_profiler.hpp"
 #include "duckdb/optimizer/cbo/native_rule_callback.hpp"
@@ -86,6 +87,9 @@ ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExp
 	if (!Matches(memo.GetOperatorSnapshot(expression).GetOperator(), memo.GetChildGroups(expression).size())) {
 		throw InvalidInputException("Implementation rule %s does not match the source expression", name);
 	}
+	if (publication) {
+		throw InternalException("A published rule requires a version cursor");
+	}
 	auto result = generate(memo, expression);
 	auto &descriptor = result.physical;
 	if (!descriptor.op || descriptor.op->family != family || !descriptor.op->CostModel() ||
@@ -97,12 +101,73 @@ ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExp
 	return result;
 }
 
+void NativeRuleRegistry::RegisterPublication(cbo::UnaryPublication snapshot) {
+	if (frozen) {
+		throw InternalException("Native rule registry is frozen");
+	}
+	if (snapshot.pattern.empty() || snapshot.pattern.size() > 32) {
+		throw InvalidInputException("Invalid CBO publication pattern");
+	}
+	cbo::ImplementationRule rule;
+	rule.name = snapshot.provider + "." + snapshot.name;
+	rule.family = snapshot.family;
+	auto pattern = MemoPattern::CreateGroupPattern();
+	for (auto it = snapshot.pattern.rbegin(); it != snapshot.pattern.rend(); ++it) {
+		pattern = MemoPattern::CreateOperatorPattern(*it, {pattern});
+	}
+	rule.pattern = std::move(pattern);
+	rule.legal = [](const LogicalOperator &, idx_t count) {
+		return count == 1;
+	};
+	rule.publication = make_shared_ptr<const cbo::UnaryPublication>(std::move(snapshot));
+	RegisterImplementation(std::move(rule));
+}
+
+GroupId cbo::PublishedOperator::Input(const Memo &memo, GroupExpressionId origin) const {
+	if (path.empty() || path.front() != origin || path.size() != semantics.size()) {
+		throw InternalException("Invalid CBO publication origin");
+	}
+	unordered_set<idx_t> visited;
+	auto group = memo.GetExpressionGroup(origin);
+	for (idx_t i = 0; i < path.size(); i++) {
+		const auto &inputs = memo.GetChildGroups(path[i]);
+		if (inputs.size() != 1 || memo.GetExpressionGroup(path[i]) != group ||
+		    semantics[i] != memo.GetOperatorSnapshotOwner(path[i]) ||
+		    !visited.insert(memo.ResolveGroup(group).index).second) {
+			throw InternalException("Invalid or stale CBO publication coverage");
+		}
+		group = inputs[0];
+	}
+	if (visited.count(memo.ResolveGroup(group).index)) {
+		throw InternalException("Cyclic CBO publication coverage");
+	}
+	return group;
+}
+
 void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 	if (frozen) {
 		throw InternalException("Native rule registry is frozen");
 	}
-	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || !rule.generate) {
+	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || bool(rule.generate) == bool(rule.publication)) {
 		throw InvalidInputException("Incomplete physical implementation rule");
+	}
+	if (rule.publication) {
+		const auto &snapshot = *rule.publication;
+		if (rule.family != snapshot.family || rule.name != snapshot.provider + "." + snapshot.name) {
+			throw InvalidInputException("Mismatched CBO publication rule");
+		}
+		if (!snapshot.family.IsValid() || snapshot.family.index < cbo::UnaryPublication::FIRST_FAMILY ||
+		    snapshot.provider.empty() || snapshot.name.empty() || !snapshot.abi || !snapshot.generation ||
+		    !snapshot.supports || snapshot.pattern.empty() || snapshot.pattern.size() > 32) {
+			throw InvalidInputException("Incomplete CBO publication");
+		}
+		unordered_set<idx_t> versions;
+		for (const auto &entry : snapshot.versions) {
+			if (!entry.version || entry.abi != snapshot.abi || !entry.bind || !versions.insert(entry.version).second ||
+			    (entry.model && !entry.evidence)) {
+				throw InvalidInputException("Invalid CBO publication version or ABI");
+			}
+		}
 	}
 	for (const auto &existing : implementations) {
 		if (existing.name == rule.name || existing.family == rule.family) {
