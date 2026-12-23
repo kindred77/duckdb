@@ -26,13 +26,13 @@
 | C1 | Catalog、类型、函数、约束、排序规则、基础统计来源及执行能力全部以 DuckDB 为准。 |
 | C2 | 表达式、逻辑算子和最终物理执行算子全部使用 DuckDB 原生体系。 |
 | C3 | 首批规则来自 DuckDB 已落地实现，不引入 GPORCA 原有具体 xform。 |
-| C4 | 对齐 GPORCA 核心框架职责、状态机和控制流程；不引入其 operator、Catalog/MD、DXL 或第二套表达式语义。 |
-| C5 | 新 CBO 统一负责逻辑候选、物理实现、属性与成本决策，并直接产出原生物理计划。 |
+| C4 | 对齐 GPORCA 物理算子抽象、框架职责、状态机和控制流程。在本仓库实现这些抽象，不依赖 ORCA 类库、Catalog/MD 或 DXL。 |
+| C5 | 新 CBO 负责逻辑候选、物理实现、属性与成本决策，产出自有物理计划。Translator 将已选计划机械映射为 DuckDB 原生执行计划。 |
 | C6 | 迁入代码以 C++17 为基线，遵循 DuckDB 风格，优先复用 DuckDB 基础设施并逐步移除 GPOS。 |
 | C7 | 预留分布式属性、拓扑和执行能力合同；没有运行时支持的候选不得进入可执行计划。 |
 | C8 | 按用户授权阶段执行；S1–S4 已完成，用户已继续授权完整推进 S5/S6；S7 不在本次授权范围，默认切换仍须通过全部既定验收门。 |
 
-允许新增优化器内部的 Group ID、候选记录、属性集合和成本记录，并保留与 GPORCA 对应的框架类职责。这些是搜索数据结构，不构成另一套 operator 或 Catalog。允许按需扩展 DuckDB 原生算子的规划接口；框架类的对应不能成为复制 ORCA 算子和元数据语义层的理由。
+CBO 物理算子描述实现语义、输入要求和可提供的属性。物理组表达式关联输入组，胜者表达式关联实际选中的孩子。DuckDB 执行算子承担运行时计算。两层复用相同的绑定语义、类型与 Catalog。
 
 ## 3. 当前源码依据
 
@@ -71,10 +71,11 @@ ORCA 关键参考点：`search/CMemo`、`CGroup`、`CGroupExpression`；`engine/
 flowchart TD
     B[DuckDB Binder 原生逻辑计划] --> N[必需 lowering 与规范化]
     N --> M[原生 Memo 与 exploration]
-    M --> I[DuckDB implementation 候选]
+    M --> I[Implementation 规则生成 CBO 物理表达式]
     I --> S[属性约束下的成本搜索]
-    S --> E[选中方案抽取与原生节点构造]
-    E --> P[DuckDB PhysicalPlan]
+    S --> E[抽取并冻结 CBO PhysicalPlan]
+    E --> T[Translator 机械映射]
+    T --> P[DuckDB PhysicalPlan]
     P --> X[现有 Executor]
     D[DuckDB Catalog 统计与执行能力] --> N
     D --> M
@@ -91,15 +92,15 @@ flowchart TD
 | 职责 | 新归属 |
 | --- | --- |
 | 算法选择、输入方向、属性补齐 | CBO 候选生成和搜索 |
-| 算法适用性、类型与函数能力 | DuckDB 原生能力服务 |
-| 最终列布局、引用解析、CTE/递归构造上下文 | DuckDB 原生规划服务 |
-| 已选物理节点的实例化 | 原生构造工厂，由最终抽取调用 |
+| 类型、函数和执行能力 | 宿主与实现提供方报告，CBO 校验候选资格 |
+| 列布局、输入角色、CTE 和递归策略 | CBO 在计划封闭前确定 |
+| 执行引用解析、CTE 和递归作用域绑定、执行节点实例化 | Translator 调用固定的原生构造原语 |
 
 主路径不得在 CBO 胜出后再次调用旧算法选择分支重选。固定只有一种实现的原生算子可注册固定 implementation；它仍通过新边界构造，不依赖隐藏的整套旧 optimizer 回退。
 
 ## 6. Memo、身份与所有权
 
-- Memo expression 保存稳定的原生算子参数/表达式快照及 child Group ID；不共享会被旧 pass 原地改写的可变树。
+- Memo 的逻辑组表达式保存稳定的原生语义快照，物理组表达式持有 CBO 物理算子及其实际输入组。两者均不共享可被旧 pass 原地改写的树。
 - 定义节点级参数复制和只读访问合同。旧 `LogicalOperator::Copy` 的序列化深拷贝只用于经确认可支持的适配场景，不能作为所有节点的高频复制方案。
 - 哈希和等价比较必须覆盖算子语义、输入顺序、输出映射、类型/排序规则及相关作用域；估计成本等非语义字段不参与语义身份。
 - Group 的等价意味着输出列存在明确、类型一致的对应关系，不以“表结构相同”合并自连接的不同扫描。
@@ -126,7 +127,7 @@ flowchart TD
 
 ## 8. Implementation 与最终节点构造
 
-Implementation 生成物理候选，属性和成本搜索确定子计划及 enforcer，最终抽取才创建 `PhysicalOperator`。物理候选保存 DuckDB 原生实现标识、稳定参数、子属性请求和构造入口，不保存已运行的执行状态。
+目标合同见[物理算子与 Translator 改造方案](plans/physical_operators.md)。Implementation 规则产生持有 CBO 物理算子的组表达式，属性和成本搜索确定子计划及 enforcer。抽取沿已选 CostContext 生成独立的 CBO 物理计划。仅 Translator 创建 DuckDB 执行算子，禁止重新定价、选择替代实现或回到逻辑树重做物理规划。Native 和 SelfEvol 通过统一合同提交候选、属性及成本。
 
 每个候选须能回答：适用哪些 Join/聚合/比较类型、如何处理 NULL/排序规则、是否支持相关引用、输出列是什么、提供哪些属性、如何要求子计划、成本如何计算、如何构造原生节点。
 
