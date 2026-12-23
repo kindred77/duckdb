@@ -124,6 +124,7 @@ Translator 的输入为已封闭的 `cbo::PhysicalPlan` 与宿主构造上下文
 按完整调用路径分批切换，每批有可运行的对照。过渡适配只服务尚未迁移的调用方，记录其最后一个消费者，切换时同步删除。不得长期维护两套搜索、抽取或翻译路径。
 
 ### 第一阶段 现状审计与设计冻结
+接口归属和初始算子清点见[接口与迁移清点](physical_operator_contract.md)。
 
 - [ ] **1.1** 对照第 2 节的 GPORCA 源码，确定物理算子体系、类职责、接口与目录结构，记录适配差异及理由。
 - [ ] **1.2** 对照[物理能力](../reference/physical_capabilities.md)、[覆盖矩阵](../acceptance/s5_coverage_matrix.md)和实际分派，逐项清点现有实现、变体、属性、定价、构造与 SelfEvol 接点。

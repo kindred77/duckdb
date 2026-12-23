@@ -1,0 +1,39 @@
+# CBO 物理算子接口与迁移清点
+
+[实施方案](physical_operators.md) · [五阶段进度](../gporca_alignment.md#物理算子架构改造)
+
+源码基线为 DuckDB `04ed2de4c2f`，GPORCA 本地参考为 `af834b1187d219fbdaffe86ffe7f35c1d03c6a23`。实现前仍需验证行为基线与迁移矩阵。
+
+## 接口归属
+
+| 责任 | GPORCA 对应 | 本仓库实现位置与约定 |
+| --- | --- | --- |
+| 算子定义 | `COperator`、`CPhysical` | 在 `optimizer/cbo/physical_operator.hpp` 定义只读算子合同。原生族的类型化实现归 `optimizer/cbo/operators/`。算子定义提供结构身份、优化请求、子优化顺序及属性合同。 |
+| 物理表达式身份 | `CGroupExpression::HashValue/Matches` | `Memo` 持有只读算子及有序物理子组。身份由实现族、语义参数、输出槽映射及规范子组组成。需要区分求值出现时保留出现标识。规则来源保存在表达式记录，供检查与诊断。 |
+| 表达式访问 | `CExpressionHandle::Attach` | 扩展现有 `MemoExpressionHandle`，按当前物理表达式或固定 CostContext 访问属性和输入。对子组事实继续遵守搜索会话与版本限定。 |
+| 生成候选 | `CXformImplementInnerJoin::Transform` | 扩展现有规则注册与实现 Job。提交目标等价组、算子、物理输入槽和输出映射，以及验证所需的逻辑来源和覆盖范围。允许 `Filter+Projection` 覆盖两个逻辑节点并以原过滤输入为唯一物理孩子。 |
+| 定价 | `CJobGroupExpressionOptimization`、`CCostModelGPDB` | 复用现有请求与预算状态机、成本服务及资源聚合。提供方交付局部定价和冻结参数。每个请求在固定孩子后计算局部成本，再由公共服务计入孩子与共享资源。 |
+| 胜者表达式 | `CMemo::PexprExtractSelectedPlan`、`CExpression` | `optimizer/cbo/physical_plan.hpp` 保存按实例绑定的布局、只读算子及实际孩子。沿 `CostContext.children` 逐槽提取。只读语义可共享，实例绑定与可变状态各自拥有。 |
+| 执行映射 | `CTranslatorExprToDXL` 的按算子分派 | Translator 归 `execution/physical_plan/`，通过实现族映射复用固定构造原语和 Arena。目标为 DuckDB 执行对象。 |
+
+提供方身份区分注册族、计划版本和执行 ABI。规划启动时捕获注册与报价视图。执行映射与获胜版本一起固定，注册表或目录更新后的查询可使用新视图。SelfEvol 自动发布的描述由通用适配器绑定至已注册族。首批原生路径复用现有 Scan、Filter、Projection 的语义、布局与原生构造代码。此前允许的逻辑节点载体仅可作为临时迁移适配，消除相应调用方后删除。
+
+## 迁移清点方法
+
+从 `NativePhysicalImplementation` 清点标识，再沿 `AppendImplementationTemplates`、`PrepareCandidate`、`GetSeedCandidates`、`GetEnforcers`、`CopySelectedProgram`、胜者预检和 `CreateSelectedPlanInternal` 定位实现、变体与所有权。原有测试优先复用 `cbo_physical_candidates.cpp`、`cbo_plan_selection.cpp`、`cbo_physical_builder.cpp` 和 `cbo_client.cpp`。逐条对照既有[物理能力](../reference/physical_capabilities.md)和[覆盖矩阵](../acceptance/s5_coverage_matrix.md)登记运行证据。
+
+| SelfEvol 当前接点 | 现行行为 | 拟迁入 |
+| --- | --- | --- |
+| `NativeRuleAdapter::NormalizeInput` | 读取 `PruneCBOInputs` 决定聚合规范化及列裁剪 | 宿主规划输入策略 |
+| `physical_candidate.cpp` 的 `FilterExperiment::Prices` | 在 Filter 候选定稿时处理报价和冻结版本 | 提供方候选、估算和冻结参数 |
+| `CopySelectedProgram` 与构造期 `BuildNativeFilter` | 传递并绑定 `FilterChoice` | 胜者携带已选实现，翻译绑定指定版本 |
+| 构造期 `PriceOperator` | 对固定胜者的 Projection、Join、Aggregate 做实验判断 | 计划封闭前的宿主实验策略，保留现有实验作用范围 |
+
+## 物理实现的迁移归属
+
+- **2.3**　`TABLE_SCAN`, `FILTER`, `PROJECTION`
+- **3.1**　`HASH_JOIN`, `NESTED_LOOP_JOIN`
+- **3.2**　`HASH_AGGREGATE`, `PERFECT_HASH_AGGREGATE`, `ORDER`
+- **4.1**　`DUMMY_SCAN`, `COLUMN_DATA_SCAN`, `EMPTY_RESULT`, `STREAMING_LIMIT`, `TOP_N`, `WINDOW`, `SAMPLE`, `SAMPLE_SCAN`, `TOP_KEY_FILTER`, `STAGED_TABLE_SCAN`, `STAGED_FILTER`, `TABLE_IN_OUT`, `EXPRESSION_SCAN`, `LOOKUP_TABLE_SCAN`, `UNNEST`
+- **4.2**　`PARTITIONED_AGGREGATE`, `UNGROUPED_AGGREGATE`, `LIMITED_DISTINCT`, `CROSS_PRODUCT`, `UNION_ALL`, `UNION_DISTINCT`, `EXCEPT_ALL`, `EXCEPT_DISTINCT`, `INTERSECT_ALL`, `INTERSECT_DISTINCT`, `PIECEWISE_MERGE_JOIN`, `IE_JOIN`, `BLOCKWISE_NL_JOIN`, `POSITIONAL_SCAN`, `POSITIONAL_JOIN`, `ASOF_JOIN`, `ASOF_LOOP_JOIN`, `PIVOT`
+- **4.3**　`EXPLAIN`, `PREPARE`, `MATERIALIZED_CTE`, `DELIM_HASH_JOIN`, `DELIM_SCAN`, `RECURSIVE_UNION_ALL`, `RECURSIVE_UNION`, `SECURE_VIEW`, `COPY_TO_FILE`, `INSERT`, `CREATE_TABLE_AS`, `UPDATE`, `DELETE_OPERATOR`, `MERGE_INTO`, `CREATE_TYPE`, `EXPORT_DATABASE`, `VACUUM`, `SET_VARIABLE`, `RECURSIVE_KEY_JOIN`
