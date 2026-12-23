@@ -1,8 +1,8 @@
-# CBO 物理实现规则的注册、匹配与复用
+# CBO 探索与实现规则统一重构
 
 [主跟踪入口](../gporca_alignment.md#物理算子架构改造) · 提案，尚未实施 · DuckDB 基线 `99a5482531c`
 
-目标是让两条独立规则能安全地产生同族物理算子，同时消除候选生成中的全表重复遍历，让共享输入的 Filter 复用子组检查。优先保证候选完整、恢复正确和结果一致，再验证规划开销。沿用现有 Memo、搜索 Job、成本和计划冻结机制。本期不增加生产算法、不调成本、不改变发布 ABI、默认优化器或搜索阶段策略。
+本专项一次验收六项能力。探索与实现共享规则抽象，按索引筛选规则，跨组枚举多层绑定，复用安全的子组事实，允许多条规则生成同族算子，也允许同一规则对同一绑定输出多个候选。原有三个问题与新增能力共用一条迁移路线，不能仅完成物理入口优化就关闭专项。优先保证候选完整、恢复正确和结果一致，再验证规划开销。沿用现有 Memo、搜索 Job、成本和计划冻结机制。本期不增加生产算法、不调成本、不改变发布 ABI、默认优化器或搜索阶段策略。
 
 ## 1. 现状和参考实现
 
@@ -18,24 +18,47 @@
 上游依据为 Apache Cloudberry 的 GPORCA，固定在以下链接所指提交。这里借鉴职责划分，未引入上游代码。
 
 - [CLogicalInnerJoin](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/operators/CLogicalInnerJoin.cpp#L67) 提供候选变换集合。[CEngine](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/engine/CEngine.cpp#L788-L803) 将其与探索或实现集合、当前阶段集合取交集，再应用变换。本项目从注册声明反向建立逻辑根索引，避免每次扩展都修改 DuckDB 逻辑算子。
-- [CXformFactory](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformFactory.cpp#L90-L110) 按变换 ID 登记对象。[CXformResult](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformResult.cpp#L59) 收集产出表达式。因此规则身份、产出数量与物理算子身份可以分开。本期先支持多规则到同族，保留现有单次 Native 生成接口和发布版本枚举。
+- [CXformFactory](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformFactory.cpp#L90-L110) 按变换 ID 登记对象。[CXformResult](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformResult.cpp#L59) 收集产出表达式。因此规则身份、产出数量与物理算子身份可以分开。本期将单次 Native 生成接口迁入可恢复的多结果接口，发布版本作为独立枚举维度保留。
 - [CGroupExpression](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L844-L864) 迭代绑定。[CBinding](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CBinding.cpp#L364) 在子组内寻找匹配。完整绑定可能依赖父模式和上一次绑定。下面的存在性缓存是本项目针对 `NextMember` 的设计，不能据此声称 GPORCA 使用相同缓存键。
+
+### 三项新增能力的源码依据
+
+| 机制 | GPORCA 调用链 | 本地可复用部分与缺口 |
+| --- | --- | --- |
+| 统一规则 | [CXform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/include/gpopt/xforms/CXform.h#L270-L317) 定义 Exfid、Exfp、FCompatible、Transform。[CGroupExpression::Transform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L792-L865) 检查禁用、来源兼容性与 ExfpNone，再遍历绑定。这里的 promise 是应用价值判断，不能直接等同于物理计划成本或调度优先级。 | [rule_registry.hpp](../../../src/include/duckdb/optimizer/cbo/rule_registry.hpp#L91-L175) 中 NativeRuleDefinition 与 ImplementationRule 已共用注册表，但规则存储、匹配、回调和结果协议分开。 |
+| 多层模式 | [CBinding](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CBinding.cpp#L129-L302) 匹配根，逐个进入子组，并从前一绑定继续组合。 | [NativeBindingCursor](../../../src/optimizer/cbo/native_rule_adapter.cpp#L978) 已有 Frame、AdvanceChildren 和输出进度，逻辑侧在 rule_registry.cpp:1059 使用。物理侧 MatchesInputs 只检查首输入，Publish 沿首子组代表表达式走，不能覆盖所有等价路径。 |
+| 多结果 | [CXformResult::Add / PexprNext](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformResult.cpp#L59-L91) 分离生成和消费。[CXformExpandNAryJoinDPv2](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformExpandNAryJoinDPv2.cpp#L142-L149) 对同一输入循环添加多个连接顺序。这是探索规则实例，将协议扩展到本地物理输出是设计选择。 | NativeCandidateEmitter 能收集逻辑候选。rule_registry.cpp:85 的 ImplementationRule::Apply 只返回一个模板。[ImplementationTransformationJob](../../../src/optimizer/cbo/memo_search.cpp#L770-L821) 先完成整批生成再逐项插入。多个注册变体或版本不等于一次绑定可生成多项。 |
 
 ## 2. 统一设计
 
+### 共用规则入口，保留两类输出的类型约束
+
+下述新名称为拟议接口。冻结后的 TransformDefinition 统一持有 ID、名称、类别、根限制、MemoPattern、阶段与开关、依赖声明、预算上限、来源兼容检查及 promise。逻辑和物理回调分别接收逻辑结果接收器和物理结果接收器，注册时拒绝类别错配。逻辑结果沿用列映射、等价性校验和逻辑插入，物理结果沿用成本合同、输入角色及物理插入。Enforcer 仍由属性需求触发。禁止用无类型指针把两套结果混装。
+
+统一调用顺序为根索引 → 类别与阶段筛选 → 来源兼容性 → promise → 绑定 → 本绑定合法性 → 逐项生成与校验 → Memo。复用 NativeRuleSearch 的阶段历史、依赖读集、开关及预算，保留独立的探索和实现 Job 屏障。规则默认兼容且可尝试。仅有确切证据时返回 None，未知统计不得误剪。多来源按各条合法推导分别判定，原始表达式有显式无来源标记。兼容检查针对生成当前逻辑表达式的变换，不能用物理族替代。promise 在依赖变化时重算，本期保持原有顺序，不引入按分值重排。
+
 ### 注册和身份
 
-1. 在 `NativeRuleRegistry` 内新增强类型 `ImplementationRuleId`，冻结快照内唯一，按注册顺序分配。保留原逻辑 RuleId、稳定规则名和物理族编号。禁止重复全限定名。跨快照引用必须核对所有者和版本，禁止持久化裸序号。
-2. 分离族定义与规则。族定义负责物理类型、输入合同、成本和执行映射。多条规则可指向同一兼容定义，分别声明模式、合法性和生成器。相同族的冲突定义、未声明输出及重复发布版本仍拒绝。保留提供方、版本、证据和 ABI 校验。
+1. 在 `NativeRuleRegistry` 内用统一的强类型 `TransformId`（规则类别、类别内序号）标识变换，冻结快照内唯一，按各类别注册顺序分配。保留原逻辑 RuleId、稳定规则名和物理族编号。禁止重复全限定名。跨快照引用必须核对所有者和版本，禁止持久化裸序号。
+2. 分离族定义与规则。族定义负责物理类型、输入合同、成本和执行映射。多条规则可指向同一兼容定义，分别声明模式、合法性和生成器。一条实现规则声明允许输出的族集合，每个结果携带实际族，注册时为每个族建立反向引用。相同族的冲突定义、未声明输出及重复发布版本仍拒绝。保留提供方、版本、证据和 ABI 校验。
 3. 冻结时建立 ID 直达表、逻辑根到有序 ID 列表、通配列表、族到 ID 列表和发布快照成员索引。族索引用于校验和诊断。将 `native_implementation.cpp` 的独立支持检查迁往族定义，禁止按首条规则推断支持性。现有 SAMPLE 和 CTE 主从变体用显式关联保存原顺序及前置条件。
 
 ### 从匹配到请求
 
-- `ImplementationMatcher` 按注册序合并根列表与通配列表并去重，先用已有阶段和开关过滤，再逐条检查模式、输入和 eligible。环境相关的 available 留在请求时检查。覆盖 Blockwise 的通配根及多输入发布模式。优先使用有序向量，测量后再决定是否用位图。
-- 输出带规则 ID、来源表达式、目标族及可选发布版本的匹配记录。常规 Job 直接按 ID 调用 Apply 或 Publish。SeedPlanner 共用匹配入口，保留首个合法候选、必要备选、源属性请求和 Sort 兜底。发布候选沿用现有参与范围。保留各入口原有优先级，特别检查有序 SAMPLE 和自适应 CTE。
+- `ImplementationMatcher` 按注册序合并根列表与通配列表并去重，先与探索或实现类别、当前阶段允许集合取交集并检查开关，再逐条检查模式、输入和 eligible。环境相关的 available 留在请求时检查。覆盖 Blockwise 的通配根及多输入发布模式。优先使用有序向量，测量后再决定是否用位图。
+- 输出带规则 ID、来源表达式、具体绑定及可选发布版本的匹配记录。常规 Job 直接按 ID 驱动结果游标，每项产出再确定目标族。SeedPlanner 共用匹配入口，保留首个合法候选、必要备选、源属性请求和 Sort 兜底。发布候选沿用现有参与范围。保留各入口原有优先级，特别检查有序 SAMPLE 和自适应 CTE。
 - `ExpressionRequest`、`RequestScheduler` 以匹配记录和已冻结的物理定义校验来源、输入、版本及环境。`PublishedRequest` 直接校验快照成员身份。禁止再由 Native 枚举或族反推唯一生成器。全表遍历只允许在冻结或诊断时使用。
 - 规则 ID 记录来源，不单独参与 Memo 物理等价判定。若两条规则产生相同定义、参数、输入和版本，保留全部合法来源，按请求选择可用来源。来源被禁用不能误删另一合法路径。不同执行语义、成本合同或发布版本必须有不同物理身份。禁止把两个来源的约束拼成一个请求。
-- 游标显式保存规则位置、变体、发布版本和组内扫描位置。成功提交或确定拒绝后才推进。预算中断保留进度，恢复不得重复发布。沿用 mandatory 与 GENERATE 计费及取消检查。Memo 变化后丢弃陈旧匹配并从有效快照重新枚举，借助 Memo 去重。
+- 游标显式保存规则位置、绑定栈、变体、发布版本、结果序号、待写项和组内扫描位置。成功提交或确定拒绝后才推进。预算中断保留进度，恢复不得重复发布。沿用 mandatory 与 GENERATE 计费及取消检查。Memo 变化后丢弃陈旧匹配并从有效快照重新枚举，借助 Memo 去重。
+
+### 多层绑定与可恢复的多结果生成
+
+1. 从 NativeBindingCursor 提取共享遍历逻辑，沿用 MemoPattern 和 MemoBinding。固定根表达式，具体子模式遍历规范化子组的合法逻辑成员，组叶只绑定 GroupId 一次。兄弟槽按固定顺序逐个推进，进位时重置后续槽。多输入模式声明重复子模式及最小、最大元数，固定前后缀须保留位置。递归展开按路径防环并遵守深度限制，同一组出现在两个兄弟槽时允许独立选择。标量表达式仍由 DuckDB 快照检查，保留 filter_local 与 CTE 边界。
+2. 区分只需存在证明和需要具体绑定的规则。后者把每个槽的表达式身份、组、输出映射及未展开边界传给生成器。记录读取的子组及其成员变化，子组追加或合并时重新调度受影响的父绑定。不能用父表达式已处理标记挡住新组合。历史键包含阶段、规则、根身份、绑定路径和相关依赖版本，不能仅依赖全局版本反复清空历史。
+3. 发布规则沿用现有 ABI 能表达的形状。把 Publish 的代表路径遍历替换为消费已绑定路径，逐条验证类型、输入数、布局、列映射、副作用及顺序屏障。多输入根按槽保留边界。ABI 无法表示的分支融合明确拒绝，不擅自扁平化。新发现的合法非代表路径需单独记录，不能用历史候选完全相等掩盖漏匹配。
+4. 一次绑定创建一个结果游标。每次 Next 返回一项、完成或预算暂停，错误独立传播。允许零至多项。逻辑侧保留 NativeCandidateEmitter 的所有权与批次语义，物理侧把 generate 的单模板返回迁为逐项输出。将 SAMPLE 的普通及有序变体作为真实多结果试点，保持各自族、原有前置条件、可用性和顺序。逐项验证输出族、参数、输入、版本、成本模型及禁止伪造 Enforcer。每个模板独立竞争，不能只取第一项。
+5. ImplementationTemplateCursor 保存生成位置和插入位置。首版保留整批就绪后插入的可见性边界，按有界分块暂存、计入查询内存，超过资源上限按现有资源错误或预算暂停处理，不静默截断。生成成功并拥有结果后推进生成位置，插入或确认等价后推进消费位置。恢复时优先处理未完成插入，禁止重新调用已完成的生成器。取消时销毁私有状态。版本变化沿用 Job 身份检查，废弃未提交结果，已插入项按现有版本和 Memo 等价规则处理。
+6. 逻辑或物理生成引起的本批写入不得让自身游标无限重启。将读取的逻辑成员依赖与物理插入区分，补测恢复和新成员通知。种子沿用现有必选工作及首个可行计划策略，常规搜索继续枚举剩余输出。禁止把种子截断状态当作规则已穷尽。
 
 ### 只共享可证明与父节点无关的事实
 
@@ -51,13 +74,18 @@
 
 | 顺序 | 交付与退出条件 |
 | --- | --- |
-| P0 基线 | 在现有 CBO 测试中记录规则顺序、候选指纹、子请求、成本、胜者和结果。增加同族不同条件、共享子组和无关规则增长三组反例。固定数据、统计、设置和预算。 |
-| P1 身份与索引 | 先保留同族限制。迁移注册、种子、常规 Job、独立支持检查和发布验证。用测试专用的全扫描枚举作对照，核对有序输出、通配规则及快照拒绝。 |
-| P2 多规则同族 | 完成来源保留和请求恢复后解除同族限制。覆盖仅第二条命中、两条都命中、首条环境不可用、相同结果去重、不同参数并存、外来快照及错误 ABI。 |
-| P3 缓存与清理 | 迁移 StagedFilter，验证负结果后追加成员、合组、父条件相反、暂停恢复和取消。删除旧单值反查及生产双重扫描。复核所有调用点和文档。 |
+| P0 基线 | 在现有 CBO 测试中记录规则顺序、候选指纹、子请求、成本、胜者和结果。增加同族不同条件、共享子组、无关规则增长、多层绑定、多输出及阶段隔离反例。固定数据、统计、设置和预算。 |
+| P1 身份与索引 | 引入共用定义、类别索引、兼容及 promise 检查，先保留同族限制。迁移注册、种子、常规 Job、独立支持检查和发布验证。用测试专用的全扫描枚举作对照，核对有序输出、通配规则及快照拒绝。 |
+| P2 共享绑定 | 逻辑先切共用游标，物理和发布接入，验证具体路径及增量唤醒。保留组叶快速路径。 |
+| P3 多结果 | 改造两个接收器、生成与插入游标，迁移 SAMPLE 试点，再覆盖全部 Native 和发布入口。 |
+| P4 多规则同族 | 完成来源保留和请求恢复后解除同族限制。覆盖仅第二条命中、两条都命中、首条环境不可用、相同结果去重、不同参数并存、外来快照及错误 ABI。 |
+| P5 缓存与清理 | 迁移 StagedFilter，验证负结果后追加成员、合组、父条件相反、暂停恢复和取消。删除旧单值反查、独立规则筛选、代表路径专用遍历、单模板生成接口及生产双重扫描。复核所有调用点和文档。 |
 
 最终验收由以下证据共同决定，逐阶段可回退到前一提交。遇到漏候选、错误共享或执行差异先停在对应阶段，不保留长期双路径。
 
-- 完整预算下，已有规则的可行候选集合、顺序、属性、成本及 SQL 结果与基线一致。零预算保留合法种子。单步恢复与一次完成的最终集合一致。有限预算因减少重复工作而多探索时，记录首次分歧和选胜依据。
+- 统一入口分别测试探索、实现、阶段禁用、来源不兼容、未知统计和 promise 为 None。禁止的规则不得进入生成器。原逻辑规则 ID、阶段计数和依赖失效保持可追踪。
+- 构造两层以上模式，左右子组各有 2、3 个合法成员，应得 6 个绑定。右侧加一个成员后共 8 个，原 6 个不可重复发布。覆盖相同组双槽、空组、可变元数、环、代表不匹配但非代表命中及取消恢复。
+- 每个绑定发出两个不同模板及一个等价副本，固定 6 个绑定且跨绑定语义不同，检查生成 18 项、去重后 12 项，并让第二项以低成本胜出直至执行。补测零输出、错误族、生成中断、插入中断与版本切换。逻辑侧也验证多结果列映射及重复候选。
+- 完整预算下，既有路径的候选、相对顺序、属性和成本保持一致。新增绑定或输出以独立穷举对照验证，允许合法新胜者，逐例解释计划差异，SQL 结果必须等价。零预算保留合法种子。单步恢复与一次完成的最终集合一致。有限预算因减少重复工作而多探索时，记录首次分歧和选胜依据。
 - 固定 Memo 版本，N 个 Filter 共用含 M 个成员的子组。无命中时同一子组谓词最多检查 M 个成员，命中后停止。增加无关且非通配规则时，固定根的匹配访问数不增加。分别计数规则访问、成员访问、预算扣减、缓存峰值和生成次数。
 - 复用 CBO、SelfEvol 和 RocksDB staged/lookup 定向测试，覆盖 Join、CTE、SAMPLE、窗口、发布版本和低内存。最终复跑完整 CBO 标签，记录失败、跳过及复测范围。沿用[物理重构对照方法](physical_rebuild_review.md)交替测量规划耗时、执行耗时与峰值内存，单列高共享及低共享负载。访问次数下降不能代替端到端测量。
