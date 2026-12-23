@@ -46,6 +46,7 @@
 #include <cstdlib>
 #include <limits>
 #include <mutex>
+#include <tuple>
 
 namespace duckdb {
 namespace rocks_storage {
@@ -1290,6 +1291,7 @@ struct RocksScanState final : public LocalTableFunctionState {
 	optional_ptr<const FunctionData> binding_identity;
 	bool include_targets = false, defer_target_encoding = false;
 	idx_t tablet = 0, lookup_key = 0;
+	idx_t batch_index = 0;
 	idx_t batch_rows = 0;
 	bool profiled = false, failed = false;
 	bool parallel = false;
@@ -1945,8 +1947,15 @@ unique_ptr<LocalTableFunctionState> InitializeScanLocal(ExecutionContext &contex
 		throw InvalidInputException("Rocks scan execution has already been claimed by a local");
 	}
 	auto state = global.pending ? std::move(global.pending) : PrepareScan(context.client, input);
-	state->parallel =
-	    global.workers > 1 && input.execution_order == PipelineExecutionOrder::UNORDERED && input.max_threads > 1;
+	const bool indexed = input.execution_order == PipelineExecutionOrder::PARTITIONED && state->tablets.size() == 1;
+	state->parallel = global.workers > 1 && input.max_threads > 1 &&
+	                  (input.execution_order == PipelineExecutionOrder::UNORDERED || indexed);
+	if (indexed && state->parallel && !global.claimed) {
+		// Splitting a dominant group can move it ahead of earlier groups.
+		std::sort(global.tasks.begin(), global.tasks.end(), [](const auto &a, const auto &b) {
+			return std::tie(a.group, a.first_page) < std::tie(b.group, b.first_page);
+		});
+	}
 	if (global.claimed && global.parallel != state->parallel) {
 		throw InvalidInputException("Rocks scan execution order changed between workers");
 	}
@@ -2174,6 +2183,7 @@ void ScanInternal(ClientContext &context, TableFunctionInput &input, DataChunk &
 					break;
 				}
 				const auto &task = global.tasks[index];
+				state.batch_index = index;
 				tablet = task.tablet;
 				range.after_group_id = task.group - 1;
 				range.through_group_id = task.group;
@@ -2320,6 +2330,9 @@ void Scan(ClientContext &context, TableFunctionInput &input, DataChunk &output) 
 	}
 	try {
 		ScanInternal(context, input, output);
+		if (!state.parallel && output.size()) {
+			++state.batch_index;
+		}
 	} catch (...) {
 		state.failed = true;
 		auto &global = input.global_state->Cast<RocksScanGlobalState>();
@@ -2638,6 +2651,12 @@ TableFunction RocksTableEntry::GetScanFunction(ClientContext &context, unique_pt
 	bind_data = make_uniq<RocksScanBind>(shared_from_this(), std::move(view), storage_filtering, std::move(statistics),
 	                                     nullptr, mode);
 	TableFunction function("rocks_scan", {}, Scan, nullptr, InitializeScan, InitializeScanLocal);
+	function.get_partition_data = [](ClientContext &, TableFunctionGetPartitionInput &input) {
+		if (input.partition_info.RequiresPartitionColumns()) {
+			throw InternalException("Rocks scan does not provide partition columns");
+		}
+		return OperatorPartitionData(ScanLocal(input.local_state, input.global_state).batch_index);
+	};
 	function.projection_pushdown = true;
 	function.supports_bind_data_copy = true;
 	function.get_table_entry = [](optional_ptr<const FunctionData> data) -> optional_ptr<TableCatalogEntry> {

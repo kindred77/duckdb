@@ -6058,6 +6058,17 @@ TEST_CASE("Parallel keyless range scan preserves every row across uneven page ra
 	REQUIRE(rows.GetValue(1, 0).GetValue<int64_t>() == 197147);
 	REQUIRE(rows.GetValue(2, 0).GetValue<int64_t>() == 65000);
 	REQUIRE(rows.GetValue(3, 0).GetValue<int64_t>() == 262147);
+
+	Execute(connection, "SET preserve_insertion_order=true");
+	for (const auto &sql :
+	     {"WITH s AS MATERIALIZED (SELECT i FROM rocks.main.t) SELECT i FROM s",
+	      "SELECT i FROM rocks.main.t LIMIT 17 OFFSET 131064", "SELECT i FROM rocks.main.t WHERE i>=131070 LIMIT 19"}) {
+		Execute(connection, "SET threads=1");
+		auto serial = RunQuery(connection, sql);
+		Execute(connection, "SET threads=4");
+		auto parallel = RunQuery(connection, sql);
+		REQUIRE(parallel->Equals(*serial));
+	}
 }
 
 TEST_CASE("Rocks unordered source workers share one snapshot across groups and page ranges",
