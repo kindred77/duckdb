@@ -1676,6 +1676,48 @@ TEST_CASE("CBO shares a window input for full partition aggregates only",
 	CHECK_FALSE(ComparisonJoinCandidates(con, sql).count(JoinType::INNER));
 }
 
+TEST_CASE("CBO replays a partitioned window with one grouped producer",
+          "[cbo][cbo_plan_selection][cbo_shared_window]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2; SET debug_enable_cbo=true; SET debug_cbo_budget=300000;"
+	                          "CREATE TABLE t AS SELECT i AS x, i%100 AS k, i%7 AS g FROM range(10000) r(i)"));
+	const string sql = "SELECT k,g,sum(x),sum(sum(x)) OVER (PARTITION BY g) FROM t GROUP BY k,g";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	auto &root = InstallFixedQuery(con, *prepared, sql);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::TABLE_SCAN) == 1);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::CTE) == 1);
+	REQUIRE(SelectedPhysicalCount(root, PhysicalOperatorType::CTE_SCAN) == 2);
+
+	vector<int64_t> sums(700, 0);
+	vector<int64_t> totals(7, 0);
+	for (idx_t i = 0; i < 10000; i++) {
+		sums[(i % 100) * 7 + i % 7] += NumericCast<int64_t>(i);
+		totals[i % 7] += NumericCast<int64_t>(i);
+	}
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		auto &rows = result->Collection();
+		REQUIRE(rows.Count() == sums.size());
+		vector<bool> seen(sums.size(), false);
+		for (idx_t row = 0; row < rows.Count(); row++) {
+			auto k = rows.GetValue(0, row).GetValue<idx_t>();
+			auto g = rows.GetValue(1, row).GetValue<idx_t>();
+			REQUIRE(k < 100);
+			REQUIRE(g < totals.size());
+			auto slot = k * 7 + g;
+			REQUIRE_FALSE(seen[slot]);
+			seen[slot] = true;
+			CHECK(rows.GetValue(2, row).GetValue<int64_t>() == sums[slot]);
+			CHECK(rows.GetValue(3, row).GetValue<int64_t>() == totals[g]);
+		}
+		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+		REQUIRE(&owner.physical_plan->Root() == &root);
+	}
+}
+
 TEST_CASE("CBO explores grouping sets with shared producers and preserves grouping outputs",
           "[cbo][cbo_plan_selection][cbo_grouping_sets]") {
 	DuckDB db(nullptr);

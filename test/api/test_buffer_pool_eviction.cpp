@@ -15,6 +15,7 @@
 #include <cstring>
 #include "duckdb/storage/storage_info.hpp"
 #include "test_helpers.hpp"
+#include "test_exception_matcher.hpp"
 
 using namespace duckdb; // NOLINT
 
@@ -54,6 +55,26 @@ struct EvictableTestObject : public ObjectCacheEntry {
 	}
 };
 } // namespace
+
+TEST_CASE("Buffer pool counts cached reservations before granting the last bytes", "[storage][buffer_pool]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='24MB'"));
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	const auto baseline = manager.GetUsedMemory();
+	const auto limit = manager.GetMaxMemory();
+	const auto initial = limit - baseline - 1024;
+	manager.ReserveMemory(initial);
+	REQUIRE(manager.GetUsedMemory() == limit - 1024);
+	REQUIRE_THROWS_MATCHES(manager.ReserveMemory(3584), std::exception,
+	                       ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("failed to reserve memory")));
+	CHECK(manager.GetUsedMemory() == limit - 1024);
+	manager.ReserveMemory(1024);
+	CHECK(manager.GetUsedMemory() == limit);
+	manager.FreeReservedMemory(1024);
+	manager.FreeReservedMemory(initial);
+	CHECK(manager.GetUsedMemory() == baseline);
+}
 
 TEST_CASE("Test buffer pool eviction: pages before object cache", "[storage][buffer_pool]") {
 	DuckDB db;
