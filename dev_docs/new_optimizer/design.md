@@ -127,7 +127,7 @@ flowchart TD
 
 ## 8. Implementation 与最终节点构造
 
-目标合同见[物理算子与 Translator 改造方案](plans/physical_operators.md)。Implementation 规则产生持有 CBO 物理算子的组表达式，属性和成本搜索确定子计划及 enforcer。抽取沿已选 CostContext 生成独立的 CBO 物理计划。仅 Translator 创建 DuckDB 执行算子，禁止重新定价、选择替代实现或回到逻辑树重做物理规划。Native 和 SelfEvol 通过统一合同提交候选、属性及成本。
+目标合同见[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)。Implementation 规则产生持有 CBO 物理算子的组表达式，属性和成本搜索确定子计划及 enforcer。抽取沿已选 CostContext 生成独立的 CBO 物理计划。仅 Translator 创建 DuckDB 执行算子，禁止重新定价、选择替代实现或回到逻辑树重做物理规划。Native 和 SelfEvol 通过统一合同提交候选、属性及成本。
 
 每个候选须能回答：适用哪些 Join/聚合/比较类型、如何处理 NULL/排序规则、是否支持相关引用、输出列是什么、提供哪些属性、如何要求子计划、成本如何计算、如何构造原生节点。
 

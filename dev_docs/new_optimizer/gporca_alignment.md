@@ -80,17 +80,17 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 物理算子架构改造
 
-**当前进度**　五个阶段均已验收，15/15 步完成。原生转换规则接管、默认切换和性能优化仍按各自专项推进。
+**当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)待设计评审。新一轮已验收 0/5 个阶段、0/15 步，下一项为 1.1 源码审计。迁移成本不降低设计与扩展要求。
 
-本表是物理算子改造的进度入口。[实施方案第 7 节](plans/physical_operators.md#7-实施顺序与退出条件)定义 15 个步骤及各阶段退出条件。上文 #4、#6 用于追溯相关合同，改造进度统一按下表汇报。
+上一轮在 `c99bd235b23` 完成了功能迁移与回归。复审发现集中式候选管理、COPY 翻译时决策和一元扩展限制，撤回整体架构验收结论。[原方案](plans/physical_operators.md)与[历史验证记录](plans/physical_operator_contract.md)保留供对照。
 
 | 阶段 | 名称 | 步骤 | 状态 | 已验收步骤 | 证据 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | [现状审计与设计冻结](plans/physical_operators.md#第一阶段-现状审计与设计冻结) | 1.1–1.3 | 已验收 | 3/3 | [清点与基线](plans/physical_operator_contract.md#第一阶段行为基线) |
-| 2 | [建立物理算子体系，贯通完整链路](plans/physical_operators.md#第二阶段-建立物理算子体系贯通完整链路) | 2.1–2.3 | 已验收 | 3/3 | [2.1 独立物理表达式](plans/physical_operator_contract.md#21-独立物理表达式与验收) · [2.2 搜索](plans/physical_operator_contract.md#22-实现规则与验收) · [2.3 翻译](plans/physical_operator_contract.md#23-计划封闭与翻译验收) |
-| 3 | [验证架构完整性](plans/physical_operators.md#第三阶段-验证架构完整性) | 3.1–3.3 | 已验收 | 3/3 | [3.1 连接](plans/physical_operator_contract.md#31-连接算子验收) · [3.2 聚合与排序](plans/physical_operator_contract.md#32-聚合与排序验收) · [3.3 扩展](plans/physical_operator_contract.md#33-提供方与版本绑定验收) |
-| 4 | [全量迁移现有物理实现](plans/physical_operators.md#第四阶段-全量迁移现有物理实现) | 4.1–4.4 | 已验收 | 4/4 | [4.1 迁移记录](plans/physical_operator_contract.md#41-基础算子迁移) · [4.2 连接聚合与集合运算](plans/physical_operator_contract.md#42-连接聚合与集合运算) · [4.3 作用域与语句](plans/physical_operator_contract.md#43-作用域与语句) · [4.4 实验与执行绑定](plans/physical_operator_contract.md#44-实验与执行绑定) |
-| 5 | [清理与验收](plans/physical_operators.md#第五阶段-清理与验收) | 5.1–5.2 | 已验收 | 2/2 | [5.1 旧表示与过渡入口清理](plans/physical_operator_contract.md#51-旧表示与过渡入口清理) · [5.2 集成验收](plans/physical_operator_contract.md#52-集成验收) |
+| 1 | [源码审计与设计冻结](plans/physical_rebuild.md#第一阶段-源码审计与设计冻结) | 1.1–1.3 | 待开始 | 0/3 | — |
+| 2 | [重建核心合同](plans/physical_rebuild.md#第二阶段-重建核心合同) | 2.1–2.3 | 待开始 | 0/3 | — |
+| 3 | [贯通架构并验证扩展](plans/physical_rebuild.md#第三阶段-贯通架构并验证扩展) | 3.1–3.3 | 待开始 | 0/3 | — |
+| 4 | [全量重建算子族](plans/physical_rebuild.md#第四阶段-全量重建算子族) | 4.1–4.4 | 待开始 | 0/4 | — |
+| 5 | [删除旧体系与最终验收](plans/physical_rebuild.md#第五阶段-删除旧体系与最终验收) | 5.1–5.2 | 待开始 | 0/2 | — |
 
 **进展汇报与交接**　每次先按 1–5 的顺序列出五阶段状态和各阶段已验收步骤数，再说明当前阶段与步骤编号、本次完成内容、提交和验证结果、未决项或阻塞、下一步。步骤有验证证据才计数，阶段满足退出条件才标为已验收。阶段或步骤状态变化时同步更新本表和方案勾选项。拆分提交沿用原步骤编号，不增加阶段或改变验收范围。
 
