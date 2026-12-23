@@ -40,6 +40,7 @@ struct NativeCTEParameters {
 	vector<LogicalType> producer_types;
 	CTEMaterialize materialize;
 	CTEExecutionPolicy execution_policy;
+	idx_t direct_grouped_consumers;
 	optional<OrderPreservationType> producer_source_order;
 	optional<bool> producer_batch_index;
 
@@ -47,7 +48,7 @@ struct NativeCTEParameters {
 	Freeze(ClientContext &context, vector<LogicalType> producer_types, CTEMaterialize materialize,
 	       optional<OrderPreservationType> producer_source_order = nullopt,
 	       optional<bool> producer_batch_index = nullopt,
-	       CTEExecutionPolicy execution_policy = CTEExecutionPolicy::ADAPTIVE);
+	       CTEExecutionPolicy execution_policy = CTEExecutionPolicy::ADAPTIVE, idx_t direct_grouped_consumers = 0);
 	void Validate(ClientContext &context, const LogicalMaterializedCTE &op) const;
 	void ValidateProducer(PhysicalOperator &producer) const;
 };

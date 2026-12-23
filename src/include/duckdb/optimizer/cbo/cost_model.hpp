@@ -272,6 +272,8 @@ struct CostInput {
 	CTEExecutionPolicy cte_policy = CTEExecutionPolicy::ADAPTIVE;
 	//! Expected delivery of the selected CTE branches. Empty means use the working table estimate.
 	PipelineBroadcastExchangeConsumerSummary cte_delivery;
+	//! Nonzero only when every reader has a fixed, independent grouped sink.
+	idx_t direct_grouped_consumers = 0;
 	//! Concurrent producer windows, including pending ordered batches. Zero means serial refills.
 	idx_t cte_read_ahead_chunks = 0;
 	//! Selected producer's semantic row bound for required materialization.

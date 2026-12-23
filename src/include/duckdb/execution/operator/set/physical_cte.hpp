@@ -74,6 +74,8 @@ public:
 	TableIndex table_index;
 	Identifier ctename;
 	bool cte_body_has_side_effects = false;
+	//! Fixed readers register on each pipeline build without a materialized alternative.
+	idx_t direct_grouped_consumers = 0;
 	CTEPipelineSelectionState pipeline_selection_state = CTEPipelineSelectionState::UNRESOLVED;
 	bool preserve_order = false;
 	bool use_batch_index = false;

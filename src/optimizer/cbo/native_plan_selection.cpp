@@ -370,7 +370,8 @@ private:
 			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				auto &cte = logical.Cast<LogicalMaterializedCTE>();
 				cte_parameters = std::get<shared_ptr<const NativeCTEParameters>>(result->program);
-				if (!cte_parameters || cte_parameters->execution_policy != plan.input.cte_policy) {
+				if (!cte_parameters || cte_parameters->execution_policy != plan.input.cte_policy ||
+				    cte_parameters->direct_grouped_consumers != plan.input.direct_grouped_consumers) {
 					throw InternalException("Native selection has inconsistent CTE execution policy");
 				}
 				cte_id = cte.table_index;

@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/helper/physical_secure_view.hpp"
+#include "duckdb/execution/operator/set/physical_cte.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/planner/operator/logical_create_table.hpp"
@@ -60,13 +61,14 @@ namespace duckdb {
 shared_ptr<const NativeCTEParameters>
 NativeCTEParameters::Freeze(ClientContext &context, vector<LogicalType> producer_types, CTEMaterialize materialize,
                             optional<OrderPreservationType> producer_source_order, optional<bool> producer_batch_index,
-                            CTEExecutionPolicy execution_policy) {
+                            CTEExecutionPolicy execution_policy, idx_t direct_grouped_consumers) {
 	auto parameters = make_shared_ptr<NativeCTEParameters>();
 	parameters->threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	parameters->preserve_insertion_order = Settings::Get<PreserveInsertionOrderSetting>(context);
 	parameters->producer_types = std::move(producer_types);
 	parameters->materialize = materialize;
 	parameters->execution_policy = execution_policy;
+	parameters->direct_grouped_consumers = direct_grouped_consumers;
 	parameters->producer_source_order = producer_source_order;
 	parameters->producer_batch_index = producer_batch_index;
 	return parameters;
@@ -1360,6 +1362,12 @@ PhysicalOperator &NativePhysicalPlanBuilder::CreateSelectedPlanInternal(Physical
 		                                          program.producer_types, node.children[0]->subtree_has_side_effects,
 		                                          program.execution_policy, child);
 		program.ValidateProducer(result.children[0]);
+		auto &cte = result.Cast<PhysicalCTE>();
+		if (program.direct_grouped_consumers &&
+		    (!cte.exchange || cte.cte_scans.size() != program.direct_grouped_consumers)) {
+			throw InternalException("Fixed grouped CTE reader count changed during construction");
+		}
+		cte.direct_grouped_consumers = program.direct_grouped_consumers;
 		return result;
 	}
 	case NativePhysicalImplementation::EXPLAIN: {

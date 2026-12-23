@@ -4951,6 +4951,7 @@ struct NativePhysicalCandidateProvider::State {
 			idx_t next_child = 0;
 			optional_idx references_before = optional_idx();
 			optional_ptr<const CostContext> nested_producer = nullptr;
+			bool grouped_input = false;
 		};
 
 		vector<Branch> pending;
@@ -4958,6 +4959,7 @@ struct NativePhysicalCandidateProvider::State {
 		double prefix_rows = 0;
 		double gated_prefix_rows = 0;
 		idx_t gated_readers = 0;
+		idx_t grouped_readers = 0;
 		reference_set_t<const CostContext> independent_producers;
 		idx_t cte_references = 0;
 		bool exhaustive_reader = false;
@@ -4982,6 +4984,7 @@ struct NativePhysicalCandidateProvider::State {
 			    branch.references_before.IsValid() && cursor.cte_references != branch.references_before.GetIndex();
 			const bool waits_for_build = branch.waits_for_build || (!branch.nested_producer && depends);
 			auto prefix = cursor.pending.back().prefix;
+			const auto grouped_input = branch.grouped_input;
 			const auto next = cursor.pending.back().next_child;
 			if (!node.native_parameters ||
 			    (node.enforcer && node.native_parameters->implementation != NativePhysicalImplementation::ORDER)) {
@@ -5034,6 +5037,7 @@ struct NativePhysicalCandidateProvider::State {
 				auto &consumers = cursor.consumers;
 				if (mode == Mode::DIRECT) {
 					consumers.direct++;
+					cursor.grouped_readers += idx_t(grouped_input);
 				} else if (mode == Mode::BUFFERED) {
 					auto &longest = waits_for_build ? cursor.gated_prefix_rows : cursor.prefix_rows;
 					longest = MaxValue(longest, prefix);
@@ -5129,6 +5133,9 @@ struct NativePhysicalCandidateProvider::State {
 				return {};
 			}
 			cursor.pending.push_back({*node.children[0], mode, waits_for_build, prefix});
+			// Grouping creates a fresh sink pipeline. Require the scan immediately below it.
+			cursor.pending.back().grouped_input =
+			    aggregate && implementation != NativePhysicalImplementation::UNGROUPED_AGGREGATE;
 		}
 		auto consumers = cursor.consumers;
 		// Multiple readers behind blocking sorts need the complete pipeline dependency graph.
@@ -6061,7 +6068,12 @@ struct NativePhysicalCandidateProvider::State {
 							}
 							result.cost.cte_delivery =
 							    EstimateCTEDelivery(owner, op.table_index, work, *cursor.delivery);
-							if (result.cost.cte_delivery.buffered) {
+							const auto &delivery = result.cost.cte_delivery;
+							if (delivery.direct && delivery.direct == cursor.delivery->grouped_readers &&
+							    !delivery.buffered && !delivery.materialized) {
+								result.cost.direct_grouped_consumers = delivery.direct;
+							}
+							if (delivery.buffered) {
 								result.cost.consumed_rows = cursor.delivery->prefix_rows;
 								if (native_threads > 1) {
 									auto sources = NativeChildSourceCapabilities({owner.children[0]->properties});
@@ -6079,9 +6091,9 @@ struct NativePhysicalCandidateProvider::State {
 						if (!batch_index && producer.source_batch_index) {
 							batch_index = true;
 						}
-						program = NativeCTEParameters::Freeze(context, std::move(types), op.materialize,
-						                                      producer.native_source_order, batch_index,
-						                                      result.cost.cte_policy);
+						program = NativeCTEParameters::Freeze(
+						    context, std::move(types), op.materialize, producer.native_source_order, batch_index,
+						    result.cost.cte_policy, result.cost.direct_grouped_consumers);
 					}
 					result.cost.cte_materialization_rows = owner.children[0]->baseline_statistics->max_cardinality;
 				}

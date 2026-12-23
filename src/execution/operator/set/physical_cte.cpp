@@ -422,6 +422,9 @@ void PhysicalCTE::BuildPipelines(Pipeline &current, MetaPipeline &meta_pipeline)
 	}
 
 	children[1].get().BuildPipelines(current, meta_pipeline);
+	if (direct_grouped_consumers && (!exchange || exchange->GetConsumerSummary().direct != direct_grouped_consumers)) {
+		throw InternalException("Fixed grouped CTE readers were not registered");
+	}
 	auto has_unresolved_consumers = exchange && exchange->GetConsumerSummary().unresolved > 0;
 	pipeline_selection_state =
 	    has_unresolved_consumers ? CTEPipelineSelectionState::UNRESOLVED : CTEPipelineSelectionState::RESOLVED;

@@ -461,6 +461,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	if (input.cte_read_ahead_chunks && !delivery.buffered) {
 		throw InvalidInputException("CTE read-ahead requires a buffered consumer");
 	}
+	if (input.direct_grouped_consumers &&
+	    (delivery.direct != input.direct_grouped_consumers || delivery.buffered || delivery.materialized)) {
+		throw InvalidInputException("Fixed grouped CTE delivery requires all consumers to be direct");
+	}
 	if (delivery.unresolved) {
 		throw InvalidInputException("Unresolved CTE delivery cost");
 	}
@@ -1346,6 +1350,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			child_startup = AddCost(child_startup, children[0].total - children[0].startup);
 		}
 		if (adaptive_cte) {
+			if (input.direct_grouped_consumers) {
+				break;
+			}
 			const auto estimated_bytes = ColumnDataBytes(rows, width, block, poll);
 			// Keep the alternative working table reservation even when streaming is expected.
 			auto retained = table && spool ? AddCost(estimated_bytes, estimated_bytes) : estimated_bytes;

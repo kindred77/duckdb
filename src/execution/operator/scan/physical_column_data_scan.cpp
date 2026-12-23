@@ -292,8 +292,17 @@ void PhysicalColumnDataScan::BuildPipelines(Pipeline &current, MetaPipeline &met
 			// Prefer direct fanout. Buffered exchange is only used when it can avoid full materialization or
 			// when the consumer can stop early; otherwise this scan reads the materialized working table.
 			auto has_blocking_dependencies = !current.GetDependencies().empty();
-			if (cte.CanRegisterDirectConsumer(current) &&
-			    (!cte.cte_body_has_side_effects || has_blocking_dependencies)) {
+			if (cte.direct_grouped_consumers) {
+				auto sink = current.GetSink();
+				if (!sink ||
+				    (sink->type != PhysicalOperatorType::HASH_GROUP_BY &&
+				     sink->type != PhysicalOperatorType::PERFECT_HASH_GROUP_BY) ||
+				    has_blocking_dependencies || current.HasDataflowDependencies() ||
+				    current.GetExternalInputCost() != PipelineExternalInputCost::PIPELINED) {
+					throw InternalException("Fixed grouped CTE reader lost its independent sink");
+				}
+			} else if (cte.CanRegisterDirectConsumer(current) &&
+			           (!cte.cte_body_has_side_effects || has_blocking_dependencies)) {
 				D_ASSERT(collection);
 				current.AddDependency(cte_dependency);
 				state.AddExternalInputCandidate(current, *this, *cte_source, cte_dependency, cte, source.consumer_idx);
@@ -305,6 +314,9 @@ void PhysicalColumnDataScan::BuildPipelines(Pipeline &current, MetaPipeline &met
 				           {{"consumer", to_string(source.consumer_idx)}, {"mode", "DIRECT"}});
 				state.SetPipelineSource(current, *cte_source);
 				return;
+			}
+			if (cte.direct_grouped_consumers) {
+				throw InternalException("Fixed grouped CTE reader cannot accept direct input");
 			}
 			if (cte.ShouldUseBufferedConsumer(current)) {
 				cte.RegisterBufferedConsumer(current, source.consumer_idx);

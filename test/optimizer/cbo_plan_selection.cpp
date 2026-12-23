@@ -7153,7 +7153,9 @@ TEST_CASE("CBO prices the nearest aggregate sink for nested CTE consumers",
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	REQUIRE(plan.cost.memory_check_deferred);
-	REQUIRE(plan.cost.peak_memory_bytes > plan.cost.GetRequiredPeakMemory());
+	REQUIRE(cte.direct_grouped_consumers == 2);
+	REQUIRE(plan.cost.deferred_memory);
+	CHECK(plan.cost.deferred_memory->retained_bytes == 0);
 	for (idx_t run = 0; run < 2; run++) {
 		CAPTURE(threads, run);
 		auto result = plan.prepared->Execute();
@@ -7185,6 +7187,7 @@ TEST_CASE("CBO excludes ordered group projections from direct CTE delivery",
 	    "WITH q AS MATERIALIZED (SELECT i FROM range(8192) t(i)) " + grouped + " UNION ALL SELECT i FROM q";
 	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
 	REQUIRE(plan.delivery.direct == 0);
+	CHECK(plan.root->Cast<PhysicalCTE>().direct_grouped_consumers == 0);
 	auto &cte = plan.root->Cast<PhysicalCTE>();
 	for (idx_t run = 0; run < 2; run++) {
 		auto result = plan.prepared->Execute();

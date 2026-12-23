@@ -1350,6 +1350,15 @@ TEST_CASE("CBO direct CTE pushes avoid table transfers while preserving conditio
 	CHECK(cost.GetRequiredPeakMemory() == 0);
 	REQUIRE(cost.deferred_memory);
 	CHECK(cost.deferred_memory->conditional_peak_bytes == (STANDARD_VECTOR_SIZE + 1) * 16);
+	cte.direct_grouped_consumers = 2;
+	const auto fixed = model.Estimate(cte, resources, {producer, CostEstimate()});
+	REQUIRE(fixed.deferred_memory);
+	CHECK(fixed.deferred_memory->conditional_peak_bytes == 0);
+	CHECK(fixed.total == cost.total);
+	cte.direct_grouped_consumers = 1;
+	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {producer, CostEstimate()}),
+	                    Catch::Contains("Fixed grouped CTE delivery"));
+	cte.direct_grouped_consumers = 0;
 	CHECK(model.GetLowerBound(cte, resources).total == 0);
 	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
 	REQUIRE_THROWS_WITH(model.Estimate(cte, resources, {producer, CostEstimate()}),
