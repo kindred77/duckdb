@@ -16,7 +16,7 @@ namespace cbo {
 class LocalCostModel;
 
 enum class InputRole : uint8_t { INPUT, PROBE, BUILD };
-enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE };
+enum class SourceBehavior : uint8_t { SINGLE, PROBE, MULTIPLE, SELECTED };
 
 //! Immutable implementation semantics. The enclosing expression owns its input slots.
 class PhysicalOperator {

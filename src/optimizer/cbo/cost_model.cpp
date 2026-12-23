@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/statistics_provider.hpp"
 #include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
@@ -382,6 +383,64 @@ CostRelation CostRelation::FromSingleHostStatistics(const NativeStatisticsSnapsh
 bool CostResources::operator==(const CostResources &other) const {
 	return memory_limit_bytes == other.memory_limit_bytes && max_threads == other.max_threads &&
 	       require_known_memory == other.require_known_memory;
+}
+
+cbo::LocalCost cbo::PipelineCostModel::Estimate(const LocalCostInput &input) const {
+	if (input.inputs.size() != 1 || (operation != CostOperation::WINDOW && input.operation != operation)) {
+		throw InvalidInputException("Invalid CBO pipeline cost request");
+	}
+	LocalCost quote;
+	const auto &source = input.inputs[0];
+	const auto rows = input.output.local_rows;
+	const auto bytes = MultiplyCost(rows, input.output.width_bytes);
+	quote.cpu_work = input.expression_work;
+	quote.read_bytes = input.input_bytes;
+	switch (input.operation) {
+	case CostOperation::SORT:
+	case CostOperation::TOP_N:
+		return OrderingCostModel(input.operation).Estimate(input);
+	case CostOperation::PROJECTION:
+	case CostOperation::VECTOR_PROJECTION:
+	case CostOperation::PASS_THROUGH:
+		return RelationalCostModel().Estimate(input);
+	case CostOperation::TABLE_IN_OUT:
+	case CostOperation::PIVOT:
+		quote.cpu_work = AddCost(quote.cpu_work, MultiplyCost(source.local_rows, 1 + double(input.pivot_columns)));
+		quote.write_bytes = bytes;
+		break;
+	case CostOperation::UNNEST:
+		quote.cpu_work = AddCost(quote.cpu_work, AddCost(source.local_rows, rows));
+		break;
+	case CostOperation::FOLDED_VALUES:
+		quote.cpu_work = AddCost(quote.cpu_work, rows);
+		quote.read_bytes = quote.write_bytes = quote.startup_bytes = quote.state_bytes = bytes;
+		quote.startup_cpu = quote.cpu_work;
+		break;
+	case CostOperation::RUNTIME_VALUES:
+		quote.cpu_work = AddCost(quote.cpu_work, rows);
+		if (rows > 0) {
+			quote.startup_cpu = MultiplyCost(quote.cpu_work, MinValue(rows, double(STANDARD_VECTOR_SIZE)) / rows);
+		}
+		break;
+	case CostOperation::MATERIALIZE:
+		quote.cpu_work = AddCost(quote.cpu_work, source.local_rows);
+		quote.startup_cpu = quote.cpu_work;
+		quote.state_bytes = quote.write_bytes = MultiplyCost(source.local_rows, input.output.width_bytes);
+		break;
+	case CostOperation::SAMPLE:
+	case CostOperation::SAMPLE_SCAN:
+		if (operation == CostOperation::SAMPLE_SCAN) {
+			quote.read_bytes = 0;
+		}
+		if (input.sample_blocking) {
+			quote.startup_cpu = quote.cpu_work;
+			quote.write_bytes = bytes;
+		}
+		break;
+	default:
+		throw InvalidInputException("Unsupported physical pipeline operation");
+	}
+	return quote;
 }
 
 cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) const {
@@ -844,7 +903,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 			stage.threads = input.threads;
 			stage.parallel = input.parallel;
 			previous = stage.output;
-			running = EstimateInternal(stage, resources, {running}, lower_bound);
+			running = EstimateInternal(stage, resources, {running}, lower_bound, local);
 			if (!running.feasible) {
 				return running;
 			}
@@ -946,10 +1005,20 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	auto apply_local_cost = [&](const cbo::LocalCostModel &fallback) {
 		const cbo::LocalCostModel &model = local ? *local : fallback;
-		const cbo::LocalCostInput request {
-		    input.operation,          input.output,       input.inputs, input.extra_cpu_work,   input.scan_work,
-		    input.finalize_source,    input.build_child,  read_bytes,   input.allocated_groups, input.sort_key_bytes,
-		    input.sort_payload_bytes, input.retained_rows};
+		const cbo::LocalCostInput request {input.operation,
+		                                   input.output,
+		                                   input.inputs,
+		                                   input.extra_cpu_work,
+		                                   input.scan_work,
+		                                   input.finalize_source,
+		                                   input.build_child,
+		                                   read_bytes,
+		                                   input.allocated_groups,
+		                                   input.sort_key_bytes,
+		                                   input.sort_payload_bytes,
+		                                   input.retained_rows,
+		                                   input.pivot_columns,
+		                                   input.sample_blocking};
 		const auto quote = lower_bound ? model.LowerBound(request) : model.Estimate(request);
 		for (auto value : {quote.cpu_work, quote.read_bytes, quote.write_bytes, quote.startup_cpu, quote.startup_bytes,
 		                   quote.state_bytes}) {
@@ -1050,34 +1119,13 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	}
 	case CostOperation::TABLE_IN_OUT:
 	case CostOperation::PIVOT:
-		// One label lookup per list entry is estimated from the requested output cells.
-		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, 1 + double(input.pivot_columns)));
-		write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		variable_memory = true;
-		break;
+		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case CostOperation::UNNEST:
-		cpu = AddCost(cpu, AddCost(input.inputs[0].local_rows, input.output.local_rows));
+	case CostOperation::FOLDED_VALUES:
+	case CostOperation::RUNTIME_VALUES:
+		apply_local_cost(cbo::PipelineCostModel(input.operation));
 		break;
-	case CostOperation::FOLDED_VALUES: {
-		cpu = AddCost(cpu, input.output.local_rows);
-		auto bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
-		read_bytes = bytes;
-		write_bytes = bytes;
-		startup_cpu = cpu;
-		startup_bytes = write_bytes;
-		if (!lower_bound) {
-			memory = AddCost(memory, bytes);
-		}
-		break;
-	}
-	case CostOperation::RUNTIME_VALUES: {
-		auto rows = input.output.local_rows;
-		cpu = AddCost(cpu, rows);
-		if (rows > 0) {
-			startup_cpu = MultiplyCost(cpu, MinValue(rows, double(STANDARD_VECTOR_SIZE)) / rows);
-		}
-		break;
-	}
 	case CostOperation::ASOF_LOOP_JOIN: {
 		if (input.build_child != 0) {
 			throw InvalidInputException("Inverse ASOF loop materializes the numbered left input");
@@ -1311,15 +1359,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		apply_local_cost(cbo::OrderingCostModel(input.operation));
 		break;
 	case CostOperation::SAMPLE_SCAN:
-		read_bytes = 0;
-		DUCKDB_EXPLICIT_FALLTHROUGH;
 	case CostOperation::SAMPLE:
+		apply_local_cost(cbo::PipelineCostModel(input.operation));
 		if (!lower_bound && input.sample_memory_bytes) {
 			memory = MaxValue(memory, *input.sample_memory_bytes);
-		}
-		if (input.sample_blocking) {
-			startup_cpu = cpu;
-			write_bytes = MultiplyCost(input.output.local_rows, input.output.width_bytes);
 		}
 		break;
 	case CostOperation::RECURSIVE_UNION:
@@ -1478,10 +1521,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		break;
 	}
 	case CostOperation::MATERIALIZE:
-		cpu = AddCost(cpu, input.inputs[0].local_rows);
-		startup_cpu = cpu;
-		write_bytes = MultiplyCost(input.inputs[0].local_rows, input.output.width_bytes);
-		memory = AddCost(memory, write_bytes);
+		apply_local_cost(cbo::PipelineCostModel(input.operation));
 		variable_memory = variable_memory || input.inputs[0].has_variable_width || input.inputs[0].has_unknown_rows;
 		memory_rows_unknown = input.inputs[0].has_unknown_rows;
 		break;

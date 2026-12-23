@@ -164,3 +164,7 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 ### 4.1 基础算子迁移
 
 从 `42bd472e73a` 增加 Staged、Lookup、Dummy、Empty、StagedFilter、Order、TopN、TopKeyFilter 和 StreamingLimit 的物理定义。子请求包含过滤扫描资格、去重上限。Order 与同组强制共用排序局部成本，TopN、TopKey 和限行保持原公式。定向 210 项通过，零跳过，包含三路扫描竞争、分阶段过滤、宽排序恢复、TopKey 动态状态和前序扩展用例。本批仅为 4.1 中间检查点。
+
+在 `2523ec443cd` 上补齐 Window、两种 Sample 及各自有序模式、TableInOut、Pivot、Unnest、SecureView、列数据、折叠和运行期 VALUES。窗口局部模型逐段复用排序、物化与投影成本。采样按算子定义要求推入资格、保序与串行输入，最终来源属性取决于选中模式。CTE 引用仅覆盖叶子定义，生产者及作用域留给 4.3。
+
+4.1 定向 98 项及前序 210 项各自零跳过，含固定计划与入口、窗口恢复、采样多线程和紧内存模式竞争、动态 VALUES、表函数布局及错误路径。两组有交集，不按合计数报告独立用例。Ninja 复查无待编译对象。跨族参数容器仍按 5.1 清理。

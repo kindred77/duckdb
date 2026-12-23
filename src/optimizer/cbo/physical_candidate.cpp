@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
@@ -503,7 +504,11 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		    rule.family == EncodeNativePhysicalOperator(NativePhysicalImplementation::STAGED_FILTER)) {
 			continue;
 		}
-		if (!rule.publication && rule.Matches(op, child_count)) {
+		if (op.type == LogicalExpressionGet::TYPE &&
+		    rule.family == EncodeNativePhysicalOperator(NativePhysicalImplementation::COLUMN_DATA_SCAN)) {
+			continue;
+		}
+		if (!rule.publication && !IsAlternateNativePhysicalOperator(rule.family) && rule.Matches(op, child_count)) {
 			matches.push_back(DecodeNativePhysicalOperator(rule.family));
 		}
 	}
@@ -517,14 +522,13 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		return {NativePhysicalImplementation::MATERIALIZED_CTE};
 	case LogicalOperatorType::LOGICAL_CHUNK_GET:
 	case LogicalOperatorType::LOGICAL_CTE_REF:
-		return {NativePhysicalImplementation::COLUMN_DATA_SCAN};
 	case LogicalOperatorType::LOGICAL_GET:
-		if (child_count) {
-			return {NativePhysicalImplementation::TABLE_IN_OUT};
-		}
-		return matches;
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET:
-		return {NativePhysicalImplementation::EXPRESSION_SCAN};
+	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
+	case LogicalOperatorType::LOGICAL_PIVOT:
+	case LogicalOperatorType::LOGICAL_UNNEST:
+	case LogicalOperatorType::LOGICAL_WINDOW:
+	case LogicalOperatorType::LOGICAL_SAMPLE:
 	case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
 	case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
 	case LogicalOperatorType::LOGICAL_LIMIT:
@@ -534,10 +538,6 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 	case LogicalOperatorType::LOGICAL_FILTER:
 	case LogicalOperatorType::LOGICAL_PROJECTION:
 		return matches;
-	case LogicalOperatorType::LOGICAL_SAMPLE:
-		return {NativePhysicalImplementation::SAMPLE_SCAN, NativePhysicalImplementation::SAMPLE};
-	case LogicalOperatorType::LOGICAL_WINDOW:
-		return {NativePhysicalImplementation::WINDOW};
 	case LogicalOperatorType::LOGICAL_ANY_JOIN:
 		return {NativePhysicalImplementation::BLOCKWISE_NL_JOIN};
 	case LogicalOperatorType::LOGICAL_DELIM_JOIN:
@@ -584,12 +584,6 @@ vector<NativePhysicalImplementation> NativeImplementations(const NativeRuleRegis
 		return {NativePhysicalImplementation::POSITIONAL_SCAN, NativePhysicalImplementation::POSITIONAL_JOIN};
 	case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
 		return {NativePhysicalImplementation::CROSS_PRODUCT};
-	case LogicalOperatorType::LOGICAL_SECURE_VIEW:
-		return {NativePhysicalImplementation::SECURE_VIEW};
-	case LogicalOperatorType::LOGICAL_PIVOT:
-		return {NativePhysicalImplementation::PIVOT};
-	case LogicalOperatorType::LOGICAL_UNNEST:
-		return {NativePhysicalImplementation::UNNEST};
 	case LogicalOperatorType::LOGICAL_UNION:
 		return {NativePhysicalImplementation::UNION_ALL, NativePhysicalImplementation::UNION_DISTINCT};
 	case LogicalOperatorType::LOGICAL_EXCEPT:
@@ -663,6 +657,62 @@ struct NativeComparisonJoinWork {
 	}
 };
 
+static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool ordered) {
+	cbo::ImplementationRule rule;
+	rule.name = pushed ? "SampleToScan" : "SampleToOperator";
+	if (ordered) {
+		rule.name += "Ordered";
+	}
+	const auto implementation =
+	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
+	rule.family = EncodeNativePhysicalOperator(implementation, ordered);
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
+	rule.legal = [](const LogicalOperator &op, idx_t arity) {
+		return arity == 1 && bool(op.Cast<LogicalSample>().sample_options);
+	};
+	rule.generate = [family = rule.family, pushed, ordered](const Memo &memo, GroupExpressionId expression) {
+		ImplementationTemplate result;
+		result.physical.op =
+		    make_shared_ptr<cbo::PhysicalSample>(family, memo.GetLogicalExpressionIdentity(expression),
+		                                         memo.GetOperatorSnapshotOwner(expression), pushed, ordered);
+		result.children = memo.GetChildGroups(expression);
+		return result;
+	};
+	registry.RegisterImplementation(std::move(rule));
+}
+
+static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
+	cbo::ImplementationRule rule;
+	rule.name = "ColumnDataToScan";
+	rule.family = EncodeNativePhysicalOperator(NativePhysicalImplementation::COLUMN_DATA_SCAN);
+	rule.pattern = MemoPattern::CreateGroupPattern();
+	rule.legal = [](const LogicalOperator &op, idx_t arity) {
+		return (!arity && (op.type == LogicalColumnDataGet::TYPE || op.type == LogicalCTERef::TYPE)) ||
+		       (arity == 1 && op.type == LogicalExpressionGet::TYPE && op.Cast<LogicalExpressionGet>().IsFoldable());
+	};
+	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
+		ImplementationTemplate result;
+		auto identity = memo.GetLogicalExpressionIdentity(expression);
+		const auto &parameters = memo.GetOperatorSnapshotOwner(expression);
+		switch (parameters->GetOperator().type) {
+		case LogicalColumnDataGet::TYPE:
+			result.physical.op = make_shared_ptr<cbo::PhysicalColumnScan>(family, identity, parameters);
+			break;
+		case LogicalCTERef::TYPE:
+			result.physical.op = make_shared_ptr<cbo::PhysicalCTEReference>(family, identity, parameters);
+			break;
+		case LogicalExpressionGet::TYPE:
+			result.physical.op = make_shared_ptr<cbo::PhysicalFoldedValues>(family, identity, parameters);
+			break;
+		default:
+			throw InternalException("Invalid column data scan source");
+		}
+		result.children = memo.GetChildGroups(expression);
+		return result;
+	};
+	registry.RegisterImplementation(std::move(rule));
+}
+
 void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	RegisterRelationalRule<cbo::PhysicalScan, LogicalGet>(registry, "GetToScan",
 	                                                      NativePhysicalImplementation::TABLE_SCAN, 0);
@@ -698,6 +748,23 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	    registry, "TopKeyFilterToTopKeyFilter", NativePhysicalImplementation::TOP_KEY_FILTER, 1);
 	RegisterRelationalRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",
 	                                                                  NativePhysicalImplementation::STREAMING_LIMIT, 1);
+	RegisterColumnDataRule(registry);
+	for (bool pushed : {true, false}) {
+		RegisterSampleRule(registry, pushed, false);
+		RegisterSampleRule(registry, pushed, true);
+	}
+	RegisterRelationalRule<cbo::PhysicalWindow, LogicalWindow>(registry, "WindowToWindow",
+	                                                           NativePhysicalImplementation::WINDOW, 1);
+	RegisterRelationalRule<cbo::PhysicalTableInOut, LogicalGet>(registry, "GetToTableInOut",
+	                                                            NativePhysicalImplementation::TABLE_IN_OUT, 1);
+	RegisterRelationalRule<cbo::PhysicalPivot, LogicalPivot>(registry, "PivotToPivot",
+	                                                         NativePhysicalImplementation::PIVOT, 1);
+	RegisterRelationalRule<cbo::PhysicalSecureView, LogicalSecureView>(registry, "SecureViewToSecureView",
+	                                                                   NativePhysicalImplementation::SECURE_VIEW, 1);
+	RegisterRelationalRule<cbo::PhysicalUnnest, LogicalUnnest>(registry, "UnnestToUnnest",
+	                                                           NativePhysicalImplementation::UNNEST, 1);
+	RegisterRelationalRule<cbo::PhysicalRuntimeValues, LogicalExpressionGet>(
+	    registry, "ExpressionGetToRuntimeValues", NativePhysicalImplementation::EXPRESSION_SCAN, 1);
 }
 
 struct NativePhysicalCandidateProvider::State {
@@ -3923,9 +3990,9 @@ struct NativePhysicalCandidateProvider::State {
 		WindowOutputProgress output;
 	};
 
-	optional<SearchCandidate> Window(GroupExpressionId expression, const RequiredProperties &required,
-	                                 const SearchEnvironment &environment, NativeCandidateWork &work,
-	                                 optional_ptr<CandidateLayout> resume) {
+	optional<SearchCandidate> Window(GroupExpressionId expression, shared_ptr<const cbo::PhysicalOperator> definition,
+	                                 const RequiredProperties &required, const SearchEnvironment &environment,
+	                                 NativeCandidateWork &work, optional_ptr<CandidateLayout> resume) {
 		const auto version = GetMemoVersion();
 		CandidateLayout scratch;
 		auto &layout = resume ? *resume : scratch;
@@ -3962,7 +4029,11 @@ struct NativePhysicalCandidateProvider::State {
 		auto properties = NativeCandidateProperties(std::move(layout.columns));
 		SearchCandidate candidate;
 		candidate.derive_plan_statistics = true;
-		candidate.physical_operator = EncodeNativePhysicalOperator(NativePhysicalImplementation::WINDOW);
+		candidate.op = std::move(definition);
+		if (!candidate.op) {
+			throw InternalException("Missing pipeline operator definition");
+		}
+		candidate.physical_operator = candidate.op->family;
 		candidate.expression = expression;
 		candidate.children = children;
 		candidate.child_request = [request](idx_t index, const OptimizationContextKey &,
@@ -4194,18 +4265,16 @@ struct NativePhysicalCandidateProvider::State {
 
 	optional<SearchCandidate> Sample(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                                 const RequiredProperties &required, const SearchEnvironment &environment,
-	                                 NativeCandidateWork &work, bool ordered_streaming,
+	                                 NativeCandidateWork &work, shared_ptr<const cbo::PhysicalOperator> definition,
 	                                 optional_ptr<CandidateLayout> resume) {
 		if (!required.single_value_partitions.empty()) {
 			return nullopt;
 		}
-		auto &options = *memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalSample>().sample_options;
-		if (ordered_streaming && (options.method != SampleMethod::SYSTEM_SAMPLE || options.is_percentage)) {
-			return nullopt;
+		if (!definition || !definition->TryCast<cbo::PhysicalSample>()) {
+			throw InternalException("Missing physical sample definition");
 		}
-		const bool reservoir = options.method == SampleMethod::RESERVOIR_SAMPLE;
-		const bool pushed = implementation == NativePhysicalImplementation::SAMPLE_SCAN;
-		if (pushed && (!sample_pushdown_enabled || options.method != SampleMethod::SYSTEM_SAMPLE)) {
+		const auto &sample = *definition->TryCast<cbo::PhysicalSample>();
+		if (!sample.Eligible(sample_pushdown_enabled)) {
 			return nullopt;
 		}
 		CandidateLayout scratch;
@@ -4214,8 +4283,8 @@ struct NativePhysicalCandidateProvider::State {
 		PrepareOutputLayout(expression, layout, work);
 		PrepareChildRequests(children, layout, work);
 		auto &request = layout.requests[0];
-		request.sample_scan_input = pushed;
-		if (!reservoir) {
+		sample.RequireInput(0, required, request);
+		if (sample.PreservesOrder()) {
 			while (request.order.keys.size() < required.order.keys.size()) {
 				auto key = required.order.keys[request.order.keys.size()];
 				work.Step();
@@ -4229,15 +4298,18 @@ struct NativePhysicalCandidateProvider::State {
 			request.order.scope = required.order.scope;
 		}
 		SearchCandidate candidate;
-		candidate.physical_operator = EncodeNativePhysicalOperator(implementation, ordered_streaming);
+		candidate.op = std::move(definition);
+		if (!candidate.op) {
+			throw InternalException("Missing pipeline operator definition");
+		}
+		candidate.physical_operator = candidate.op->family;
 		candidate.expression = expression;
 		candidate.children = children;
-		candidate.cost.operation = pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
+		candidate.cost.operation = sample.pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE;
 		candidate.cost.inputs = {RepresentativeRelation(children[0])};
 		candidate.cost.topology = environment.topology;
 		auto properties = NativeCandidateProperties(std::move(layout.columns));
-		const bool serial_input =
-		    ordered_streaming || (!pushed && options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage);
+		const bool serial_input = sample.SerialInput();
 		candidate.child_request = [request = std::move(request), environment,
 		                           serial_input](idx_t index, const OptimizationContextKey &,
 		                                         const vector<shared_ptr<const CostContext>> &) {
@@ -6538,7 +6610,8 @@ struct NativePhysicalCandidateProvider::State {
 		const auto &op = snapshot.GetOperator();
 		ImplementationTemplate seed;
 		if (!physical.IsValid()) {
-			seed = Implement(expression, EncodeNativePhysicalOperator(implementation));
+			seed = Implement(expression,
+			                 EncodeNativePhysicalOperator(implementation, implementation_variant.value_or(false)));
 		}
 		const auto &children = physical.IsValid() ? memo.GetChildGroups(physical) : seed.children;
 		auto definition = physical.IsValid() ? memo.GetPhysicalExpression(physical).op : seed.physical.op;
@@ -6574,15 +6647,14 @@ struct NativePhysicalCandidateProvider::State {
 			return LimitedDistinct(expression, required, environment, work, resume);
 		}
 		if (implementation == NativePhysicalImplementation::WINDOW) {
-			return Window(expression, required, environment, work, resume);
+			return Window(expression, definition, required, environment, work, resume);
 		}
 		if (required.sample_scan_input && !properties.sample_scan_input) {
 			return nullopt;
 		}
 		if (implementation == NativePhysicalImplementation::SAMPLE ||
 		    implementation == NativePhysicalImplementation::SAMPLE_SCAN) {
-			return Sample(expression, implementation, required, environment, work,
-			              implementation_variant.value_or(false), resume);
+			return Sample(expression, implementation, required, environment, work, definition, resume);
 		}
 		if (required.filter_scan_input && !properties.filter_scan_input) {
 			return nullopt;

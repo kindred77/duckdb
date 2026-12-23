@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/physical_expression.hpp"
 #include "duckdb/optimizer/cbo/operators/native_relational.hpp"
@@ -4755,6 +4756,12 @@ TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shar
 	auto candidate =
 	    provider.GetSeedCandidate(window->key.group, window->key.required, window->key.environment, budget);
 	REQUIRE(candidate);
+	const auto &definition = memo.GetPhysicalExpression(window->physical_expression).op;
+	REQUIRE(definition);
+	REQUIRE(definition->TryCast<cbo::PhysicalWindow>());
+	REQUIRE(definition->CostModel());
+	REQUIRE(candidate->op);
+	CHECK(candidate->op->Matches(*definition));
 	REQUIRE(candidate->finalize);
 	const auto start = budget.GetConsumedWork();
 	auto serial = candidate->finalize(*window, budget, false);
@@ -7711,6 +7718,14 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 					if (recipe.GetProgram<NativeSampleRecipe>()) {
 						samples++;
 						auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
+						const auto &definition = memo.GetPhysicalExpression(node->physical_expression).op;
+						REQUIRE(definition);
+						const auto sample = definition->TryCast<cbo::PhysicalSample>();
+						REQUIRE(sample);
+						REQUIRE(sample->CostModel());
+						CHECK(sample->ordered);
+						CHECK(sample->SerialInput());
+						CHECK(sample->pushed == program.scan_pushdown);
 						REQUIRE(program.limit_mode == NativeSampleLimitMode::STREAMING_ORDERED);
 						REQUIRE(node->children[0]->properties.native_source_batch_index);
 						REQUIRE(*node->children[0]->properties.native_source_batch_index);
@@ -7724,6 +7739,11 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 						roomy.resources.memory_limit_bytes = 64 * 1024 * 1024;
 						auto batch = engine.Optimize(node->key.group, batch_required, roomy);
 						REQUIRE(batch.best);
+						const auto &batch_definition = memo.GetPhysicalExpression(batch.best->physical_expression).op;
+						REQUIRE(batch_definition);
+						REQUIRE(batch_definition->TryCast<cbo::PhysicalSample>());
+						CHECK_FALSE(batch_definition->TryCast<cbo::PhysicalSample>()->ordered);
+						CHECK_FALSE(batch_definition->Matches(*definition));
 						REQUIRE(
 						    provider.GetParameters(*batch.best).GetProgram<NativeSampleRecipe>()->Copy().limit_mode ==
 						    NativeSampleLimitMode::BATCH);

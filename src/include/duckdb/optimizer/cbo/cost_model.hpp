@@ -304,6 +304,8 @@ struct LocalCostInput {
 	double sort_key_bytes = 0;
 	double sort_payload_bytes = 0;
 	double retained_rows = 0;
+	idx_t pivot_columns = 0;
+	bool sample_blocking = false;
 };
 
 struct LocalCost {

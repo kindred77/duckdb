@@ -1,0 +1,129 @@
+#pragma once
+
+#include "duckdb/optimizer/cbo/operators/physical_access.hpp"
+#include "duckdb/planner/operator/logical_column_data_get.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_sample.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/planner/operator/logical_unnest.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+
+namespace duckdb {
+namespace cbo {
+
+class PipelineCostModel final : public LocalCostModel {
+public:
+	explicit PipelineCostModel(CostOperation operation_p) : operation(operation_p) {
+	}
+
+	LocalCost Estimate(const LocalCostInput &input) const override;
+	LocalCost LowerBound(const LocalCostInput &input) const override {
+		auto quote = Estimate(input);
+		if (operation == CostOperation::FOLDED_VALUES) {
+			quote.state_bytes = 0;
+		}
+		return quote;
+	}
+
+private:
+	const CostOperation operation;
+};
+
+template <class LOGICAL, CostOperation OPERATION>
+class PhysicalPipeline final : public SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL> {
+public:
+	using SnapshotOperator<PhysicalPipeline<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
+
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 1;
+	}
+
+	SourceBehavior Sources() const override {
+		if constexpr (OPERATION == CostOperation::WINDOW) {
+			return SourceBehavior::SELECTED;
+		}
+		return OPERATION == CostOperation::FOLDED_VALUES ? SourceBehavior::SINGLE : SourceBehavior::PROBE;
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
+	}
+
+private:
+	const PipelineCostModel model {OPERATION};
+};
+
+using PhysicalRuntimeValues = PhysicalPipeline<LogicalExpressionGet, CostOperation::RUNTIME_VALUES>;
+using PhysicalFoldedValues = PhysicalPipeline<LogicalExpressionGet, CostOperation::FOLDED_VALUES>;
+using PhysicalColumnScan = PhysicalLeafScan<LogicalColumnDataGet>;
+using PhysicalCTEReference = PhysicalLeafScan<LogicalCTERef>;
+using PhysicalTableInOut = PhysicalPipeline<LogicalGet, CostOperation::TABLE_IN_OUT>;
+using PhysicalPivot = PhysicalPipeline<LogicalPivot, CostOperation::PIVOT>;
+using PhysicalSecureView = PhysicalPipeline<LogicalSecureView, CostOperation::PASS_THROUGH>;
+using PhysicalUnnest = PhysicalPipeline<LogicalUnnest, CostOperation::UNNEST>;
+using PhysicalWindow = PhysicalPipeline<LogicalWindow, CostOperation::WINDOW>;
+
+class PhysicalSample final : public SnapshotOperator<PhysicalSample, LogicalSample> {
+public:
+	PhysicalSample(PhysicalOperatorId family, idx_t identity, shared_ptr<const NativeOperatorSnapshot> semantics,
+	               bool pushed_p, bool ordered_p)
+	    : SnapshotOperator(family, identity, std::move(semantics)), pushed(pushed_p), ordered(ordered_p),
+	      model(pushed ? CostOperation::SAMPLE_SCAN : CostOperation::SAMPLE) {
+	}
+
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 1;
+	}
+
+	bool Eligible(bool pushdown_enabled) const {
+		const auto &options = *Parameters().sample_options;
+		return (!ordered || SystemRows()) &&
+		       (!pushed || (pushdown_enabled && options.method == SampleMethod::SYSTEM_SAMPLE));
+	}
+
+	bool SerialInput() const {
+		return ordered || (!pushed && SystemRows());
+	}
+
+	bool PreservesOrder() const override {
+		return Parameters().sample_options->method != SampleMethod::RESERVOIR_SAMPLE;
+	}
+
+	SourceBehavior Sources() const override {
+		if (!PreservesOrder()) {
+			return SourceBehavior::SINGLE;
+		}
+		return SystemRows() ? SourceBehavior::SELECTED : SourceBehavior::PROBE;
+	}
+
+	void RequireInput(idx_t slot, const RequiredProperties &, RequiredProperties &input) const override {
+		if (slot) {
+			throw InternalException("Invalid sample input slot");
+		}
+		input.sample_scan_input = pushed;
+	}
+
+	optional_ptr<const LocalCostModel> CostModel() const override {
+		return model;
+	}
+
+	bool Equals(const PhysicalSample &other) const {
+		return ordered == other.ordered && pushed == other.pushed && SnapshotOperator::Equals(other);
+	}
+
+	const bool pushed;
+	const bool ordered;
+
+private:
+	bool SystemRows() const {
+		const auto &options = *Parameters().sample_options;
+		return options.method == SampleMethod::SYSTEM_SAMPLE && !options.is_percentage;
+	}
+
+	const PipelineCostModel model;
+};
+
+} // namespace cbo
+} // namespace duckdb
