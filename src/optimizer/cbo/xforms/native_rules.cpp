@@ -1538,15 +1538,19 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		auto &memo = context.memo;
-		// Exchange the original inputs once. Derived layouts already compete in the same group.
-		if (memo.GetExpressionOrigin(binding.expression)) {
-			return false;
+		const auto &join = memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalComparisonJoin>();
+		// A pushed filter creates a new build input. Never re-exchange a join produced by an exchange.
+		if (auto origin = memo.GetExpressionOrigin(binding.expression)) {
+			if (origin->intermediate || (join.join_type != JoinType::LEFT && join.join_type != JoinType::ANTI) ||
+			    memo.GetOperatorSnapshot(origin->source).GetOperator().type != LogicalOperatorType::LOGICAL_FILTER ||
+			    memo.GetExpressionOrigin(origin->source)) {
+				return false;
+			}
 		}
 		if (memo.GetPartitionedSource(binding.expression).IsValid() ||
 		    memo.GetAuxiliarySource(binding.expression).IsValid()) {
 			return false;
 		}
-		const auto &join = memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalComparisonJoin>();
 		if (join.join_type != JoinType::INNER) {
 			return !context.GetStatistics().HasRecursiveCTE();
 		}
