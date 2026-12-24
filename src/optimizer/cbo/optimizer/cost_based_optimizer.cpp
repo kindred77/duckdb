@@ -511,6 +511,33 @@ static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBud
 	return root.cost.total - local;
 }
 
+static optional<double> DominantConsumerSort(const CostContext &root, SearchBudget &budget) {
+	reference<const CostContext> current = root;
+	idx_t producers = 0;
+	while (current.get().input.operation == CostOperation::CTE && current.get().children.size() == 2) {
+		budget.RecordMandatoryWork();
+		current = *current.get().children.back();
+		producers++;
+		while (current.get().input.operation == CostOperation::PASS_THROUGH && current.get().children.size() == 1) {
+			budget.RecordMandatoryWork();
+			current = *current.get().children.front();
+		}
+	}
+	if (producers < 2 || current.get().input.operation != CostOperation::LIMIT || current.get().children.size() != 1) {
+		return nullopt;
+	}
+	auto &sort = *current.get().children.front();
+	if (sort.input.operation != CostOperation::SORT) {
+		return nullopt;
+	}
+	// Stop only if the entire alternative costs less than the original sort alone.
+	auto local = sort.cost.total - sort.cost.child_cost;
+	if (local > root.cost.total / 2 && local < root.cost.total) {
+		return local;
+	}
+	return nullopt;
+}
+
 static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
 	reference<const CostContext> current = root;
 	while (current.get().children.size() == 1) {
@@ -977,14 +1004,20 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool filtered =
 	    default_search && eligible.filtered_aggregate_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
 	const bool range_split = default_search && ordered_scan == OrderedScanSearch::STAGED;
-	if (reuse || expanding || filtered || range_split) {
+	optional<double> sort_threshold;
+	if (default_search && incumbent && !reuse && !expanding && !filtered && !range_split &&
+	    !policy.disabled.count(OptimizerType::TOP_N)) {
+		sort_threshold = DominantConsumerSort(*incumbent, budget);
+	}
+	if (reuse || expanding || filtered || range_split || sort_threshold) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
-		optional<double> threshold;
-		if (range_split) {
+		optional<double> threshold = sort_threshold;
+		if (range_split || sort_threshold) {
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION) {
+				if (sort_threshold ? (rule.option && *rule.option == OptimizerType::TOP_N)
+				                   : (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION)) {
 					early_rules.emplace_back(i);
 				}
 			}
@@ -1010,7 +1043,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8, threshold};
 		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
 		stages.push_back(
-		    {SearchStageId(2), nullopt, range_split ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
+		    {SearchStageId(2), nullopt,
+		     (range_split || sort_threshold) ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph ||

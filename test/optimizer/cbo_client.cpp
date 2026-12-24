@@ -2004,6 +2004,35 @@ TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "
 	CHECK(overflow->GetError().find("Overflow") != string::npos);
 }
 
+TEST_CASE("CBO prices dominant consumer sorts before expanding CTE alternatives", "[cbo][cbo_cte_sort]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (bool disabled : {false, true}) {
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
+		}
+		con.context->RunFunctionInTransaction([&]() {
+			Parser parser(*con.context);
+			parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i)), "
+			                  "b AS MATERIALIZED (SELECT i FROM range(12) t(i)) "
+			                  "SELECT x.i,a.i,b.i FROM range(30000000) x(i) LEFT JOIN a ON x.i=a.i "
+			                  "LEFT JOIN b ON x.i=b.i ORDER BY a.i,x.i LIMIT 20");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			CHECK(info.optional_work <= options.optional_work_limit);
+			CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == !disabled);
+			if (!disabled) {
+				CHECK(info.selected_cost < info.incumbent_cost);
+			}
+		});
+	}
+}
+
 TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[cbo][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
