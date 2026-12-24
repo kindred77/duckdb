@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/relation_statistics/integer_range.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -156,6 +157,42 @@ private:
 	hugeint_t count;
 	bool has_bounds = false;
 };
+
+static CardinalityValue RangeCardinality(CardinalityValue rows, double fraction) {
+	return fraction == 0 ? CardinalityValue(0)
+	                     : FilterFraction(rows, MaxValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY, fraction));
+}
+
+optional_idx EstimateIntegerRangeRows(const RelationStats &input, const Expression &predicate) {
+	auto type = predicate.GetExpressionType();
+	switch (type) {
+	case ExpressionType::COMPARE_LESSTHAN:
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+	case ExpressionType::COMPARE_GREATERTHAN:
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		break;
+	default:
+		return {};
+	}
+	auto &args = predicate.Cast<BoundFunctionExpression>().GetChildren();
+	const idx_t key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ? 0 : 1;
+	if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    args[1 - key]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return {};
+	}
+	auto &ref = args[key]->Cast<BoundColumnRefExpression>();
+	auto column = input.GetColumnStats(ref.Binding());
+	if (ref.Depth() || !column || !column->base_stats ||
+	    !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
+		return {};
+	}
+	IntegerRangeEstimate range(*column->base_stats);
+	if (!range.AddBound(key ? FlipComparisonExpression(type) : type,
+	                    args[1 - key]->Cast<BoundConstantExpression>().GetValue())) {
+		return {};
+	}
+	return RangeCardinality(input.cardinality, *range.Fraction()).GetIndex();
+}
 
 static optional_ptr<const RelationColumnStats> FilterColumn(const Expression &expr,
                                                             const RelationColumnStatsLookup &columns,
@@ -842,9 +879,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInpu
 		auto fraction = range.Fraction();
 		if (fraction) {
 			// Intersect same-column bounds before applying the default-selectivity floor.
-			auto range_cardinality =
-			    *fraction == 0 ? CardinalityValue(0)
-			                   : FilterFraction(base_table_cardinality, MaxValue(DEFAULT_SELECTIVITY, *fraction));
+			auto range_cardinality = RangeCardinality(base_table_cardinality, *fraction);
 			estimate.Combine({range_cardinality, true, *fraction == 0});
 		}
 	}

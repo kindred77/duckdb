@@ -1,0 +1,43 @@
+# name: test/optimizer/cbo/scan_range_estimate.test
+# description: A direct range and its pushed scan must agree on integer bounds
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+COPY (SELECT i, i%10 AS k FROM range(100000) t(i)) TO '{TEST_DIR}/key_range.parquet' (FORMAT parquet)
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET disabled_optimizers='filter_pushdown'
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORDER BY i LIMIT 3 OFFSET 5000
+----
+physical_plan	<REGEX>:(?s).*Filter.*~80,000 rows.*
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORDER BY i LIMIT 3 OFFSET 5000
+----
+6252
+6253
+6254
+
+statement ok
+RESET disabled_optimizers
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE 1<k ORDER BY i LIMIT 3 OFFSET 5000
+----
+6252
+6253
+6254
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>100 ORDER BY i LIMIT 3 OFFSET 5000
+----
