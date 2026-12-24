@@ -640,7 +640,12 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		const auto suffix = MaxValue(0.0, input.sort_key_bytes - string_t::PREFIX_LENGTH);
 		const auto words = MaxValue(1.0, (string_t::PREFIX_LENGTH ? 1.0 : 0.0) + std::ceil(suffix / sizeof(uint64_t)));
 		const auto comparisons = MultiplyCost(words, std::log2(MaxValue(2.0, retained)));
-		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
+		// Sink checks the boundary before encoding keys. Under random arrival row i enters with probability K/i.
+		const auto rows = input.inputs[0].local_rows;
+		const auto initial = MinValue(rows, MaxValue(retained, double(STANDARD_VECTOR_SIZE)));
+		const auto tail = rows - initial;
+		const auto updates = tail > 0 ? MinValue(tail, MultiplyCost(retained, std::log(rows / initial))) : 0;
+		cpu = AddCost(cpu, AddCost(tail, MultiplyCost(AddCost(initial, updates), comparisons)));
 		// Local Finalize sorts the survivors. Combine pushes them into a second heap before global Finalize.
 		const auto finalize = MultiplyCost(retained, comparisons);
 		const auto combine = MultiplyCost(retained, comparisons);

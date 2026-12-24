@@ -90,6 +90,25 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
 }
 
+TEST_CASE("CBO TopN charges fewer heap updates after the first boundary", "[cbo][cbo_topn][cbo_heap_boundary]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::TOP_N;
+	input.output = CostRows(5);
+	input.retained_rows = STANDARD_VECTOR_SIZE;
+	auto work = [&](idx_t batches) {
+		input.inputs = {CostRows(batches * STANDARD_VECTOR_SIZE)};
+		auto cost = model.Estimate(input, CostResources(), {CostEstimate()});
+		CHECK(model.GetLowerBound(input, CostResources()).total <= cost.total);
+		return cost.cpu_work;
+	};
+	const auto first = work(1);
+	const auto second = work(2);
+	const auto third = work(3);
+	CHECK(third > second);
+	CHECK(third - second < second - first);
+}
+
 TEST_CASE("CBO TopN compares a prefix and one inline suffix", "[cbo][cbo_topn][cbo_inline_key]") {
 	if (!string_t::INLINE_LENGTH) {
 		return;
