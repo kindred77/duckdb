@@ -43,3 +43,22 @@ class DirectTest(unittest.TestCase):
         raw = b"Q1 A\nQ1 B\nQ2 B\nQ2 A\nQ3 A\nQ3 B\n"
         self.assertEqual(invalid_pairs(raw, [{"invalid_bytes": [13, 13]}]), {"Q2"})
         self.assertEqual(invalid_pairs(raw, [{"invalid_bytes": [9, 17]}]), {"Q1", "Q2"})
+
+    def test_limited_winners(self):
+        for code, risk in (
+            (4, "stage_limit"),
+            (6, "cost_threshold"),
+            (7, "stage_timeout"),
+        ):
+            row = self.read("10 4 3 1 -1 2 equal", f"16 9 5 2 {code} 2 first")
+            self.assertEqual(row["status"], "ok")
+            self.assertEqual(row["risks"], [risk])
+
+    def test_swap_does_not_hide_failure(self):
+        row = read_direct(
+            ["Q01 B 16 9 5 2 2 -1 error", "Q01 A 10 4 3 1 -1 2 first"],
+            [dict(id="Q01", order="BA", family="top")],
+            {"Q01"},
+        )[0]
+        self.assertTrue(row["contaminated"])
+        self.assertIn("B:error", row["status"])

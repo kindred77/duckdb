@@ -2,6 +2,8 @@
 
 from statistics import mean, median
 
+from .direct import LIMITED_WINNERS
+
 
 def sequence(index, repeat):
     if type(repeat) is not int or repeat < 1:
@@ -25,7 +27,7 @@ def read_block(lines, samples, index, mode="aa"):
                 raise ValueError(f"Unexpected result for {key} at {pos}")
             e, p, x, path, outcome, rows = map(int, fields[2:-1])
             if path != observed[side == "B"] or outcome not in (
-                (0, 2) if path == 2 else (-1,)
+                (0, *LIMITED_WINNERS) if path == 2 else (-1,)
             ):
                 raise ValueError(f"Unexpected path for {key}")
             if (

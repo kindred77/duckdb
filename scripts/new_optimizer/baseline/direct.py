@@ -57,6 +57,15 @@ def manifest(folder, seed):
     return rows
 
 
+# SearchOutcome entries with an executable winner, excluding COMPLETED.
+LIMITED_WINNERS = {
+    2: "budget",
+    4: "stage_limit",
+    6: "cost_threshold",
+    7: "stage_timeout",
+}
+
+
 def read_direct(lines, schedule, invalid=()):
     stream = iter(lines)
     rows = []
@@ -82,8 +91,8 @@ def read_direct(lines, schedule, invalid=()):
             if path != (1 if side == "A" else 2):
                 errors.append(side + ":path=" + str(path))
             elif side == "B":
-                if outcome == 2:
-                    risks.append("budget")
+                if outcome in LIMITED_WINNERS:
+                    risks.append(LIMITED_WINNERS[outcome])
                 elif outcome != 0:
                     errors.append("B:outcome=" + str(outcome))
             if e <= 0 or (p, x) != (-1, -1) and (min(p, x) < 0 or p + x > e):
@@ -108,7 +117,9 @@ def read_direct(lines, schedule, invalid=()):
             )
         )
         if key in invalid:
-            rows[-1].update(status="invalid", reason="host swap interval")
+            rows[-1]["contaminated"] = True
+            if not errors:
+                rows[-1].update(status="invalid", reason="host swap interval")
     if next(stream, None) is not None:
         raise ValueError("Extra records")
     return rows
