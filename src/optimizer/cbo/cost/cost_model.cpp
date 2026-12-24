@@ -638,7 +638,10 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		const auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
 		const auto comparisons = std::log2(MaxValue(2.0, retained));
 		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
-		cpu = AddCost(cpu, MultiplyCost(retained, comparisons));
+		// Local Finalize sorts the survivors. Combine pushes them into a second heap before global Finalize.
+		const auto finalize = MultiplyCost(retained, comparisons);
+		const auto combine = MultiplyCost(retained, comparisons);
+		cpu = AddCost(cpu, AddCost(combine, MultiplyCost(2, finalize)));
 		quote.startup_cpu = cpu;
 		// The local heap remains live while Combine copies entries and payload into the global heap.
 		const auto entry_bytes = AddCost(input.inputs[0].width_bytes, sizeof(TopNEntry));

@@ -90,6 +90,32 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
 }
 
+TEST_CASE("CBO compares local and global TopN heap work against one packed sort", "[cbo][cbo_topn]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput topn;
+	topn.operation = CostOperation::TOP_N;
+	topn.inputs = {CostRows(1000000, 16)};
+	topn.output = CostRows(5, 16);
+	CostInput sort;
+	sort.operation = CostOperation::SORT;
+	sort.inputs = topn.inputs;
+	sort.output = sort.inputs[0];
+	sort.sort_key_bytes = 24;
+	sort.sort_payload_bytes = 8;
+	auto full = model.Estimate(sort, resources, {CostEstimate()});
+	REQUIRE(full.feasible);
+	topn.retained_rows = 5;
+	auto shallow = model.Estimate(topn, resources, {CostEstimate()});
+	REQUIRE(shallow.feasible);
+	CHECK(shallow.total < full.total);
+	topn.retained_rows = 1000000;
+	auto deep = model.Estimate(topn, resources, {CostEstimate()});
+	REQUIRE(deep.feasible);
+	CHECK(deep.total > full.total);
+	CHECK(model.GetLowerBound(topn, resources).total <= deep.total);
+}
+
 TEST_CASE("CBO native cost records work bytes and additive child costs", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;
