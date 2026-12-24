@@ -636,7 +636,8 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		quote.state_bytes = MultiplyCost(rows, row_width);
 	} else if (operation == CostOperation::TOP_N) {
 		const auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
-		const auto comparisons = std::log2(MaxValue(2.0, retained));
+		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
+		const auto comparisons = MultiplyCost(words, std::log2(MaxValue(2.0, retained)));
 		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
 		// Local Finalize sorts the survivors. Combine pushes them into a second heap before global Finalize.
 		const auto finalize = MultiplyCost(retained, comparisons);
@@ -644,7 +645,8 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		cpu = AddCost(cpu, AddCost(combine, MultiplyCost(2, finalize)));
 		quote.startup_cpu = cpu;
 		// The local heap remains live while Combine copies entries and payload into the global heap.
-		const auto entry_bytes = AddCost(input.inputs[0].width_bytes, sizeof(TopNEntry));
+		const auto external_key = input.sort_key_bytes > string_t::INLINE_LENGTH ? input.sort_key_bytes : 0;
+		const auto entry_bytes = AddCost(input.inputs[0].width_bytes, AddCost(sizeof(TopNEntry), external_key));
 		quote.state_bytes = MultiplyCost(MultiplyCost(2, retained), entry_bytes);
 	} else if (operation == CostOperation::TOP_KEY_FILTER) {
 		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));

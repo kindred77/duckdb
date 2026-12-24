@@ -90,6 +90,25 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
 }
 
+TEST_CASE("CBO TopN prices out-of-line keys in both heaps", "[cbo][cbo_topn]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput input;
+	input.operation = CostOperation::TOP_N;
+	input.inputs = {CostRows(1000, 16)};
+	input.output = CostRows(5, 16);
+	input.retained_rows = 100;
+	input.sort_key_bytes = 8;
+	auto narrow = model.Estimate(input, resources, {CostEstimate()});
+	input.sort_key_bytes = 32;
+	auto wide = model.Estimate(input, resources, {CostEstimate()});
+	REQUIRE(narrow.feasible);
+	REQUIRE(wide.feasible);
+	CHECK(wide.cpu_work > narrow.cpu_work);
+	CHECK(wide.peak_memory_bytes - narrow.peak_memory_bytes == 200 * (32 - (string_t::INLINE_LENGTH >= 8 ? 0 : 8)));
+	CHECK(model.GetLowerBound(input, resources).total <= wide.total);
+}
+
 TEST_CASE("CBO compares local and global TopN heap work against one packed sort", "[cbo][cbo_topn]") {
 	NativeCostModel model;
 	CostResources resources;

@@ -705,6 +705,8 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 		CHECK(candidate.cost.operation == (topn ? CostOperation::TOP_N : CostOperation::SORT));
 		if (topn) {
 			CHECK(candidate.cost.retained_rows == 22);
+			CHECK(candidate.cost.sort_key_bytes > string_t::INLINE_LENGTH);
+			CHECK(candidate.cost.sort_key_bytes == baseline.cost.sort_key_bytes);
 		} else {
 			CHECK(candidate.cost.sort_key_bytes > 0);
 			CHECK(candidate.cost.sort_payload_bytes > 0);

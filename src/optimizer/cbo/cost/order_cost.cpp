@@ -1,5 +1,6 @@
 #include "../engine/fixed_request.hpp"
 #include "order_cost.hpp"
+#include "duckdb/optimizer/cbo/base/native_type_width.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "../metadata/source_statistics.hpp"
 #include "../base/source_properties.hpp"
@@ -184,7 +185,19 @@ public:
 		return true;
 	}
 	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
-		if (progress.ready) {
+		const auto &op = inputs.memo.GetOperatorSnapshot(inputs.expression).GetOperator();
+		if (op.type == LogicalTopN::TYPE) {
+			const auto &keys = op.Cast<LogicalTopN>().orders;
+			while (next_key < keys.size()) {
+				const auto &type = keys[next_key].expression->GetReturnType();
+				const auto width = key_width.Run(type, variable_key, [&]() { inputs.work.Step(); });
+				// CreateSortKey prefixes each value with a validity byte.
+				key_bytes = NativeCandidateAdd(key_bytes, NativeCandidateAdd(1, width));
+				next_key++;
+			}
+			cost.sort_key_bytes = key_bytes;
+			cost.variable_state |= variable_key;
+		} else if (progress.ready) {
 			ApplySortCost(inputs.context, progress, cost);
 		}
 		return true;
@@ -193,6 +206,10 @@ public:
 private:
 	VisibleOrder order_prefix;
 	SortCostProgress progress;
+	NativeTypeWidthWalk key_width;
+	idx_t next_key = 0;
+	double key_bytes = 0;
+	bool variable_key = false;
 };
 class TopKeyRequest final : public RequestCostTask {
 public:
