@@ -336,9 +336,14 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
 	REQUIRE(registry.CanImplement(leaf));
 	REQUIRE(DefaultImplementationRules().CanImplement(leaf));
 	for (auto &rule : registry.Implementations()) {
-		REQUIRE(rule.native);
-		CHECK(NativeImplementation(rule.family) == *rule.native);
+		REQUIRE(rule.definition);
+		CHECK(NativeImplementation(rule.family) == rule.definition->implementation);
 	}
+	NativeRuleRegistry empty_rule_registry;
+	auto invalid = registry.Implementations().front();
+	invalid.definition.reset();
+	REQUIRE_THROWS_WITH(empty_rule_registry.RegisterImplementation(std::move(invalid)),
+	                    Catch::Contains("Incomplete physical implementation rule"));
 	REQUIRE_THROWS_WITH(NativeImplementation(PhysicalOperatorId(1)), Catch::Contains("Unknown native operator family"));
 	REQUIRE_THROWS(RegisterNativeImplementationRules(registry));
 	DuckDB db(nullptr);
@@ -350,7 +355,7 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
-	auto batch = provider.GetImplementationTemplates(expression, budget);
+	auto batch = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(batch.complete);
 	REQUIRE(batch.expressions.size() == 1);
 	auto &alternative = batch.expressions[0];
@@ -389,7 +394,7 @@ TEST_CASE("CBO validates each native transform result before publishing its batc
 	auto source = memo.GetRepresentativeExpressionId(root);
 	NativeRuleRegistry registry;
 	for (auto rule : DefaultImplementationRules().Implementations()) {
-		if (rule.native != NativePhysicalImplementation::PROJECTION) {
+		if (rule.definition->implementation != NativePhysicalImplementation::PROJECTION) {
 			continue;
 		}
 		rule.generate = [build = rule.generate, fault](const Memo &memo, const MemoBinding &binding, idx_t position) {
@@ -430,7 +435,7 @@ TEST_CASE("CBO validates each native transform result before publishing its batc
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
-	REQUIRE_THROWS_WITH(provider.GetImplementationTemplates(source, budget),
+	REQUIRE_THROWS_WITH(CollectTemplatesForTest(provider, source, budget),
 	                    Catch::Contains("Invalid physical alternative"));
 	CHECK_FALSE(memo.NextImplementation(source));
 	con.Rollback();
@@ -647,7 +652,7 @@ TEST_CASE("CBO native ORDER, partitioned ORDER and TopN resume wide keys and pro
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
@@ -954,7 +959,7 @@ TEST_CASE("CBO wide physical requests resume across outputs and child layouts",
 	SearchBudget budget(*con.context, 1000000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
@@ -1106,7 +1111,7 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		SearchBudget budget(*con.context, 100000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
-		auto templates = provider.GetImplementationTemplates(expression, budget);
+		auto templates = CollectTemplatesForTest(provider, expression, budget);
 		REQUIRE(templates.complete);
 		REQUIRE(templates.expressions.size() == 1);
 		auto &entry = templates.expressions.front();
@@ -1182,7 +1187,7 @@ TEST_CASE("CBO native UNION ALL preparation charges each child cost once across 
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
-		auto templates = provider.GetImplementationTemplates(source, budget);
+		auto templates = CollectTemplatesForTest(provider, source, budget);
 		REQUIRE(templates.complete);
 		auto entry = std::find_if(templates.expressions.begin(), templates.expressions.end(), [](const auto &item) {
 			return item.physical.implementation == NativeFamily(NativePhysicalImplementation::UNION_ALL);
@@ -1232,7 +1237,7 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
-		auto templates = provider.GetImplementationTemplates(source, budget);
+		auto templates = CollectTemplatesForTest(provider, source, budget);
 		REQUIRE(templates.complete);
 		REQUIRE(templates.expressions.size() == 1);
 		auto &entry = templates.expressions.front();
@@ -1652,7 +1657,7 @@ TEST_CASE("CBO candidate preparation indexes only the binding prefix read by a p
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
-		auto templates = provider.GetImplementationTemplates(source, budget);
+		auto templates = CollectTemplatesForTest(provider, source, budget);
 		REQUIRE(templates.complete);
 		REQUIRE(templates.expressions.size() == 1);
 		auto &entry = templates.expressions.front();
@@ -1783,7 +1788,7 @@ TEST_CASE("CBO physical filter preparation resumes scalar and statistics walks",
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
@@ -1899,7 +1904,7 @@ TEST_CASE("CBO physical requests reuse native child statistics dependencies",
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE_FALSE(templates.expressions.empty());
 	auto &entry = templates.expressions.front();
@@ -2055,7 +2060,7 @@ TEST_CASE("CBO native requests check only required output slots",
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE(templates.expressions.size() == 1);
 	auto &entry = templates.expressions.front();
@@ -3369,7 +3374,7 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
 		const auto perfect = NativeFamily(NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
-		auto templates = provider.GetImplementationTemplates(expression, budget);
+		auto templates = CollectTemplatesForTest(provider, expression, budget);
 		REQUIRE(templates.complete);
 		auto entry = std::find_if(templates.expressions.begin(), templates.expressions.end(),
 		                          [&](const auto &item) { return item.physical.implementation == perfect; });
@@ -6250,7 +6255,7 @@ TEST_CASE("CBO same-family SAMPLE transforms keep different request conditions a
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto batch = provider.GetImplementationTemplates(source, budget);
+	auto batch = CollectTemplatesForTest(provider, source, budget);
 	REQUIRE(batch.complete);
 	REQUIRE(batch.expressions.size() == 2);
 	const auto &first = batch.expressions[0];
@@ -8003,7 +8008,7 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 						SearchBudget probe_budget(*con.context, 100000);
 						NativeStatisticsProvider probe_stats(*con.context, memo, probe_budget);
 						PhysicalSearchSession probe(*con.context, memo, probe_stats);
-						auto alternatives = probe.GetImplementationTemplates(winner.origin, probe_budget);
+						auto alternatives = CollectTemplatesForTest(probe, winner.origin, probe_budget);
 						REQUIRE(alternatives.complete);
 						REQUIRE(alternatives.expressions.size() == 4);
 						for (idx_t i = 0; i < alternatives.expressions.size(); i++) {

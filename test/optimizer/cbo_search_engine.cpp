@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "cbo_request_fixture.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "cbo_test_operator.hpp"
@@ -137,9 +138,13 @@ public:
 		if (on_templates) {
 			on_templates();
 		}
-		for (; cursor.next_input < candidates.size(); cursor.next_input++) {
-			auto &candidate = candidates[cursor.next_input];
+		auto emitted = cursor.expressions.size();
+		for (auto &candidate : candidates) {
 			if (candidate.expression != expression || candidate.enforcer) {
+				continue;
+			}
+			if (emitted) {
+				--emitted;
 				continue;
 			}
 			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -3066,7 +3071,6 @@ TEST_CASE("CBO implementation jobs release each rule and count duplicates across
 		idx_t calls = 0;
 		bool AppendImplementationTemplates(GroupExpressionId source, SearchBudget &work,
 		                                   ImplementationTemplateCursor &cursor) override {
-			REQUIRE(cursor.one_rule);
 			REQUIRE(cursor.expressions.empty());
 			CHECK(cursor.expressions.capacity() == 0);
 			++calls;
@@ -3141,7 +3145,7 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto expected = provider.GetImplementationTemplates(source, budget);
+	auto expected = CollectTemplatesForTest(provider, source, budget);
 	REQUIRE(expected.complete);
 	if (grouped) {
 		REQUIRE(expected.expressions.size() > 1);
@@ -3149,10 +3153,10 @@ TEST_CASE("CBO native template cursor enumerates aggregate implementations one a
 		REQUIRE(expected.expressions.size() == 1);
 		REQUIRE(expected.expressions[0].physical.op->TryCast<cbo::PhysicalUngroupedAggregate>());
 	}
-	ImplementationTemplateCursor cursor;
+	CollectedTemplates cursor;
 	for (idx_t i = 0; i < expected.expressions.size(); i++) {
 		SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		const auto complete = provider.AppendImplementationTemplates(source, budget, cursor);
+		const auto complete = AppendTemplatesForTest(provider, source, budget, cursor);
 		CHECK(complete == (i + 1 == expected.expressions.size()));
 		CHECK(stage.IsSearchStopped() == !complete);
 		REQUIRE(cursor.expressions.size() == i + 1);
@@ -3468,7 +3472,7 @@ TEST_CASE("CBO implementation revalidates partially scheduled dependencies after
 		CAPTURE(group.index);
 		REQUIRE(jobs.GetState(group) == MemoState::IMPLEMENTED);
 		for (auto logical : memo.GetLogicalGroupExpressions(group)) {
-			auto expected = factory.GetImplementationTemplates(logical, budget);
+			auto expected = CollectTemplatesForTest(factory, logical, budget);
 			REQUIRE(expected.complete);
 			REQUIRE_FALSE(expected.expressions.empty());
 			for (auto physical : memo.GetGroupExpressions(group)) {
@@ -3679,11 +3683,11 @@ TEST_CASE("CBO checks staged inputs once per canonical group and ignores unrelat
 	SearchTaskProfile profile;
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry, profile);
 	for (auto expression : filters) {
-		ImplementationTemplateCursor cursor;
+		CollectedTemplates cursor;
 		bool done = false;
 		for (idx_t i = 0; i < 64 && !done; ++i) {
 			SearchBudget::WorkScope scope(budget, sliced ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			done = provider.AppendImplementationTemplates(expression, budget, cursor);
+			done = AppendTemplatesForTest(provider, expression, budget, cursor);
 			CHECK(scope.IsSearchStopped() == !done);
 		}
 		REQUIRE(done);
@@ -3750,7 +3754,7 @@ TEST_CASE("CBO staged input checks discard a negative result when the scan group
 		PhysicalSearchSession restricted(*con.context, memo, statistics, rules, profile);
 		auto allowed = memo.GetRepresentativeExpressionId(child);
 		for (auto origin : {denied, allowed, denied, allowed}) {
-			auto batch = restricted.GetImplementationTemplates(origin, budget);
+			auto batch = CollectTemplatesForTest(restricted, origin, budget);
 			REQUIRE(batch.complete);
 			CHECK(batch.expressions.size() == (origin == allowed ? 2 : 1));
 		}
@@ -3763,7 +3767,7 @@ TEST_CASE("CBO staged input checks discard a negative result when the scan group
 	SearchTaskProfile profile;
 	PhysicalSearchSession provider(*con.context, memo, statistics, DefaultImplementationRules(), profile);
 	auto check = [&](idx_t expected) {
-		auto batch = provider.GetImplementationTemplates(target, budget);
+		auto batch = CollectTemplatesForTest(provider, target, budget);
 		REQUIRE(batch.complete);
 		CHECK(batch.expressions.size() == expected);
 	};
@@ -3792,20 +3796,20 @@ TEST_CASE("CBO staged inputs keep only verified progress when a cursor is cancel
 	SearchTaskProfile profile;
 	PhysicalSearchSession provider(*con.context, memo, statistics, DefaultImplementationRules(), profile);
 	{
-		ImplementationTemplateCursor cursor;
+		CollectedTemplates cursor;
 		{
 			SearchBudget::WorkScope scope(budget, 6, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			REQUIRE_FALSE(provider.AppendImplementationTemplates(source, budget, cursor));
+			REQUIRE_FALSE(AppendTemplatesForTest(provider, source, budget, cursor));
 			REQUIRE(scope.IsSearchStopped());
 		}
 		CHECK(profile.implementations.members == 5);
 		con.Interrupt();
-		REQUIRE_THROWS_MATCHES(provider.AppendImplementationTemplates(source, budget, cursor), std::exception,
+		REQUIRE_THROWS_MATCHES(AppendTemplatesForTest(provider, source, budget, cursor), std::exception,
 		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
 		con.context->ClearInterrupt();
 		CHECK(profile.implementations.members == 5);
 	}
-	auto result = provider.GetImplementationTemplates(source, budget);
+	auto result = CollectTemplatesForTest(provider, source, budget);
 	REQUIRE(result.complete);
 	REQUIRE(result.expressions.size() == 1);
 	CHECK(profile.implementations.members == width);
@@ -3844,7 +3848,7 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 		required.columns = provider.GetOutputColumns(target, budget);
 		auto before = budget.GetConsumedWork(SearchWork::GENERATE);
 		auto context = budget.GetConsumedWork(SearchWork::CONTEXT);
-		auto templates = provider.GetImplementationTemplates(filter, budget);
+		auto templates = CollectTemplatesForTest(provider, filter, budget);
 		REQUIRE(templates.complete);
 		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context == skipped);
 		REQUIRE(templates.expressions.size() == count);
@@ -3859,14 +3863,14 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 			CHECK(batch.candidates.front().physical_expression == physical->expression);
 		}
 		SearchBudget::WorkScope stage(budget, count, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto repeated = provider.GetImplementationTemplates(filter, budget);
+		auto repeated = CollectTemplatesForTest(provider, filter, budget);
 		CHECK(repeated.complete);
 		CHECK(repeated.expressions.size() == count);
 	};
-	ImplementationTemplateCursor cursor;
+	CollectedTemplates cursor;
 	auto resume = [&](idx_t limit, bool complete) {
 		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		REQUIRE(provider.AppendImplementationTemplates(expression, budget, cursor) == complete);
+		REQUIRE(AppendTemplatesForTest(provider, expression, budget, cursor) == complete);
 		REQUIRE(cursor.expressions.size() == 1);
 	};
 	resume(13, false);

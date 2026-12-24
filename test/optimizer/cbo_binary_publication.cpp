@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "catch.hpp"
 #include "test_helpers.hpp"
@@ -257,7 +258,7 @@ TEST_CASE("CBO executes the second output of a concrete multi-binding transform"
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
-	auto batch = provider.GetImplementationTemplates(source, budget);
+	auto batch = CollectTemplatesForTest(provider, source, budget);
 	REQUIRE(batch.complete);
 	CHECK(emitted == 18);
 	REQUIRE(batch.expressions.size() == 18);
@@ -323,12 +324,12 @@ TEST_CASE("CBO published candidates honor the stage during generation and reuse"
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	ImplementationTemplateCursor disabled;
-	REQUIRE(provider.AppendImplementationTemplates(expression, budget, disabled));
+	CollectedTemplates disabled;
+	REQUIRE(AppendTemplatesForTest(provider, expression, budget, disabled));
 	REQUIRE(disabled.expressions.size() == 1);
-	ImplementationTemplateCursor enabled;
-	enabled.stage = 5;
-	REQUIRE(provider.AppendImplementationTemplates(expression, budget, enabled));
+	CollectedTemplates enabled;
+	enabled.batch.stage = 5;
+	REQUIRE(AppendTemplatesForTest(provider, expression, budget, enabled));
 	REQUIRE(enabled.expressions.size() == 3);
 	auto &entry = enabled.expressions.at(1);
 	REQUIRE(entry.physical.op->TryCast<cbo::PublishedOperator>());
@@ -387,11 +388,11 @@ TEST_CASE("CBO published transforms share one family and retain the first succes
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
-	ImplementationTemplateCursor cursor;
+	CollectedTemplates cursor;
 	bool done = false;
 	for (idx_t i = 0; i < 128 && !done; ++i) {
 		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		done = provider.AppendImplementationTemplates(expression, budget, cursor);
+		done = AppendTemplatesForTest(provider, expression, budget, cursor);
 		CHECK(scope.IsSearchStopped() == !done);
 	}
 	REQUIRE(done);

@@ -300,7 +300,7 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 			progress.summary = {};
 			progress.eligible = false;
 			progress.started = false;
-			if (cursor.one_rule && progress.next_rule + 1 < candidates.size() && !cursor.expressions.empty()) {
+			if (progress.next_rule + 1 < candidates.size() && !cursor.expressions.empty()) {
 				++progress.next_rule;
 				cursor.more_rules = true;
 				return true;

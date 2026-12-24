@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "cbo_test_operator.hpp"
 #include "duckdb/optimizer/cbo/binding_prefix_index.hpp"
 #include "catch.hpp"
@@ -466,7 +467,7 @@ TEST_CASE("CBO projection costing reads a wide child estimate without copying co
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	auto templates = provider.GetImplementationTemplates(expression, budget);
+	auto templates = CollectTemplatesForTest(provider, expression, budget);
 	REQUIRE(templates.complete);
 	REQUIRE(templates.expressions.size() == 1);
 	auto &entry = templates.expressions.front();

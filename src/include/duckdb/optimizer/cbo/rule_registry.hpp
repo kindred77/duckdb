@@ -190,7 +190,6 @@ struct ImplementationResult {
 
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
 struct ImplementationRule : TransformDefinition {
-	optional<NativePhysicalImplementation> native;
 	PhysicalOperatorId family;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;
 	std::function<bool(const Memo &, const MemoBinding &)> legal_binding;
@@ -204,8 +203,6 @@ struct ImplementationRule : TransformDefinition {
 	shared_ptr<const PhysicalPublication> publication;
 	idx_t publication_transform = 0;
 
-	//! A structural check shared by the implementation rule and plan preflight.
-	using Rejection = NativeFamilyDefinition::Rejection;
 	using ChildPredicate = std::function<bool(const LogicalOperator &, const LogicalOperator &)>;
 	//! Optional eligibility proofs that require Memo scope or a concrete search environment.
 	std::function<bool(const CostMetadata &, GroupExpressionId, NativeCandidateWork &)> eligible;
@@ -213,7 +210,9 @@ struct ImplementationRule : TransformDefinition {
 	bool requires_staged_input = false;
 	shared_ptr<const NativeFamilyDefinition> definition;
 	//! A standalone guarantee for rewrites that cannot rely on a later Memo match.
-	std::function<bool(const LogicalOperator &, idx_t)> standalone;
+	bool standalone = false;
+	//! Additional checks for inputs whose legality depends on the complete logical plan.
+	std::function<bool(const LogicalOperator &, idx_t)> preflight;
 
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
 	ImplementationResult Next(const Memo &memo, const MemoBinding &binding, idx_t position) const;

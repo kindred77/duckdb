@@ -199,7 +199,7 @@ bool NativeRuleRegistry::CanImplement(const LogicalOperator &op) const {
 	const auto arity = op.children.size();
 	for (auto entry : ImplementationCandidates(op.type)) {
 		const auto &rule = entry.get();
-		if (rule.standalone && rule.Matches(op, arity) && rule.standalone(op, arity)) {
+		if (rule.standalone && rule.Matches(op, arity) && (!rule.preflight || rule.preflight(op, arity))) {
 			return true;
 		}
 	}
@@ -211,8 +211,7 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 		throw InternalException("Native rule registry is frozen");
 	}
 	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || bool(rule.generate) == bool(rule.publication) ||
-	    bool(rule.native) != bool(rule.generate) || bool(rule.definition) != bool(rule.native) ||
-	    (rule.native && rule.definition->implementation != *rule.native)) {
+	    bool(rule.definition) != bool(rule.generate)) {
 		throw InvalidInputException("Incomplete physical implementation rule");
 	}
 	if (rule.publication) {

@@ -5,6 +5,41 @@
 
 namespace duckdb {
 
+struct CollectedTemplates {
+	ImplementationTemplateCursor batch;
+	vector<ImplementationTemplate> expressions;
+	bool complete = false;
+};
+
+//! Keep inspection copies while releasing production batches at each rule boundary.
+inline bool AppendTemplatesForTest(PhysicalCandidateProvider &provider, GroupExpressionId expression,
+                                   SearchBudget &budget, CollectedTemplates &result) {
+	auto &cursor = result.batch;
+	for (;;) {
+		const auto first = cursor.expressions.size();
+		const bool ready = provider.AppendImplementationTemplates(expression, budget, cursor);
+		for (idx_t i = first; i < cursor.expressions.size(); ++i) {
+			result.expressions.push_back(cursor.expressions[i]);
+		}
+		if (!ready) {
+			return false;
+		}
+		const bool more = cursor.more_rules;
+		cursor.ReleaseRule();
+		if (!more) {
+			result.complete = true;
+			return true;
+		}
+	}
+}
+
+inline CollectedTemplates CollectTemplatesForTest(PhysicalCandidateProvider &provider, GroupExpressionId expression,
+                                                  SearchBudget &budget) {
+	CollectedTemplates result;
+	AppendTemplatesForTest(provider, expression, budget, result);
+	return result;
+}
+
 inline SearchTaskId ScheduleTaskForTest(SearchScheduler &scheduler, SearchTaskKey key, std::function<bool()> callback) {
 	class FunctionJob final : public SearchJob {
 	public:
@@ -25,7 +60,7 @@ inline SearchCandidateBatch CollectCandidatesForTest(PhysicalCandidateProvider &
                                                      const SearchEnvironment &environment, SearchBudget &budget) {
 	SearchCandidateBatch result;
 	for (auto expression : memo.GetLogicalGroupExpressions(group)) {
-		auto batch = provider.GetImplementationTemplates(expression, budget);
+		auto batch = CollectTemplatesForTest(provider, expression, budget);
 		for (auto &entry : batch.expressions) {
 			auto inserted = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children),
 			                                              [&]() { return budget.TryConsumeWork(SearchWork::INSERT); });

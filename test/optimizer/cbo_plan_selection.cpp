@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
@@ -10674,11 +10675,11 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 			PhysicalSearchSession provider(*con.context, memo, statistics, registry);
 			if (alternate.IsValid()) {
 				auto expression = memo.GetRepresentativeExpressionId(root);
-				ImplementationTemplateCursor cursor;
+				CollectedTemplates cursor;
 				bool done = false;
 				for (idx_t i = 0; i < 256 && !done; i++) {
 					SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-					done = provider.AppendImplementationTemplates(expression, budget, cursor);
+					done = AppendTemplatesForTest(provider, expression, budget, cursor);
 					REQUIRE(scope.IsSearchStopped() == !done);
 				}
 				REQUIRE(done);

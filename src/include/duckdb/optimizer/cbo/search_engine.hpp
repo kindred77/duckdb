@@ -308,15 +308,8 @@ struct SearchCandidateBatch {
 	bool complete = true;
 };
 
-struct ImplementationTemplateBatch {
-	vector<ImplementationTemplate> expressions;
-	bool complete = true;
-};
-
 //! Owned by one implementation job for a single logical expression and provider version.
 struct ImplementationTemplateCursor {
-	//! Memo jobs consume and release each completed rule. Inspection callers collect the full sequence.
-	bool one_rule = false;
 	bool more_rules = false;
 	idx_t released = 0;
 	void CheckCapacity() const {
@@ -331,7 +324,6 @@ struct ImplementationTemplateCursor {
 	}
 	idx_t stage = 0;
 	vector<ImplementationTemplate> expressions;
-	idx_t next_input = 0;
 
 private:
 	friend struct cbo::ImplementationMatcher;
@@ -373,12 +365,7 @@ public:
 		}
 		return result;
 	}
-	ImplementationTemplateBatch GetImplementationTemplates(GroupExpressionId expression, SearchBudget &budget) {
-		ImplementationTemplateCursor cursor;
-		const bool complete = AppendImplementationTemplates(expression, budget, cursor);
-		return {std::move(cursor.expressions), complete};
-	}
-	//! Return false only at a budget stop. The next call continues the same unpublished batch.
+	//! Return false at a budget stop. Consume and release a completed batch before continuing with more rules.
 	virtual bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                           ImplementationTemplateCursor &cursor) = 0;
 	virtual SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,

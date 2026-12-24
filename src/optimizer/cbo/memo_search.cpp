@@ -790,7 +790,6 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
-			cursor.one_rule = true;
 			for (;;) {
 				if (!generated) {
 					const auto current = search.implementations->GetVersion();

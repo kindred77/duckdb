@@ -1,3 +1,4 @@
+#include "cbo_test_helpers.hpp"
 #include "cbo_test_operator.hpp"
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
@@ -2717,11 +2718,11 @@ TEST_CASE("CBO physical rules receive concrete bindings once across work slices"
 	SearchBudget budget(*con.context, 10000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
-	ImplementationTemplateCursor cursor;
+	CollectedTemplates cursor;
 	bool done = false;
 	for (idx_t i = 0; i < 256 && !done; ++i) {
 		SearchBudget::WorkScope slice(budget, sliced ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		done = provider.AppendImplementationTemplates(source, budget, cursor);
+		done = AppendTemplatesForTest(provider, source, budget, cursor);
 		REQUIRE(slice.IsSearchStopped() == !done);
 	}
 	REQUIRE(done);
@@ -5507,7 +5508,7 @@ TEST_CASE("CBO logical candidate declarations cover built-in transforms regardle
 				matches |= rule.pattern.CanMatchRoot(root, arity);
 			}
 			if (!rule.pattern.ExactRoot()) {
-				switch (*rule.native) {
+				switch (rule.definition->implementation) {
 				case NativePhysicalImplementation::COLUMN_DATA_SCAN:
 					matches = root == LogicalOperatorType::LOGICAL_CTE_REF ||
 					          root == LogicalOperatorType::LOGICAL_CHUNK_GET ||

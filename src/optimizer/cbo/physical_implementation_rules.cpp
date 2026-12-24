@@ -60,11 +60,10 @@ template <class OP>
 void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysicalImplementation implementation,
                           MemoPattern pattern, std::function<bool(const LogicalOperator &, idx_t)> legal,
                           PhysicalOperatorId family = PhysicalOperatorId(),
-                          cbo::ImplementationRule::Rejection reject = {},
+                          cbo::NativeFamilyDefinition::Rejection reject = {},
                           cbo::ImplementationRule::ChildPredicate child = {}) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
-	rule.native = implementation;
 	rule.family = family.IsValid() ? family : NativeFamily(implementation);
 	rule.pattern = std::move(pattern);
 	if constexpr (std::is_same<OP, cbo::PhysicalRecursiveKeyJoin>::value) {
@@ -80,10 +79,11 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 	rule.requires_staged_input = std::is_same<OP, cbo::PhysicalStagedFilter>::value;
 	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(implementation, std::move(reject));
 	rule.legal = std::move(legal);
-	if (!family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
-	    implementation != NativePhysicalImplementation::STAGED_FILTER) {
-		rule.standalone = [implementation, check = rule.definition->reject](const LogicalOperator &op, idx_t count) {
-			return check ? !check(op, count) : NativeAdmission::IsSupported(op, implementation, count);
+	rule.standalone = !family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
+	                  implementation != NativePhysicalImplementation::STAGED_FILTER;
+	if (rule.standalone && !rule.definition->reject) {
+		rule.preflight = [implementation](const LogicalOperator &op, idx_t count) {
+			return NativeAdmission::IsSupported(op, implementation, count);
 		};
 	}
 	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding,
@@ -225,7 +225,6 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 	rule.name = pushed ? "SampleToScan" : "SampleToOperator";
 	const auto implementation =
 	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
-	rule.native = implementation;
 	rule.family = NativeFamily(implementation);
 	rule.additional_families.push_back(OrderedSampleFamily(implementation));
 	auto reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
@@ -247,7 +246,7 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 	rule.legal = [reject](const LogicalOperator &op, idx_t count) {
 		return !reject(op, count);
 	};
-	rule.standalone = rule.legal;
+	rule.standalone = true;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
 	rule.generate = [implementation, pushed](const Memo &memo, const MemoBinding &binding,
 	                                         idx_t position) -> cbo::ImplementationResult {
@@ -266,9 +265,9 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 
 static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 	cbo::ImplementationRule rule;
-	rule.native = NativePhysicalImplementation::COLUMN_DATA_SCAN;
+	rule.standalone = true;
 	rule.name = "ColumnDataToScan";
-	rule.standalone = [](const LogicalOperator &op, idx_t count) {
+	rule.preflight = [](const LogicalOperator &op, idx_t count) {
 		return op.type != LogicalExpressionGet::TYPE &&
 		       NativeAdmission::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN, count);
 	};
@@ -285,7 +284,8 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		}
 		return nullptr;
 	};
-	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(*rule.native, reject);
+	rule.definition =
+	    make_shared_ptr<const cbo::NativeFamilyDefinition>(NativePhysicalImplementation::COLUMN_DATA_SCAN, reject);
 	rule.first_input = [](const LogicalOperator &, const LogicalOperator &input) {
 		return input.type == LogicalDummyScan::TYPE;
 	};
