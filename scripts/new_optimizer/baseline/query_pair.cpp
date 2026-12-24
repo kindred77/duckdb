@@ -3,6 +3,12 @@
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/planning_observation.hpp"
 #include "duckdb/common/sql_identifier.hpp"
+#include "duckdb/parser/expression/columnref_expression.hpp"
+#include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/result_modifier.hpp"
+#include "duckdb/parser/statement/select_statement.hpp"
+#include <cmath>
+#include <numeric>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -74,7 +80,133 @@ struct Arm {
 	}
 };
 
-string Compare(QueryResult &left, QueryResult &right) {
+bool SameValue(const Value &a, const Value &b) {
+	if (!Value::NotDistinctFrom(a, b)) {
+		return false;
+	}
+	if (!a.IsNull() && (a.type().id() == LogicalTypeId::DOUBLE || a.type().id() == LogicalTypeId::FLOAT)) {
+		auto x = a.GetValue<double>(), y = b.GetValue<double>();
+		return x != 0 || std::signbit(x) == std::signbit(y);
+	}
+	return true;
+}
+
+bool SameRow(const ColumnDataRowCollection &a, idx_t i, const ColumnDataRowCollection &b, idx_t j, idx_t width) {
+	for (idx_t col = 0; col < width; col++) {
+		if (!SameValue(a.GetValue(col, i), b.GetValue(col, j))) {
+			return false;
+		}
+	}
+	return true;
+}
+
+vector<idx_t> SortedRows(const ColumnDataRowCollection &rows, idx_t begin, idx_t end, idx_t width) {
+	vector<idx_t> indices(end - begin);
+	std::iota(indices.begin(), indices.end(), begin);
+	std::sort(indices.begin(), indices.end(), [&](idx_t i, idx_t j) {
+		for (idx_t col = 0; col < width; col++) {
+			auto x = rows.GetValue(col, i), y = rows.GetValue(col, j);
+			if (SameValue(x, y)) {
+				continue;
+			}
+			if (x.IsNull() || y.IsNull()) {
+				return x.IsNull();
+			}
+			if (Value::NotDistinctFrom(x, y)) {
+				return std::signbit(x.GetValue<double>());
+			}
+			return x < y;
+		}
+		return false;
+	});
+	return indices;
+}
+
+struct SortKey {
+	idx_t column;
+	bool descending;
+	bool nulls_first;
+};
+
+string CompareGroups(ClientContext &context, const string &sql, const vector<Identifier> &names,
+                     const ColumnDataRowCollection &a, const ColumnDataRowCollection &b) {
+	Parser parser(context);
+	parser.ParseQuery(sql);
+	if (parser.statements.size() != 1 || parser.statements[0]->type != StatementType::SELECT_STATEMENT) {
+		return "check_statement";
+	}
+	vector<SortKey> keys;
+	bool limited = false;
+	for (auto &modifier : parser.statements[0]->Cast<SelectStatement>().node->modifiers) {
+		if (modifier->type == LimitModifier::TYPE) {
+			limited = true;
+		}
+		if (modifier->type != OrderModifier::TYPE) {
+			continue;
+		}
+		for (auto &order : modifier->Cast<OrderModifier>().orders) {
+			if (order.expression->GetExpressionClass() != ColumnRefExpression::TYPE) {
+				return "check_key";
+			}
+			auto &ref = order.expression->Cast<ColumnRefExpression>();
+			if (ref.IsQualified()) {
+				return "check_key";
+			}
+			auto &name = ref.GetColumnName();
+			if (std::count(names.begin(), names.end(), name) != 1) {
+				return "check_key";
+			}
+			auto column = std::find(names.begin(), names.end(), name) - names.begin();
+			keys.push_back({static_cast<idx_t>(column), order.type == OrderType::DESCENDING,
+			                order.null_order == OrderByNullType::NULLS_FIRST});
+		}
+	}
+
+	for (idx_t row = 0; row < a.size(); row++) {
+		bool boundary = false;
+		for (auto &key : keys) {
+			auto current = a.GetValue(key.column, row);
+			if (!SameValue(current, b.GetValue(key.column, row))) {
+				return "check_order";
+			}
+			if (!row || boundary) {
+				continue;
+			}
+			auto previous = a.GetValue(key.column, row - 1);
+			if (Value::NotDistinctFrom(previous, current)) {
+				continue;
+			}
+			boundary = true;
+			bool valid = previous.IsNull() || current.IsNull()
+			                 ? previous.IsNull() == key.nulls_first
+			                 : (key.descending ? current < previous : previous < current);
+			if (!valid) {
+				return "check_order";
+			}
+		}
+
+		if (SameRow(a, row, b, row, names.size())) {
+			continue;
+		}
+		// Compare the entire remaining tie group, preserving duplicate counts.
+		idx_t end = row + 1;
+		while (end < a.size() && std::all_of(keys.begin(), keys.end(), [&](const SortKey &key) {
+			       return Value::NotDistinctFrom(a.GetValue(key.column, row), a.GetValue(key.column, end));
+		       })) {
+			end++;
+		}
+		auto left = SortedRows(a, row, end, names.size()), right = SortedRows(b, row, end, names.size());
+		for (idx_t i = 0; i < left.size(); i++) {
+			if (!SameRow(a, left[i], b, right[i], names.size())) {
+				return limited ? "check_boundary" : "check_values";
+			}
+		}
+		row = end - 1;
+	}
+	return "equal";
+}
+
+string Compare(ClientContext &context, const string &sql, QueryResult &left, QueryResult &right) {
 	if (left.GetTypes() != right.GetTypes() || left.GetNames().size() != right.GetNames().size()) {
 		return "schema";
 	}
@@ -89,10 +221,8 @@ string Compare(QueryResult &left, QueryResult &right) {
 	auto a = left.Collection().GetRows();
 	auto b = right.Collection().GetRows();
 	for (idx_t row = 0; row < a.size(); row++) {
-		for (idx_t col = 0; col < left.GetTypes().size(); col++) {
-			if (!Value::NotDistinctFrom(a.GetValue(col, row), b.GetValue(col, row))) {
-				return "check_" + std::to_string(row) + "_" + std::to_string(col);
-			}
+		if (!SameRow(a, row, b, row, left.GetTypes().size())) {
+			return CompareGroups(context, sql, left.GetNames(), a, b);
 		}
 	}
 	return "equal";
@@ -142,7 +272,7 @@ int main(int argc, char **argv) {
 					std::cout << "\t-1\terror" << std::endl;
 					continue;
 				}
-				auto verdict = reference ? Compare(*reference, *result) : "first";
+				auto verdict = reference ? Compare(*a.con->context, sql, *reference, *result) : "first";
 				if (reference && verdict != "equal") {
 					issues = true;
 				}
