@@ -63,11 +63,6 @@ const NativeCandidateParameters &PhysicalSearchSession::GetParameters(const Cost
 	return state->recipes.Parameters(selected);
 }
 
-optional<SearchCandidate> PhysicalSearchSession::GetSeedCandidate(GroupId group, const RequiredProperties &required,
-                                                                  const SearchEnvironment &environment,
-                                                                  SearchBudget &budget) {
-	return state->seeds.GetSeedCandidate(group, required, environment, budget);
-}
 vector<SearchCandidate> PhysicalSearchSession::GetSeedCandidates(GroupId group, const RequiredProperties &required,
                                                                  const SearchEnvironment &environment,
                                                                  SearchBudget &budget) {

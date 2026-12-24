@@ -5786,7 +5786,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	CHECK_FALSE(selected.best->enforcer);
 	CHECK(consumer->properties.order.keys.empty());
 	// Switching only the producer must invalidate a suspended order, even for identical statistics.
-	auto candidate = provider.GetSeedCandidate(consumer->key.group, consumer->key.required, {}, budget);
+	auto candidate = FirstSeedForTest(provider, consumer->key.group, consumer->key.required, {}, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	auto owner = *selected.best;

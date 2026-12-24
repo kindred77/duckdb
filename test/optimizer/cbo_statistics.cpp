@@ -477,7 +477,7 @@ TEST_CASE("CBO projection costing reads a wide child estimate without copying co
 	required.columns = provider.GetOutputColumns(root, budget);
 	const auto full = statistics.GetGroupStatistics(memo.GetChildGroups(expression).at(0));
 	REQUIRE(full.columns.size() == width);
-	auto seed = provider.GetSeedCandidate(root, required, {}, budget);
+	auto seed = FirstSeedForTest(provider, root, required, {}, budget);
 	REQUIRE(seed);
 	const auto before = budget.GetMandatoryWorkCount();
 	auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
@@ -2647,7 +2647,7 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	auto frame = statistics.GetGroupStatisticsSnapshot(outer);
 	key.inputs.outer_statistics = {{frame, frame, 1}};
 	key.inputs.cte_statistics = {{TableIndex(91), frame, frame}};
-	auto projection = provider.GetSeedCandidate(root, required, {}, budget);
+	auto projection = FirstSeedForTest(provider, root, required, {}, budget);
 	REQUIRE(projection);
 	auto project_child = projection->RequestChild(statistics, 0, key,
 	                                              vector<shared_ptr<const CostContext>>(projection->children.size()));
@@ -2656,7 +2656,7 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	REQUIRE(project_child.inputs->cte_statistics == key.inputs.cte_statistics);
 	REQUIRE(project_child.inputs->relational.statistics_columns.size() == 1);
 	auto filter = memo.GetChildGroups(projection->expression)[0];
-	auto filter_candidate = provider.GetSeedCandidate(filter, project_child.required, {}, budget);
+	auto filter_candidate = FirstSeedForTest(provider, filter, project_child.required, {}, budget);
 	REQUIRE(filter_candidate);
 	key.group = filter;
 	key.required = project_child.required;
@@ -2737,7 +2737,7 @@ TEST_CASE("CBO child statistics columns cross merged groups in raw child coordin
 	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
-	auto candidate = provider.GetSeedCandidate(root, required, {}, budget);
+	auto candidate = FirstSeedForTest(provider, root, required, {}, budget);
 	REQUIRE(candidate);
 	OptimizationContextKey key {root, required, statistics.GetVersion(), provider.GetVersion(), {}};
 	auto request =

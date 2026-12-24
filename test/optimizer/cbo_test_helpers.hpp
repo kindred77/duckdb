@@ -5,6 +5,13 @@
 
 namespace duckdb {
 
+inline optional<SearchCandidate> FirstSeedForTest(PhysicalCandidateProvider &provider, GroupId group,
+                                                  const RequiredProperties &required,
+                                                  const SearchEnvironment &environment, SearchBudget &budget) {
+	auto seeds = provider.GetSeedCandidates(group, required, environment, budget);
+	return seeds.empty() ? nullopt : optional<SearchCandidate>(std::move(seeds.front()));
+}
+
 struct CollectedTemplates {
 	ImplementationTemplateCursor batch;
 	vector<ImplementationTemplate> expressions;

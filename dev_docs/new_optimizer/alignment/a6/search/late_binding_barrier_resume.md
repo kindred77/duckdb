@@ -476,9 +476,12 @@ GroupImplementationJob 和 ExpressionImplementationJob 从头遍历成员和孩�
 ImplementationTransformationJob 持有单个表达式的 ImplementationTemplateCursor，工厂通过
 AppendImplementationTemplates 续写未发布批次。过滤输入列表在首次访问时取得，每次成功扣费并检查后
 推进位置，保留是否命中。按实现和变体的稳定顺序跳过已生成前缀，完成前不向 Memo 发布。
-单次读取接口 GetImplementationTemplates 也调用该入口。原生工厂为每个挂起的过滤任务保存一份输入组
+当时的单次读取接口也调用该入口。原生工厂为每个挂起的过滤任务保存一份输入组
 逻辑成员 ID 列表，空间随成员数线性增长。Memo 版本、修订或表达式身份失效时退出旧任务，
 同一任务恢复时若工厂版本变化则拒绝沿用前缀。
+
+[规则统一重构](../../../plans/implementation_rule_dispatch.md)后，生产逐规则发布与释放，完整收集仅用于测试。
+StagedFilter 按规范化子组和 Memo 版本共享扫描进度。
 
 `[cbo_implementation_resume]` 增加以下检查。
 

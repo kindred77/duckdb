@@ -95,9 +95,8 @@ vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const R
 	return result;
 }
 
-vector<SearchCandidate> SeedPlanner::Seeds(GroupId group, const RequiredProperties &required,
-                                           const SearchEnvironment &environment, SearchBudget &budget,
-                                           bool alternatives) {
+vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const RequiredProperties &required,
+                                                       const SearchEnvironment &environment, SearchBudget &budget) {
 	NativeCandidateWork work {budget, true};
 	group = query.memo.ResolveGroup(group);
 	if (HasSourceRequest(required)) {
@@ -118,7 +117,7 @@ vector<SearchCandidate> SeedPlanner::Seeds(GroupId group, const RequiredProperti
 			}
 			const bool first = result.empty();
 			const bool stop =
-			    first && (!alternatives || candidate->op->HasContextualOrder() ||
+			    first && (candidate->op->HasContextualOrder() ||
 			              (!candidate->cost.memory_check_deferred && !candidate->op->RequiresAlternativeSeed()));
 			result.push_back(std::move(*candidate));
 			return stop;
@@ -137,24 +136,13 @@ vector<SearchCandidate> SeedPlanner::Seeds(GroupId group, const RequiredProperti
 		}
 		return false;
 	});
-	if (result.empty() || (alternatives && result.front().op->HasContextualOrder())) {
+	if (result.empty() || result.front().op->HasContextualOrder()) {
 		auto sort = enforcer.Sort(group, required, environment, work);
 		if (sort) {
 			result.push_back(std::move(*sort));
 		}
 	}
 	return result;
-}
-
-optional<SearchCandidate> SeedPlanner::GetSeedCandidate(GroupId group, const RequiredProperties &required,
-                                                        const SearchEnvironment &environment, SearchBudget &budget) {
-	auto seeds = Seeds(group, required, environment, budget, false);
-	return seeds.empty() ? nullopt : optional<SearchCandidate>(std::move(seeds.front()));
-}
-
-vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const RequiredProperties &required,
-                                                       const SearchEnvironment &environment, SearchBudget &budget) {
-	return Seeds(group, required, environment, budget, true);
 }
 
 } // namespace cbo

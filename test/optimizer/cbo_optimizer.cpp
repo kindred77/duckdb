@@ -1256,7 +1256,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 							    statistics, 0, OptimizationContextKey {GroupId(), required},
 							    vector<shared_ptr<const CostContext>>(candidate.children.size()));
 							REQUIRE_FALSE(child.required.single_value_partitions.empty());
-							auto seed = provider.GetSeedCandidate(candidate.children[0], child.required, {}, budget);
+							auto seed = FirstSeedForTest(provider, candidate.children[0], child.required, {}, budget);
 							REQUIRE(seed);
 						}
 					}
@@ -3707,7 +3707,7 @@ TEST_CASE("CBO row-preserving candidates retain selected child cardinality", "[c
 				unknown->cost.statistics_unknown = true;
 				SearchBudget control_budget(*con.context, 1000000);
 				SearchEnvironment environment;
-				auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
+				auto candidate = FirstSeedForTest(provider, root, required, environment, control_budget);
 				REQUIRE(candidate);
 				REQUIRE(candidate->pricing);
 				auto finalized = candidate->pricing.Evaluate(
@@ -3794,7 +3794,7 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 		PhysicalSearchSession controls(*con.context, memo, statistics);
 		SearchBudget control_budget(*con.context, 1000000);
 		SearchEnvironment environment;
-		auto candidate = controls.GetSeedCandidate(root, required, environment, control_budget);
+		auto candidate = FirstSeedForTest(controls, root, required, environment, control_budget);
 		REQUIRE(candidate);
 		REQUIRE(candidate->cost.operation == CostOperation::UNION_ALL);
 		REQUIRE(candidate->pricing);

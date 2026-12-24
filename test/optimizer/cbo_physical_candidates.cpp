@@ -363,7 +363,7 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
 	REQUIRE(alternative.physical.op->CostModel());
 	REQUIRE(alternative.physical.origin == expression);
 	REQUIRE(alternative.children == memo.GetChildGroups(expression));
-	auto seed = provider.GetSeedCandidate(root, RequiredProperties(), {}, budget);
+	auto seed = FirstSeedForTest(provider, root, RequiredProperties(), {}, budget);
 	REQUIRE(seed);
 	REQUIRE(seed->op);
 	REQUIRE(seed->op->Matches(*alternative.physical.op));
@@ -2772,17 +2772,17 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	REQUIRE(result.best->children[0]->key.required.order.keys.empty());
 	SearchEnvironment remote;
 	remote.topology.hosts = 2;
-	REQUIRE_FALSE(provider.GetSeedCandidate(group, required, remote, budget));
+	REQUIRE_FALSE(FirstSeedForTest(provider, group, required, remote, budget));
 	for (idx_t kind = 0; kind < 3; kind++) {
 		auto rewind = required;
 		rewind.rewindability.rescan = kind == 0;
 		rewind.rewindability.replay = kind == 1;
 		rewind.rewindability.mark_restore = kind == 2;
-		REQUIRE_FALSE(provider.GetSeedCandidate(group, rewind, {}, budget));
+		REQUIRE_FALSE(FirstSeedForTest(provider, group, rewind, {}, budget));
 	}
 	auto missing = required;
 	missing.order.keys[0].slot = required.columns.size();
-	REQUIRE_FALSE(provider.GetSeedCandidate(group, missing, {}, budget));
+	REQUIRE_FALSE(FirstSeedForTest(provider, group, missing, {}, budget));
 	auto artifact =
 	    NativePlanSelection::ExtractPhysicalTree(memo, group, *result.best, provider, budget, *planner.binder);
 	auto physical = SealAndTranslate(*con.context, std::move(artifact));
@@ -2924,9 +2924,9 @@ TEST_CASE("CBO native recipe identity is immutable and rejects stale Memo versio
 	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
+	auto seed = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(seed);
-	auto next = provider.GetSeedCandidate(group, required, {}, budget);
+	auto next = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(next);
 	REQUIRE(seed->implementation == next->implementation);
 	const auto &recipe = provider.GetParameters(*seed);
@@ -2935,7 +2935,7 @@ TEST_CASE("CBO native recipe identity is immutable and rejects stale Memo versio
 	BindCandidateQuery(con, memo, "SELECT 'another' x");
 	REQUIRE(provider.GetVersion() != version);
 	REQUIRE_THROWS_WITH(provider.GetParameters(*seed), Catch::Contains("Stale"));
-	auto current = provider.GetSeedCandidate(group, required, {}, budget);
+	auto current = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(current);
 	REQUIRE(current->implementation != seed->implementation);
 	REQUIRE(recipe.expression == current->expression);
@@ -3094,7 +3094,7 @@ TEST_CASE("CBO native unknown memory and interruption cannot turn into fallback 
 	REQUIRE(result.outcome == SearchOutcome::NO_FEASIBLE_PLAN);
 	REQUIRE_FALSE(result.best);
 	con.Interrupt();
-	REQUIRE_THROWS_WITH(provider.GetSeedCandidate(group, required, {}, budget), Catch::Contains("Interrupted!"));
+	REQUIRE_THROWS_WITH(FirstSeedForTest(provider, group, required, {}, budget), Catch::Contains("Interrupted!"));
 	con.Rollback();
 }
 
@@ -3109,7 +3109,7 @@ TEST_CASE("CBO native recipes expire with their query statistics", "[cbo][cbo_ph
 	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
+	auto seed = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(seed);
 	con.Rollback();
 	REQUIRE_THROWS_WITH(provider.GetParameters(*seed), Catch::Contains("stale CBO statistics"));
@@ -3144,7 +3144,7 @@ TEST_CASE("CBO native aggregate profiles size declared state without constructin
 		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		auto seed = provider.GetSeedCandidate(group, required, {}, budget);
+		auto seed = FirstSeedForTest(provider, group, required, {}, budget);
 		REQUIRE(seed);
 		REQUIRE(provider.GetParameters(*seed).implementation ==
 		        (grouped ? NativePhysicalImplementation::HASH_AGGREGATE
@@ -3204,7 +3204,7 @@ TEST_CASE("CBO hash aggregate costs use native tuple and source memory facts", "
 	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
+	auto seed = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(seed);
 	REQUIRE(provider.GetParameters(*seed).implementation == NativePhysicalImplementation::HASH_AGGREGATE);
 	REQUIRE(seed->cost.group_state_bytes == 24);
@@ -4562,7 +4562,7 @@ TEST_CASE("CBO selected hash layouts release transaction partitions across stops
 	auto result = engine.Optimize(group, required);
 	REQUIRE(result.best);
 	auto &owner = *result.best;
-	auto candidate = provider.GetSeedCandidate(group, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, group, required, owner.key.environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	auto reset = [&]() {
@@ -4668,7 +4668,7 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 	REQUIRE(result.best);
 	auto &owner = *result.best;
 	REQUIRE(owner.input.operation == CostOperation::UNGROUPED_AGGREGATE);
-	auto candidate = provider.GetSeedCandidate(group, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, group, required, owner.key.environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	metadata->rows.clear();
@@ -4881,7 +4881,7 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	REQUIRE(result.best);
 	const auto &owner = *result.best;
 	REQUIRE(owner.input.cte_delivery.direct == 2);
-	auto candidate = provider.GetSeedCandidate(root, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, root, required, owner.key.environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	const auto start = budget.GetConsumedWork();
@@ -4953,7 +4953,7 @@ TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shar
 		window = window->children[0];
 	}
 	auto candidate =
-	    provider.GetSeedCandidate(window->key.group, window->key.required, window->key.environment, budget);
+	    FirstSeedForTest(provider, window->key.group, window->key.required, window->key.environment, budget);
 	REQUIRE(candidate);
 	const auto &definition = memo.GetPhysicalExpression(window->physical_expression).op;
 	REQUIRE(definition);
@@ -5022,8 +5022,8 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 				REQUIRE(recipe.GetProgram<NativeWindowRecipe>());
 				auto program = recipe.GetProgram<NativeWindowRecipe>()->Copy();
 				SearchBudget control(*con.context, 100000);
-				auto candidate = provider.GetSeedCandidate(selected->key.group, selected->key.required,
-				                                           selected->key.environment, control);
+				auto candidate = FirstSeedForTest(provider, selected->key.group, selected->key.required,
+				                                  selected->key.environment, control);
 				REQUIRE(candidate);
 				REQUIRE(candidate->pricing);
 				checks->requests.clear();
@@ -5183,7 +5183,7 @@ TEST_CASE("CBO source-partitioned Window prices the native sort key on each inpu
 		const auto work = window->input.window_stages[0].extra_cpu_work;
 		SearchBudget control(*con.context, 100000);
 		auto candidate =
-		    provider.GetSeedCandidate(window->key.group, window->key.required, window->key.environment, control);
+		    FirstSeedForTest(provider, window->key.group, window->key.required, window->key.environment, control);
 		REQUIRE(candidate);
 		REQUIRE(candidate->pricing);
 		const auto start = control.GetConsumedWork();
@@ -5429,7 +5429,7 @@ TEST_CASE("CBO ordered aggregates freeze their actual wrapper state", "[cbo][cbo
 	PhysicalSearchSession provider(*con.context, memo, statistics);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(group, budget);
-	auto seed = provider.GetSeedCandidate(group, required, {}, budget);
+	auto seed = FirstSeedForTest(provider, group, required, {}, budget);
 	REQUIRE(seed);
 	auto expressions = provider.GetParameters(*seed).AggregateProgram().expressions->Copy();
 	auto logical = memo.GetOperatorSnapshot(aggregate_expression).CopyOperatorWithoutChildren();
@@ -6271,7 +6271,7 @@ TEST_CASE("CBO same-family SAMPLE transforms keep different request conditions a
 	CHECK(provider.PrepareCandidate(a->expression, required, {}, budget).candidates.empty());
 	CHECK(provider.PrepareCandidate(b->expression, required, {}, budget).candidates.size() == 1);
 	SearchBudget zero(*con.context, 0);
-	auto seed = provider.GetSeedCandidate(group, required, {}, zero);
+	auto seed = FirstSeedForTest(provider, group, required, {}, zero);
 	REQUIRE(seed);
 	CHECK(seed->source_transform == second.physical.source_transform);
 	CHECK(seed->op->Matches(*second.physical.op));
@@ -9053,7 +9053,7 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 				CHECK(plan->input.inputs[1].global_rows == (shape == 7 ? 2 : 5));
 			}
 			auto candidate =
-			    provider.GetSeedCandidate(plan->key.group, plan->key.required, plan->key.environment, budget);
+			    FirstSeedForTest(provider, plan->key.group, plan->key.required, plan->key.environment, budget);
 			REQUIRE(candidate);
 			REQUIRE(candidate->pricing);
 			for (const auto baseline : {false, true}) {
@@ -9396,7 +9396,7 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 			check_rows(plan->input);
 			SearchBudget control_budget(*con.context, 100000);
 			auto candidate =
-			    provider.GetSeedCandidate(plan->key.group, plan->key.required, plan->key.environment, control_budget);
+			    FirstSeedForTest(provider, plan->key.group, plan->key.required, plan->key.environment, control_budget);
 			REQUIRE(candidate);
 			REQUIRE(candidate->pricing);
 			auto child = make_shared_ptr<CostContext>(*plan->children[0]);
@@ -10003,7 +10003,7 @@ TEST_CASE("Native set operation search matches the selected statistics cross pro
 	REQUIRE(right.size() == 3);
 	SearchBudget control_budget(*con.context, 100000);
 	SearchEnvironment environment;
-	auto candidate = provider.GetSeedCandidate(root, required, environment, control_budget);
+	auto candidate = FirstSeedForTest(provider, root, required, environment, control_budget);
 	REQUIRE(candidate);
 	const auto &definition = memo.GetPhysicalExpression(result.best->physical_expression).op;
 	REQUIRE(definition);
@@ -10528,7 +10528,7 @@ TEST_CASE("CBO grouped MARK state consumes selected build domains and cannot bor
 	CHECK(current.relation.columns[0].current_domain.distinct_count == distinct);
 	CHECK(baseline.relation.columns[0].current_domain.distinct_count == 10000);
 	SearchBudget control(*con.context, 10000);
-	auto candidate = provider.GetSeedCandidate(root, required, environment, control);
+	auto candidate = FirstSeedForTest(provider, root, required, environment, control);
 	REQUIRE(candidate);
 	REQUIRE(provider.GetParameters(*candidate).implementation == NativePhysicalImplementation::HASH_JOIN);
 	const auto before = control.GetConsumedWork();
@@ -10876,7 +10876,7 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	// Inspect the refined pair before canonical group statistics can hide duplicate snapshots.
 	SearchBudget control(*con.context, 100000);
 	auto candidate =
-	    provider.GetSeedCandidate(limited->key.group, limited->key.required, limited->key.environment, control);
+	    FirstSeedForTest(provider, limited->key.group, limited->key.required, limited->key.environment, control);
 	REQUIRE(candidate);
 	REQUIRE(candidate->cost.operation == CostOperation::LIMITED_DISTINCT);
 	REQUIRE(candidate->pricing);
@@ -11353,7 +11353,7 @@ TEST_CASE("Native function metadata recursion observes the optional finalization
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	auto owner = engine.CreateIncumbent(root, required);
 	REQUIRE(owner);
-	auto candidate = provider.GetSeedCandidate(root, required, {}, budget);
+	auto candidate = FirstSeedForTest(provider, root, required, {}, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	state->callbacks = 0;
@@ -11499,7 +11499,7 @@ TEST_CASE("CBO native recipes reject rolled back expressions at equal Memo versi
 		auto group = GroupId(memo.GetGroupCount() - 1);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(group, budget);
-		retained = provider.GetSeedCandidate(group, required, {}, budget);
+		retained = FirstSeedForTest(provider, group, required, {}, budget);
 		REQUIRE(retained);
 		expression = provider.GetParameters(*retained).expression;
 		REQUIRE(expression.index < memo.GetExpressionCount());

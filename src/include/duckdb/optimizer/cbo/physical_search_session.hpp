@@ -25,8 +25,6 @@ public:
 	//! Native source facts of the selected graph, without constructing operators or execution state.
 	PhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
 	                                                 bool initial = true) const;
-	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
-	                                           const SearchEnvironment &environment, SearchBudget &budget) override;
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override;
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,

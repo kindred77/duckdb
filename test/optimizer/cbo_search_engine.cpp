@@ -97,37 +97,20 @@ public:
 		}
 	}
 
-	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
-	                                           const SearchEnvironment &, SearchBudget &) override {
-		for (auto id : seeds) {
-			for (auto &candidate : candidates) {
-				if (candidate.implementation.index != id ||
-				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != group) {
-					continue;
-				}
-				if (candidate.pricing ||
-				    (candidate.properties &&
-				     candidate.properties->Derive(required, {}).Satisfies(required, LocalTopology()))) {
-					return candidate;
-				}
-			}
-		}
-		return nullopt;
-	}
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		if (!multiple_seed_alternatives) {
-			return PhysicalCandidateProvider::GetSeedCandidates(group, required, environment, budget);
-		}
+		const auto &topology = multiple_seed_alternatives ? environment.topology : LocalTopology();
 		vector<SearchCandidate> result;
 		for (auto id : seeds) {
 			for (auto &candidate : candidates) {
 				if (candidate.implementation.index == id &&
 				    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) == group &&
-				    (candidate.pricing ||
-				     (candidate.properties &&
-				      candidate.properties->Derive(required, {}).Satisfies(required, environment.topology)))) {
+				    (candidate.pricing || (candidate.properties &&
+				                           candidate.properties->Derive(required, {}).Satisfies(required, topology)))) {
 					result.push_back(candidate);
+					if (!multiple_seed_alternatives) {
+						return result;
+					}
 				}
 			}
 		}

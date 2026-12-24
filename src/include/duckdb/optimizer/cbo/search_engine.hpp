@@ -353,18 +353,9 @@ public:
 	virtual ~PhysicalCandidateProvider() = default;
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
-	virtual optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,
-	                                                   const SearchEnvironment &environment, SearchBudget &budget) = 0;
-	//! A bounded set of native incumbent choices, independent of optional exploration.
+	//! Bounded native incumbent choices, independent of optional exploration.
 	virtual vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                                  const SearchEnvironment &environment, SearchBudget &budget) {
-		vector<SearchCandidate> result;
-		auto seed = GetSeedCandidate(group, required, environment, budget);
-		if (seed) {
-			result.push_back(std::move(*seed));
-		}
-		return result;
-	}
+	                                                  const SearchEnvironment &environment, SearchBudget &budget) = 0;
 	//! Return false at a budget stop. Consume and release a completed batch before continuing with more rules.
 	virtual bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                           ImplementationTemplateCursor &cursor) = 0;

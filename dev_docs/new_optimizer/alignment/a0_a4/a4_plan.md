@@ -43,7 +43,7 @@
 
 - `MemoSearch` 统一创建探索、实现及 implementation transformation Job；`NativeRuleSearch` 保留原生规则服务和独立测试便利入口，已提交的探索算法从其内部迁到同一工厂，不保留旧循环。
 - `MemoSearchRegistry` 按 Memo 会话管理 Group/Expression 的 Unexplored → Exploring → Explored → Implementing → Implemented；物理插入不改变逻辑 epoch。
-- `PhysicalCandidateProvider::GetImplementationTemplates(expression)` 返回独立于请求/成本的描述和固定子组，`PrepareCandidate(physical, request)` 只准备一个 Memo 物理表达式；enforcer 单独提供。生产 `GetCandidates(group)` 已移除，直接服务测试的组收集放在测试头文件。
+- `PhysicalCandidateProvider::AppendImplementationTemplates(expression, budget, cursor)` 返回独立于请求/成本的描述和固定子组，`PrepareCandidate(physical, request)` 只准备一个 Memo 物理表达式；enforcer 单独提供。生产 `GetCandidates(group)` 已移除，直接服务测试的组收集放在测试头文件。
 - A4.2c 时 MainJob 直接等待实现；A4.3a 已由实际 GroupOptimization 持有实现依赖并恢复 Main → GroupOptimization → GroupImplementation → GroupExploration 顺序。完整阶段序列管理已在 A4.3b 接入。
 - 新测试验证实际子模板闭包及原生逻辑变换后的完整统计对/预算边界；完整 CBO 488/488，详见 A4.2c 实施记录。其余生命周期/轨迹/优化流程要求已由后续切片和最终 review 修复验收。
 

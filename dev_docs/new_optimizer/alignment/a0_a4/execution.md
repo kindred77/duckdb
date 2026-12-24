@@ -217,7 +217,7 @@ A3 的首批原生统计/请求/成本合同已有上述贯通证据；完整 A2
 
 `MemoSearch` 统一创建探索、实现及物理实现变换 Job。原探索算法从 `NativeRuleSearch` 内部迁入同一工厂；后者保留原生规则应用、来源与候选服务，以及独立测试便利入口。实际 `CostBasedOptimizer` 不再顺序调用独立 Explore，而是将规则服务交给 Engine；MainJob、Group/Expression exploration、implementation 运行于同一 scheduler。Memo 的 `MemoSearchRegistry` 按会话拥有 Unexplored → Exploring → Explored → Implementing → Implemented，物理插入不改变逻辑统计版本。Group implementation 等探索，Expression implementation 等子组再生成自身模板，并处理模板实际固定的子组闭包。
 
-`PhysicalCandidateProvider::GetImplementationTemplates(expression)` 只提供物理描述及固定子组，不依赖 required properties 或估计成本；物理来源保留已有逻辑 origin 和原生物理算子身份。`PrepareCandidate(physical, request)` 只准备指定 Memo 物理表达式的配方，保留原属性、统计和资源服务；enforcer 分开提供。生产按组 `GetCandidates` 已移除，直接服务检查迁入测试头文件，不作为另一套生产搜索算法。零预算的 bounded incumbent 服务保留，定价、完整统计对与执行准入仍走同一 CostContext 合同。
+`PhysicalCandidateProvider::AppendImplementationTemplates(expression, budget, cursor)` 只提供物理描述及固定子组，不依赖 required properties 或估计成本；物理来源保留已有逻辑 origin 和原生物理算子身份。`PrepareCandidate(physical, request)` 只准备指定 Memo 物理表达式的配方，保留原属性、统计和资源服务；enforcer 分开提供。生产按组 `GetCandidates` 已移除，直接服务检查迁入测试头文件，不作为另一套生产搜索算法。零预算的 bounded incumbent 服务保留，定价、完整统计对与执行准入仍走同一 CostContext 合同。
 
 MainJob 在实现闭包完成后，以当前逻辑 Memo 版本重绑根请求；闭包中预算耗尽时也重建当前版本 mandatory seed，不能返回旧 epoch 记录。只允许逻辑 Memo 引起的规划输入版本变化；同一 Memo 下更改物理工厂语义会失败，模板生成前后同时校验 Memo/工厂版本。运行中的 scheduler 不被重置，已有 incumbent 保持不可变。跨次调用时，合法逻辑变换导致的 provider 版本提升不能把刚完成的闭包误清除；规则、阶段或同一 Memo 的语义变化仍失效。
 
