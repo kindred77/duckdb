@@ -262,29 +262,34 @@ int main(int argc, char **argv) {
 				throw std::runtime_error("Missing or empty SQL " + key);
 			}
 			unique_ptr<QueryResult> reference;
+			bool failed = false;
 			for (auto side : sequence) {
+				if (failed && mode == "observe" && sequence.size() > 2) {
+					break;
+				}
 				std::cout << key << '\t' << side << std::flush;
 				auto &arm = side == 'A' ? a : b;
 				auto result = arm.Run(sql);
 				bool cbo = side == 'A' ? first_cbo : second_cbo;
 				if (arm.observation && arm.observation->path != (cbo ? PlanningPath::CBO : PlanningPath::NATIVE)) {
-					issues = true;
+					failed = true;
 				}
 				if (result->HasError()) {
-					issues = true;
+					failed = true;
 					std::cerr << key << " " << side << " " << result->GetError() << std::endl;
 					std::cout << "\t-1\terror" << std::endl;
 					continue;
 				}
 				auto verdict = reference ? Compare(*a.con->context, sql, *reference, *result) : "first";
 				if (reference && verdict != "equal") {
-					issues = true;
+					failed = true;
 				}
 				std::cout << '\t' << result->Collection().Count() << '\t' << verdict << std::endl;
 				if (!reference) {
 					reference = std::move(result);
 				}
 			}
+			issues |= failed;
 		}
 		if (!started || !std::cin.eof()) {
 			throw std::runtime_error("Missing or incomplete input");

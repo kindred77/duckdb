@@ -43,6 +43,11 @@ def main():
             order = "AB" if index % 2 else "BA"
             lines.append(f"{key} {order}\n")
             expected.extend([(key, order[0], "first"), (key, order[1], verdict)])
+        lines.extend(["Q3 ABABBA\n", "Q1 BABAAB\n"])
+        expected.extend([("Q3", "A", "first"), ("Q3", "B", "check_values")])
+        expected.extend(
+            ("Q1", side, "equal" if i else "first") for i, side in enumerate("BABAAB")
+        )
         run = subprocess.run(
             [
                 args.driver.resolve(),
