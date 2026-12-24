@@ -1417,6 +1417,13 @@ public:
 	static void MultiFileComplexFilterPushdown(ClientContext &context, LogicalGet &get,
 	                                           optional_ptr<const FunctionData> bind_data_p,
 	                                           vector<unique_ptr<Expression>> &filters) {
+		// The default file list can only prune on file-derived columns. Keep a shared invocation on a no-op.
+		if (!get.function.get_multi_file_reader) {
+			const auto &options = get.bind_data->Cast<MultiFileBindData>().file_options;
+			if (!options.hive_partitioning && !options.filename) {
+				return;
+			}
+		}
 		auto &data = get.bind_data.write().Cast<MultiFileBindData>();
 
 		MultiFilePushdownInfo info(get.table_index, data.names, get.GetColumnIds(), get.extra_info);

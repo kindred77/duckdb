@@ -1359,6 +1359,29 @@ TEST_CASE("CBO copyable Parquet bind data retains source column statistics",
 	con.Rollback();
 }
 
+TEST_CASE("CBO plain file filter pushdown preserves shared scan identity", "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
+	DuckDB db(nullptr);
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
+	Connection con(db);
+	auto path = "'" + StringUtil::Replace(TestCreatePath("cbo_scan_identity.parquet"), "'", "''") + "'";
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT 42 AS k) TO " + path + " (FORMAT parquet)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(
+	    con, "SELECT k FROM read_parquet(" + path + ", filename=false, hive_partitioning=false)", binder);
+	auto &get = OptimizerInputGet(*logical);
+	auto original = get.bind_data;
+	vector<unique_ptr<Expression>> filters;
+	filters.push_back(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+	REQUIRE(get.function.pushdown_complex_filter);
+	get.function.pushdown_complex_filter(*con.context, get, get.bind_data.get(), filters);
+	REQUIRE(get.bind_data.shares_with(original));
+	REQUIRE(filters.size() == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO parameter scan pushdown rebinds cached plans without freezing values",
           "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
 	DuckDB db(nullptr);
