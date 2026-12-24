@@ -11243,8 +11243,11 @@ TEST_CASE("Grouped DISTINCT costs include its native deduplication work and stat
 		auto &manager = BufferManager::GetBufferManager(*con.context);
 		RadixHTMemoryConfig memory(sizeof(idx_t), true, false, 1, manager.GetOperatorMemoryLimit(),
 		                           manager.GetBlockAllocSize());
+		// The VARCHAR group key needs an extra word for hashing and for each matching group.
+		const auto hits = MaxValue(0.0, input_rows - costs[1].output.local_rows);
+		const auto string_work = (sizeof(string_t) / sizeof(uint64_t) - 1) * (input_rows + hits);
 		CHECK(costs[1].extra_cpu_work ==
-		      Approx(2 * memory.SinkCapacity() + 2 * batches + 5 * input_rows + 2 * replay_rows));
+		      Approx(2 * memory.SinkCapacity() + 2 * batches + 5 * input_rows + 2 * replay_rows + string_work));
 		CHECK(costs[1].fixed_memory_bytes > costs[0].fixed_memory_bytes);
 	} else {
 		CHECK(costs[1].extra_cpu_work == 0);
