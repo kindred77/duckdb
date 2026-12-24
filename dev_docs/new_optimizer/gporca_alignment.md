@@ -82,7 +82,7 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 **当前进度**　[按 GPORCA 重建 CBO 物理优化体系](plans/physical_rebuild.md)于 2026-12-24 完成 5/5 个阶段、15/15 步。验收范围为 Linux 单机物理优化体系。
 
-[探索与实现规则统一重构](plans/implementation_rule_dispatch.md)已验收 P0、P1，P2 进行中，P3–P5 待实施。内置规则按 GPORCA 的静态枚举、算子候选集合及阶段交集组织。SelfEvol 通过冻结快照补充动态规则和物理算子，共用绑定、Memo、成本竞争和计划封闭流程。P0–P5 须同时验证内置基线、动态扩展选胜及版本隔离，详见方案第 2、3 节。
+[探索与实现规则统一重构](plans/implementation_rule_dispatch.md)已验收 P0–P2，P3 进行中，P4、P5 待实施。内置规则按 GPORCA 的静态枚举、算子候选集合及阶段交集组织。SelfEvol 通过冻结快照补充动态规则和物理算子，共用绑定、Memo、成本竞争和计划封闭流程。P0–P5 须同时验证内置基线、动态扩展选胜及版本隔离，详见方案第 2、3 节。
 
 上一轮在 `c99bd235b23` 完成了功能迁移与回归。复审发现集中式候选管理、COPY 翻译时决策和一元扩展限制，撤回整体架构验收结论。[原方案](plans/physical_operators.md)与[历史验证记录](plans/physical_operator_contract.md)保留供对照。
 
