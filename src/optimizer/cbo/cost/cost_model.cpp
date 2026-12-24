@@ -690,17 +690,19 @@ cbo::LocalCost cbo::JoinCostModel::Estimate(const LocalCostInput &input) const {
 	const auto &probe = input.inputs[1 - input.build_child];
 	auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
 	auto bytes = AddCost(build_bytes, MultiplyCost(probe.local_rows, probe.width_bytes));
-	auto rows = AddCost(build.local_rows, probe.local_rows);
+	// Both joins materialize the build input before probing, even when no probe rows arrive.
+	auto startup = build.local_rows;
+	double comparisons;
 	if (operation == CostOperation::HASH_JOIN) {
-		// Build materializes the tuples. Finalize visits them again to populate the hash index.
-		const auto cpu = AddCost(input.expression_work, AddCost(rows, input.output.local_rows));
-		return {AddCost(cpu, build.local_rows), bytes, build_bytes, MultiplyCost(2, build.local_rows),
-		        MultiplyCost(2, build_bytes)};
+		// Finalize visits the materialized tuples again to populate the hash index.
+		startup = AddCost(startup, build.local_rows);
+		comparisons = probe.local_rows;
+	} else {
+		comparisons = MultiplyCost(build.local_rows, probe.local_rows);
+		bytes = AddCost(bytes, MultiplyCost(build_bytes, probe.local_rows));
 	}
-	rows = MultiplyCost(build.local_rows, probe.local_rows);
-	bytes = AddCost(bytes, MultiplyCost(build_bytes, probe.local_rows));
-	return {AddCost(input.expression_work, AddCost(rows, input.output.local_rows)), bytes, 0, build.local_rows,
-	        build_bytes};
+	const auto cpu = AddCost(input.expression_work, AddCost(comparisons, input.output.local_rows));
+	return {AddCost(cpu, startup), bytes, build_bytes, startup, MultiplyCost(2, build_bytes)};
 }
 
 cbo::LocalCost cbo::RelationalCostModel::Estimate(const LocalCostInput &input) const {

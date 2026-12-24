@@ -817,6 +817,17 @@ TEST_CASE("CBO nested-loop cost includes materialized build rows", "[cbo][cbo_co
 	REQUIRE(result.build_rows == 5);
 	REQUIRE(result.probe_rows == 10);
 	REQUIRE(result.peak_memory_bytes == 80);
+	CHECK(result.write_bytes == 80);
+	input.inputs[0] = CostRows(0);
+	input.output = CostRows(0);
+	auto empty_probe = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	CHECK(empty_probe.cpu_work == 5);
+	CHECK(empty_probe.write_bytes == 80);
+	input.build_child = 0;
+	auto empty_build = model.Estimate(input, resources, {CostEstimate(), CostEstimate()});
+	CHECK(empty_build.write_bytes == 0);
+	CHECK(empty_build.total < empty_probe.total);
+	CHECK(model.GetLowerBound(input, resources).total <= empty_build.total);
 }
 
 TEST_CASE("CBO cost arithmetic saturates without infinite estimates", "[cbo][cbo_cost_search]") {
