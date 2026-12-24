@@ -232,7 +232,7 @@ struct InputRuleEligibility {
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
-	bool filtered_grouped_join = false;
+	bool filtered_aggregate_join = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
@@ -282,9 +282,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
-		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-		    !op.Cast<LogicalAggregate>().groups.empty()) {
-			eligible->grouped_aggregates++;
+		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			const bool grouped = !op.Cast<LogicalAggregate>().groups.empty();
+			if (grouped) {
+				eligible->grouped_aggregates++;
+			}
 			auto inner_join = [](const LogicalOperator &input) {
 				return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 				       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
@@ -296,11 +298,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 					context.InterruptCheck();
 					input = *input.get().children.front();
 				}
-				eligible->filtered_grouped_join |= input.get().type == LogicalOperatorType::LOGICAL_FILTER &&
-				                                   input.get().children.size() == 1 &&
-				                                   inner_join(*input.get().children.front());
+				eligible->filtered_aggregate_join |= input.get().type == LogicalOperatorType::LOGICAL_FILTER &&
+				                                     input.get().children.size() == 1 &&
+				                                     inner_join(*input.get().children.front());
 			}
-			if (op.children.size() == 1 && inner_join(*op.children.front())) {
+			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
 				for (auto &child : op.children.front()->children) {
 					eligible->grouped_join_graph |= inner_join(*child);
 				}
@@ -866,9 +868,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
 	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
 	const bool filtered =
-	    default_search && eligible.filtered_grouped_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
+	    default_search && eligible.filtered_aggregate_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
 	if (reuse || expanding || filtered) {
-		// Explore grouped alternatives before join expansion can exhaust the query budget.
+		// Explore aggregate inputs before join expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
 		if (reuse || expanding) {
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {

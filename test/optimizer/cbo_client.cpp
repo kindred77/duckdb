@@ -2004,13 +2004,19 @@ TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "
 	CHECK(overflow->GetError().find("Overflow") != string::npos);
 }
 
-TEST_CASE("CBO prices filters before expanding a grouped inner join", "[cbo][cbo_client][cbo_filter_stage]") {
+TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_client][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%3 k FROM range(10000) t(i)"));
-	const string query = "SELECT a.k,count(*) FROM fact a JOIN fact b ON a.k=b.k "
-	                     "WHERE a.i<10 AND b.i<10 GROUP BY a.k";
+	const string input = " FROM fact a JOIN fact b ON a.k=b.k WHERE a.i<10 AND b.i<10";
+	string query;
+	SECTION("grouped") {
+		query = "SELECT a.k,count(*)" + input + " GROUP BY a.k";
+	}
+	SECTION("scalar distinct") {
+		query = "SELECT count(DISTINCT a.k)" + input;
+	}
 	for (auto mode : {0, 1, 2}) {
 		CAPTURE(mode);
 		if (mode == 2) {
