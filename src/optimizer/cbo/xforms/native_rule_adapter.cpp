@@ -107,6 +107,23 @@ void EstimateWindowFilters(ClientContext &context, LogicalOperator &root, Search
 	}
 }
 
+bool IsScalarScanAggregate(const LogicalOperator &root, SearchBudget &budget) {
+	reference<const LogicalOperator> current = root;
+	bool aggregate = false;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		auto &op = current.get();
+		if (!aggregate && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+		    op.Cast<LogicalAggregate>().groups.empty()) {
+			aggregate = true;
+		} else if (op.type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			return false;
+		}
+		current = *op.children.front();
+	}
+	return aggregate && current.get().type == LogicalOperatorType::LOGICAL_GET;
+}
+
 bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, SearchBudget &budget) {
 	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.size() != 1) {
 		return false;
@@ -322,6 +339,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_reader_pushdown = false;
 	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
+	bool distinct_case = false;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
 		auto entry = pending.back();
@@ -400,6 +418,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
 					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
+					distinct_case |= aggregate.IsDistinct();
 				}
 			}
 		}
@@ -651,9 +670,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
 	bool prune_payload = false;
+	const bool simplify_case = distinct_case && rewrite_expressions && !copy_owner &&
+	                           !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
+	                           IsScalarScanAggregate(*plan, budget) && ReserveInputPass(budget, nodes);
 	// A redundant filter can be the last reference to the reader's original column.
-	const bool propagate =
-	    copy_owner || normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
+	const bool propagate = copy_owner || normalize || needs_statistics || simplify_case || !views.empty() ||
+	                       eliminate_window || fuse_window;
 	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
 	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
@@ -671,6 +693,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			plan = std::move(root->children[0]);
 		}
 		prune_payload = propagator.HasRemovedExpressions();
+		if (simplify_case) {
+			// A constant CASE guard can be the last reader of a column shared by DISTINCT branches.
+			optimizer.rewriter.VisitOperator(*plan);
+			prune_payload = true;
+		}
 		if (eliminate_window || fuse_window) {
 			window_stats = propagator.GetStatisticsMap();
 		}
