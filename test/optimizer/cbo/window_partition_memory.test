@@ -28,3 +28,17 @@ GROUP BY k, b ORDER BY k, b;
 1	2	250000
 
 endloop
+
+# Variable grouping keys consume tuple heap space in addition to the fixed layout.
+query TII
+SELECT k::VARCHAR AS s, b, count(*)
+FROM (
+    SELECT i % 2 AS k, ntile(2) OVER (PARTITION BY i % 2 ORDER BY i) AS b
+    FROM range(700000) r(i)
+) t
+GROUP BY s, b ORDER BY s, b;
+----
+0	1	175000
+0	2	175000
+1	1	175000
+1	2	175000

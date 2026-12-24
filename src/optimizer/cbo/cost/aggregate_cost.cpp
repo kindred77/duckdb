@@ -361,6 +361,12 @@ struct AggregateEstimator {
 			auto peak = NativeCandidateAdd(row_bytes(materialized),
 			                               MaxValue(AggregateHashBytes(materialized),
 			                                        double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
+			const auto heap_width = layout.AllConstant() ? 0 : cost.inputs[0].width_bytes;
+			// Price the whole spillable heap before sizing the resident source partitions.
+			if (heap_width > 0 && state.kind == AggregateStateMemoryKind::FIXED &&
+			    buffer_manager.HasTemporaryDirectory()) {
+				peak = NativeCandidateAdd(peak, materialized * heap_width);
+			}
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			const bool force_export = force_external && state.export_plan;
 			auto source_bits = sink_bits;
@@ -429,7 +435,7 @@ struct AggregateEstimator {
 			    std::numeric_limits<double>::max(),
 			    source_workers * NativeCandidateAdd(row_bytes(partition_rows), AggregateHashBytes(partition_rows)));
 			// Keep room for variable data in the active partitions even when other blocks are evictable.
-			const auto heap = layout.AllConstant() ? 0 : source_workers * partition_rows * cost.inputs[0].width_bytes;
+			const auto heap = source_workers * partition_rows * heap_width;
 			const auto resident = MaxValue(double(sink_floor), NativeCandidateAdd(source_floor, heap));
 			cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, resident);
 			cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, MaxValue(peak, resident));
