@@ -2216,6 +2216,43 @@ static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJo
 	return members;
 }
 
+static void RefineFilteredKeyJoin(LogicalComparisonJoin &join, const RelationStats &left, const RelationStats &right,
+                                  RelationStats &result) {
+	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.expressions.empty()) {
+		return;
+	}
+	auto &condition = join.conditions.front();
+	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+		return;
+	}
+	auto &lhs = condition.GetLHS().Cast<BoundColumnRefExpression>();
+	auto &rhs = condition.GetRHS().Cast<BoundColumnRefExpression>();
+	if (lhs.Depth() || rhs.Depth() || !lhs.GetReturnType().IsIntegral() || lhs.GetReturnType() != rhs.GetReturnType()) {
+		return;
+	}
+	const bool left_filtered = left.row_retention < 1;
+	auto &keys = left_filtered ? left : right;
+	auto &probe = left_filtered ? right : left;
+	if (keys.row_retention <= 0 || keys.row_retention >= 1 || probe.row_retention != 1 ||
+	    result.cardinality != probe.cardinality) {
+		return;
+	}
+	auto l = left.GetColumnStats(lhs.Binding());
+	auto r = right.GetColumnStats(rhs.Binding());
+	if (!l || !r || !l->base_stats || !r->base_stats || l->base_stats->CanHaveNull() || r->base_stats->CanHaveNull() ||
+	    !l->total_domain.CanEstimateCoverage() || !r->total_domain.CanEstimateCoverage()) {
+		return;
+	}
+	// Assume uniform key frequencies only for matching domains and a single estimated row per unfiltered key.
+	auto domain = l->total_domain.distinct_count;
+	if (domain > 0 && domain == r->total_domain.distinct_count && domain < probe.cardinality &&
+	    keys.cardinality == domain * keys.row_retention) {
+		RelationStatisticsHelper::ApplyCardinality(result, probe.cardinality * keys.row_retention);
+	}
+}
+
 static void RefineCrossProductEquality(const Memo &memo, GroupId input, const LogicalOperator &filter,
                                        const RelationStats &source, RelationStats &result, SearchBudget &budget) {
 	if (filter.expressions.size() != 1 || filter.expressions[0]->GetExpressionType() != ExpressionType::COMPARE_EQUAL) {
@@ -2556,6 +2593,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		relation = RelationStatisticsHelper::ExtractLimitStats(limit, child_stats[0]);
 	} else {
 		relation = RelationStatisticsHelper::ExtractOperatorStats(*node, context, child_stats);
+	}
+	if (relation && shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2 &&
+	    !bound_outer && scoped_join.expressions.empty()) {
+		RefineFilteredKeyJoin(node->Cast<LogicalComparisonJoin>(), children[0].relation, children[1].relation,
+		                      *relation);
 	}
 	if (relation && shape.type == LogicalOperatorType::LOGICAL_FILTER && !bound_outer && !partition) {
 		RefineCrossProductEquality(memo, groups[0], shape, children[0].relation, *relation, budget);
