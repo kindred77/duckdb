@@ -91,7 +91,8 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 			return check ? !check(op, count) : NativeAdmission::IsSupported(op, implementation, count);
 		};
 	}
-	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
+	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding) {
+		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
 		                                         memo.GetOperatorSnapshotOwner(expression));
@@ -260,7 +261,8 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 		rule.standalone = rule.legal;
 	}
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
-	rule.generate = [family = rule.family, pushed, ordered](const Memo &memo, GroupExpressionId expression) {
+	rule.generate = [family = rule.family, pushed, ordered](const Memo &memo, const MemoBinding &binding) {
+		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		result.physical.op =
 		    make_shared_ptr<cbo::PhysicalSample>(family, memo.GetLogicalExpressionIdentity(expression),
@@ -301,7 +303,8 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		return (!arity && (op.type == LogicalColumnDataGet::TYPE || op.type == LogicalCTERef::TYPE)) ||
 		       (arity == 1 && op.type == LogicalExpressionGet::TYPE && op.Cast<LogicalExpressionGet>().IsFoldable());
 	};
-	rule.generate = [family = rule.family](const Memo &memo, GroupExpressionId expression) {
+	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding) {
+		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		auto identity = memo.GetLogicalExpressionIdentity(expression);
 		const auto &parameters = memo.GetOperatorSnapshotOwner(expression);

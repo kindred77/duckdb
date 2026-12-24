@@ -17,8 +17,8 @@ struct ImplementationMatcher {
 private:
 	struct Traversal;
 	bool MatchPublication(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work);
-	bool AppendPublished(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work,
-	                     ImplementationTemplateCursor &cursor);
+	bool AppendBindings(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work,
+	                    ImplementationTemplateCursor &cursor);
 	SearchSnapshot &query;
 	mutable SearchSnapshot::MemoVersion cached_version;
 	struct GroupMatch {

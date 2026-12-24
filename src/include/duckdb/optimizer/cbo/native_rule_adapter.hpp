@@ -36,6 +36,9 @@ public:
 	static MemoPattern CreatePartitionInputPattern();
 	static MemoPattern CreateFilterLocalPattern();
 	static MemoPattern CreateColumnLifetimePattern();
+	bool RequiresTraversal() const {
+		return !group_leaf && !opaque_inputs;
+	}
 	bool IsFullySpecified() const;
 	bool CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const;
 	//! One child pattern may occupy zero or more slots between fixed prefixes and suffixes.
@@ -45,6 +48,7 @@ public:
 
 private:
 	friend class NativeBindingCursor;
+	bool opaque_inputs = false;
 	bool group_leaf = true;
 	bool join_region = false;
 	bool shared_aggregate = false;
@@ -78,6 +82,7 @@ struct MemoBinding {
 	idx_t memo_version = 0;
 	vector<MemoBinding> children;
 
+	static MemoBinding BindGroupLeaves(const Memo &memo, GroupExpressionId expression);
 	MemoSlotMapping OutputMapping(const Memo &memo) const {
 		if (memo.GetVersion() != memo_version) {
 			throw InternalException("Stale Memo binding output mapping");

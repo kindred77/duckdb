@@ -2639,6 +2639,79 @@ TEST_CASE("CBO variadic patterns preserve fixed ends and independently bind repe
 	REQUIRE_THROWS(MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION, {leaf}, 0, 3, 2));
 }
 
+TEST_CASE("CBO physical rules receive concrete bindings once across work slices",
+          "[cbo][cbo_binding_cursor][cbo_physical_bindings]") {
+	const idx_t stop = GENERATE(0, 1, 2);
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(stop, sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(3, 9)));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto groups = memo.GetChildGroups(source);
+	auto left = memo.GetRepresentativeExpressionId(groups[0]);
+	auto right = memo.GetRepresentativeExpressionId(groups[1]);
+	auto append = [&](GroupId group, idx_t table, int32_t value) {
+		auto other = memo.InsertLogicalPlan(RuleConstant(table, value));
+		auto expression = memo.GetRepresentativeExpressionId(other);
+		memo.MergeGroups(group, other);
+		return expression;
+	};
+	auto l2 = append(groups[0], 2, 7);
+	auto r2 = append(groups[1], 4, 9);
+	auto r3 = append(groups[1], 5, 9);
+	NativeRuleRegistry registry;
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalProjection::TYPE, {MemoPattern::CreateGroupPattern()});
+	vector<pair<GroupExpressionId, GroupExpressionId>> visits, generated;
+	for (auto rule : DefaultImplementationRules().Implementations()) {
+		if (rule.name != "CrossToProduct") {
+			continue;
+		}
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalCrossProduct::TYPE, {projection, projection});
+		rule.legal_binding = [&](const Memo &, const MemoBinding &binding) {
+			visits.emplace_back(binding.children.at(0).expression, binding.children.at(1).expression);
+			return visits.size() != 1;
+		};
+		rule.generate = [&, build = rule.generate](const Memo &owner, const MemoBinding &binding) {
+			generated.emplace_back(binding.children.at(0).expression, binding.children.at(1).expression);
+			return build(owner, binding);
+		};
+		rule.binding_policy.apply_once = stop == 1;
+		if (stop == 2) {
+			rule.binding_policy.continue_after_output = [](const MemoBinding &, const cbo::BindingSummary &summary) {
+				CHECK(summary.visited == summary.applications + 1);
+				CHECK(summary.results == summary.applications);
+				return summary.results < 2;
+			};
+		}
+		registry.RegisterImplementation(std::move(rule));
+	}
+	registry.Freeze();
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	ImplementationTemplateCursor cursor;
+	bool done = false;
+	for (idx_t i = 0; i < 256 && !done; ++i) {
+		SearchBudget::WorkScope slice(budget, sliced ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		done = provider.AppendImplementationTemplates(source, budget, cursor);
+		REQUIRE(slice.IsSearchStopped() == !done);
+	}
+	REQUIRE(done);
+	vector<pair<GroupExpressionId, GroupExpressionId>> expected {{left, right}, {left, r2}, {left, r3},
+	                                                             {l2, right},   {l2, r2},   {l2, r3}};
+	if (stop) {
+		expected.resize(stop + 1);
+	}
+	CHECK(visits == expected);
+	expected.erase(expected.begin());
+	CHECK(generated == expected);
+	CHECK(cursor.expressions.size() == expected.size());
+	con.Rollback();
+}
+
 TEST_CASE("CBO binding cursor resumes the child Cartesian product across physical insertion",
           "[cbo][cbo_binding_cursor]") {
 	const bool sliced = GENERATE(false, true);

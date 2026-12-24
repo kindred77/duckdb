@@ -90,7 +90,15 @@ ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExp
 	if (publication) {
 		throw InternalException("A published rule requires a version cursor");
 	}
-	auto result = generate(memo, expression);
+	if (pattern.RequiresTraversal() || legal_binding) {
+		throw InternalException("Implementation requires a concrete binding");
+	}
+	return Apply(memo, MemoBinding::BindGroupLeaves(memo, expression));
+}
+
+ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, const MemoBinding &binding) const {
+	const auto expression = binding.expression;
+	auto result = generate(memo, binding);
 	auto &descriptor = result.physical;
 	if (!descriptor.op || descriptor.op->family != family || !descriptor.op->CostModel() ||
 	    !descriptor.op->AcceptsArity(result.children.size()) || descriptor.enforcer) {

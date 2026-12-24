@@ -173,7 +173,8 @@ struct ImplementationRule : TransformDefinition {
 	optional<NativePhysicalImplementation> native;
 	PhysicalOperatorId family;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;
-	std::function<ImplementationTemplate(const Memo &, GroupExpressionId)> generate;
+	std::function<bool(const Memo &, const MemoBinding &)> legal_binding;
+	std::function<ImplementationTemplate(const Memo &, const MemoBinding &)> generate;
 
 	shared_ptr<const PhysicalPublication> publication;
 
@@ -190,6 +191,7 @@ struct ImplementationRule : TransformDefinition {
 	std::function<bool(const LogicalOperator &, idx_t)> standalone;
 
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
+	ImplementationTemplate Apply(const Memo &memo, const MemoBinding &binding) const;
 	ImplementationTemplate Apply(const Memo &memo, GroupExpressionId expression) const;
 };
 

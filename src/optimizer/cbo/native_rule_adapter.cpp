@@ -893,6 +893,7 @@ MemoPattern MemoPattern::CreateGroupPattern() {
 MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children) {
 	auto result = CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, std::move(children));
 	result.projected_join = true;
+	result.opaque_inputs = false;
 	return result;
 }
 
@@ -979,6 +980,8 @@ MemoPattern MemoPattern::CreateOperatorPattern(LogicalOperatorType type, vector<
 	MemoPattern result;
 	result.group_leaf = false;
 	result.type = type;
+	result.opaque_inputs =
+	    std::all_of(children.begin(), children.end(), [](const MemoPattern &child) { return child.group_leaf; });
 	result.children = std::move(children);
 	return result;
 }
@@ -1001,6 +1004,20 @@ const MemoPattern &MemoPattern::Child(idx_t slot, idx_t arity) const {
 	const auto remaining = arity - slot;
 	const auto suffix = children.size() - repetition->slot - 1;
 	return children.at(remaining <= suffix ? children.size() - remaining : repetition->slot);
+}
+
+MemoBinding MemoBinding::BindGroupLeaves(const Memo &memo, GroupExpressionId expression) {
+	MemoBinding binding;
+	binding.expression = expression;
+	binding.group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+	binding.memo_version = memo.GetVersion();
+	const auto &inputs = memo.GetChildGroups(expression);
+	binding.children.resize(inputs.size());
+	for (idx_t i = 0; i < inputs.size(); ++i) {
+		binding.children[i].group = inputs[i];
+		binding.children[i].memo_version = binding.memo_version;
+	}
+	return binding;
 }
 
 struct NativeBindingCursor::State {

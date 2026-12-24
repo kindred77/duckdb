@@ -70,6 +70,7 @@ struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::St
 	idx_t next_version = 0;
 	optional<PublishedMatch> match;
 	bool eligible = false;
+	bool checked = false;
 };
 
 bool ImplementationMatcher::MatchPublication(const ImplementationRule &definition, Traversal &progress,
@@ -122,13 +123,17 @@ bool ImplementationMatcher::MatchPublication(const ImplementationRule &definitio
 	return true;
 }
 
-bool ImplementationMatcher::AppendPublished(const ImplementationRule &rule, Traversal &progress,
-                                            NativeCandidateWork &work, ImplementationTemplateCursor &cursor) {
-	if (!progress.bindings) {
+bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Traversal &progress,
+                                           NativeCandidateWork &work, ImplementationTemplateCursor &cursor) {
+	const bool traverse = rule.pattern.RequiresTraversal();
+	if (traverse && !progress.bindings) {
 		progress.bindings = make_uniq<NativeBindingCursor>(query.memo, progress.expression, rule.pattern, work.budget);
 	}
-	const auto &versions = rule.publication->versions;
+
 	for (;;) {
+		if (!progress.binding && !traverse) {
+			progress.binding = MemoBinding::BindGroupLeaves(query.memo, progress.expression);
+		}
 		if (!progress.binding) {
 			MemoBinding binding;
 			auto result = progress.bindings->Next(binding);
@@ -140,41 +145,60 @@ bool ImplementationMatcher::AppendPublished(const ImplementationRule &rule, Trav
 			}
 			progress.binding = std::move(binding);
 		}
-		if (!progress.match && !MatchPublication(rule, progress, work)) {
-			rule.binding_policy.Finish(progress.summary, *progress.binding, false, 0);
-			progress.binding = nullopt;
-			continue;
-		}
-		for (; progress.next_version < versions.size(); ++progress.next_version) {
-			auto index = progress.next_version;
-			work.Step();
-			if (!versions[index].model) {
+		if (!progress.checked) {
+			const bool accepted = (!rule.legal_binding || rule.legal_binding(query.memo, *progress.binding)) &&
+			                      (!rule.publication || MatchPublication(rule, progress, work));
+			if (!accepted) {
+				rule.binding_policy.Finish(progress.summary, *progress.binding, false, 0);
+				progress.binding = nullopt;
+				if (!traverse) {
+					return true;
+				}
 				continue;
 			}
-			if (cursor.expressions.size() >= 100000) {
-				throw InvalidInputException("CBO implementation template limit exceeded");
-			}
-			auto &match = *progress.match;
-			match.version_index = index;
-			auto op = rule.publication->Instantiate(match);
-			if (!op || op->snapshot != rule.publication || &op->version != &versions[index] || op->path != match.path) {
-				throw InternalException("Publication changed its selected snapshot, binding or version");
-			}
-			ImplementationTemplate result;
-			result.children = op->Inputs(query.memo, progress.expression);
-			result.physical.op = std::move(op);
-			result.physical.origin = progress.expression;
-			result.physical.implementation = rule.family;
+			progress.checked = true;
+		}
+		if (!rule.publication) {
+			work.Step();
+			auto result = rule.Apply(query.memo, *progress.binding);
 			result.physical.implementation_version = progress.version;
 			cursor.expressions.push_back(std::move(result));
 			++progress.outputs;
+		} else {
+			const auto &versions = rule.publication->versions;
+			for (; progress.next_version < versions.size(); ++progress.next_version) {
+				auto index = progress.next_version;
+				work.Step();
+				if (!versions[index].model) {
+					continue;
+				}
+				if (cursor.expressions.size() >= 100000) {
+					throw InvalidInputException("CBO implementation template limit exceeded");
+				}
+				auto &match = *progress.match;
+				match.version_index = index;
+				auto op = rule.publication->Instantiate(match);
+				if (!op || op->snapshot != rule.publication || &op->version != &versions[index] ||
+				    op->path != match.path) {
+					throw InternalException("Publication changed its selected snapshot, binding or version");
+				}
+				ImplementationTemplate result;
+				result.children = op->Inputs(query.memo, progress.expression);
+				result.physical.op = std::move(op);
+				result.physical.origin = progress.expression;
+				result.physical.implementation = rule.family;
+				result.physical.implementation_version = progress.version;
+				cursor.expressions.push_back(std::move(result));
+				++progress.outputs;
+			}
 		}
+		progress.checked = false;
 		const bool more = rule.binding_policy.Finish(progress.summary, *progress.binding, true, progress.outputs);
 		progress.outputs = 0;
 		progress.match = nullopt;
 		progress.next_version = 0;
 		progress.binding = nullopt;
-		if (!more) {
+		if (!more || !traverse) {
 			return true;
 		}
 	}
@@ -206,18 +230,11 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 				}
 				progress.eligible = true;
 			}
-			if (rule.publication) {
-				if (!AppendPublished(rule, progress, work, cursor)) {
-					return false;
-				}
-				progress.bindings.reset();
-				progress.summary = {};
-			} else {
-				work.Step();
-				auto result = rule.Apply(query.memo, expression);
-				result.physical.implementation_version = version;
-				cursor.expressions.push_back(std::move(result));
+			if (!AppendBindings(rule, progress, work, cursor)) {
+				return false;
 			}
+			progress.bindings.reset();
+			progress.summary = {};
 			progress.eligible = false;
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
