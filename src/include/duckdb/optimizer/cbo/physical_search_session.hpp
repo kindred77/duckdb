@@ -9,7 +9,7 @@ class PhysicalSearchSession : public PhysicalCandidateProvider, public Selection
 public:
 	PhysicalSearchSession(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics);
 	PhysicalSearchSession(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
-	                      const NativeRuleRegistry &registry);
+	                      const NativeRuleRegistry &registry, optional_ptr<SearchTaskProfile> profile = nullptr);
 	~PhysicalSearchSession() override;
 	idx_t GetVersion() const override;
 	StatisticsVersion GetStatisticsVersion() const override;

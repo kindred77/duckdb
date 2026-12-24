@@ -100,7 +100,16 @@ enum class SearchTaskType : uint8_t {
 };
 enum class SchedulerResult : uint8_t { COMPLETED, BUDGET_EXHAUSTED };
 
+struct ImplementationCounters {
+	idx_t rules = 0;
+	idx_t members = 0;
+	idx_t outputs = 0;
+	idx_t peak_batch = 0;
+	idx_t peak_groups = 0;
+};
+
 struct SearchTaskProfile {
+	ImplementationCounters seeds, implementations;
 	static constexpr idx_t TYPE_COUNT = static_cast<idx_t>(SearchTaskType::REFINE_INPUT) + 1;
 	std::array<idx_t, TYPE_COUNT> calls {};
 	std::array<idx_t, TYPE_COUNT> elapsed_ns {};

@@ -142,6 +142,9 @@ using PhysicalEmptyResult = PhysicalLeafScan<LogicalEmptyResult>;
 
 class PhysicalStagedFilter final : public SnapshotOperator<PhysicalStagedFilter, LogicalFilter> {
 public:
+	static bool SupportsInput(const LogicalOperator &input) {
+		return input.type == LogicalGet::TYPE && input.Cast<LogicalGet>().function.get_staged_filter;
+	}
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return StagedFilterMapping();
 	}

@@ -29,8 +29,10 @@ PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo 
 }
 
 PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo &memo,
-                                             NativeStatisticsProvider &statistics, const NativeRuleRegistry &registry)
+                                             NativeStatisticsProvider &statistics, const NativeRuleRegistry &registry,
+                                             optional_ptr<SearchTaskProfile> profile)
     : state(make_uniq<State>(context, memo, statistics, registry)) {
+	state->rules.profile = profile;
 }
 PhysicalSearchSession::~PhysicalSearchSession() {
 }

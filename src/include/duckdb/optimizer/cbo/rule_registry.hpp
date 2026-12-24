@@ -210,7 +210,7 @@ struct ImplementationRule : TransformDefinition {
 	//! Optional eligibility proofs that require Memo scope or a concrete search environment.
 	std::function<bool(const CostMetadata &, GroupExpressionId, NativeCandidateWork &)> eligible;
 	ChildPredicate first_input;
-	bool any_member = false;
+	bool requires_staged_input = false;
 	shared_ptr<const NativeFamilyDefinition> definition;
 	//! A standalone guarantee for rewrites that cannot rely on a later Memo match.
 	std::function<bool(const LogicalOperator &, idx_t)> standalone;

@@ -829,7 +829,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
 	NativeStatisticsProvider statistics(context, memo, budget);
-	PhysicalSearchSession provider(context, memo, statistics, registry);
+	PhysicalSearchSession provider(context, memo, statistics, registry, profile_enabled ? &task_profile : nullptr);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto environment = options.environment;
@@ -1012,6 +1012,14 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 			                "groups=%llu expressions=%llu contexts=%llu",
 			                profile_marks[0], profile_marks[1], profile_marks[2], profile_marks[3],
 			                info.planning_time_ms, info.optional_work, info.groups, info.expressions, info.contexts);
+			for (bool seed : {true, false}) {
+				const auto &counts = seed ? task_profile.seeds : task_profile.implementations;
+				logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,
+				                "CBO implementation seed=%llu rules=%llu members=%llu outputs=%llu peak_batch=%llu "
+				                "peak_groups=%llu",
+				                idx_t(seed), counts.rules, counts.members, counts.outputs, counts.peak_batch,
+				                counts.peak_groups);
+			}
 			for (idx_t index = 0; index < SearchTaskProfile::TYPE_COUNT; ++index) {
 				if (task_profile.calls[index]) {
 					logger.WriteLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG,

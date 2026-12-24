@@ -61,7 +61,7 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
                           MemoPattern pattern, std::function<bool(const LogicalOperator &, idx_t)> legal,
                           PhysicalOperatorId family = PhysicalOperatorId(),
                           cbo::ImplementationRule::Rejection reject = {},
-                          cbo::ImplementationRule::ChildPredicate child = {}, bool any = false) {
+                          cbo::ImplementationRule::ChildPredicate child = {}) {
 	cbo::ImplementationRule rule;
 	rule.name = std::move(name);
 	rule.native = implementation;
@@ -77,7 +77,7 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 		};
 	}
 	rule.first_input = std::move(child);
-	rule.any_member = any;
+	rule.requires_staged_input = std::is_same<OP, cbo::PhysicalStagedFilter>::value;
 	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(implementation, std::move(reject));
 	rule.legal = std::move(legal);
 	if (!family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
@@ -145,18 +145,13 @@ void RegisterShapeRule(NativeRuleRegistry &registry, string name, NativePhysical
 		return true;
 	};
 	cbo::ImplementationRule::ChildPredicate child;
-	constexpr bool any = std::is_same<OP, cbo::PhysicalStagedFilter>::value;
-	if constexpr (any) {
-		child = [](const LogicalOperator &, const LogicalOperator &input) {
-			return input.type == LogicalGet::TYPE && input.Cast<LogicalGet>().function.get_staged_filter;
-		};
-	} else if constexpr (std::is_same<OP, cbo::PhysicalRuntimeValues>::value) {
+	if constexpr (std::is_same<OP, cbo::PhysicalRuntimeValues>::value) {
 		child = [](const LogicalOperator &op, const LogicalOperator &input) {
 			return input.type != LogicalDummyScan::TYPE || !op.Cast<LogicalExpressionGet>().IsFoldable();
 		};
 	}
 	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal),
-	                         PhysicalOperatorId(), std::move(reject), std::move(child), any);
+	                         PhysicalOperatorId(), std::move(reject), std::move(child));
 }
 
 template <class OP>

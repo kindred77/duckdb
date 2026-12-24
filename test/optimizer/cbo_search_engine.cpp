@@ -3624,6 +3624,195 @@ TEST_CASE("CBO implementation visits every group member across stage stops",
 	con.Rollback();
 }
 
+TEST_CASE("CBO checks staged inputs once per canonical group and ignores unrelated transforms",
+          "[cbo][cbo_filter_capability][cbo_staged_sharing]") {
+	const bool shared = GENERATE(false, true);
+	const bool unrelated = GENERATE(false, true);
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(shared, unrelated, sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	constexpr idx_t parents = 12, members = 16;
+	vector<GroupExpressionId> filters;
+	GroupId group;
+	for (idx_t i = 0; i < parents; ++i) {
+		if (!shared || i == 0) {
+			auto base = 1 + members * i;
+			group = memo.InsertLogicalPlan(FilterInputProjection(base));
+			auto source = memo.GetRepresentativeExpressionId(group);
+			for (idx_t j = 1; j < members; ++j) {
+				auto snapshot = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(base + j));
+				memo.InsertEquivalentExpression(group, std::move(snapshot.snapshot), memo.GetChildGroups(source));
+			}
+		}
+		auto predicate = BoundComparisonExpression::Bind(*con.context, ExpressionType::COMPARE_EQUAL,
+		                                                 make_uniq<BoundConstantExpression>(Value::BIGINT(i)),
+		                                                 make_uniq<BoundConstantExpression>(Value::BIGINT(i)));
+		auto filter = make_uniq<LogicalFilter>(std::move(predicate));
+		filter->children.push_back(memo.CopyRepresentativePlan(group));
+		filter->ResolveOperatorTypes();
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(filter));
+		filters.push_back(memo.InsertGroupExpression(std::move(snapshot.snapshot), {group}).expression);
+	}
+	NativeRuleRegistry registry;
+	for (auto rule : DefaultImplementationRules().Implementations()) {
+		registry.RegisterImplementation(std::move(rule));
+	}
+	if (unrelated) {
+		for (const auto &entry : DefaultImplementationRules().Implementations()) {
+			if (entry.name != "CrossToProduct") {
+				continue;
+			}
+			for (idx_t i = 0; i < 64; ++i) {
+				auto extra = entry;
+				extra.id = nullopt;
+				extra.name = "unrelated_product_" + to_string(i);
+				registry.RegisterImplementation(std::move(extra));
+			}
+		}
+	}
+	registry.Freeze();
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SearchTaskProfile profile;
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry, profile);
+	for (auto expression : filters) {
+		ImplementationTemplateCursor cursor;
+		bool done = false;
+		for (idx_t i = 0; i < 64 && !done; ++i) {
+			SearchBudget::WorkScope scope(budget, sliced ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			done = provider.AppendImplementationTemplates(expression, budget, cursor);
+			CHECK(scope.IsSearchStopped() == !done);
+		}
+		REQUIRE(done);
+		REQUIRE(cursor.expressions.size() == 1);
+	}
+	const auto &counts = profile.implementations;
+	const auto groups = shared ? 1 : parents;
+	CHECK(counts.rules == 2 * parents);
+	CHECK(counts.members == groups * members);
+	CHECK(counts.outputs == parents);
+	CHECK(counts.peak_groups == groups);
+	CHECK(counts.peak_batch == 1);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == parents + groups * members);
+	CHECK(profile.seeds.rules == 0);
+	con.Rollback();
+}
+
+TEST_CASE("CBO staged input checks discard a negative result when the scan group is merged",
+          "[cbo][cbo_filter_capability][cbo_staged_sharing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	TableFunction function("staged_input", vector<LogicalType> {}, nullptr);
+	function.get_staged_filter = [](ClientContext &, const LogicalGet &, const vector<unique_ptr<Expression>> &,
+	                                const vector<idx_t> &,
+	                                shared_ptr<TableFunctionInfo> &) -> shared_ptr<const TableScanPlan> {
+		return nullptr;
+	};
+	auto get = make_uniq<LogicalGet>(TableIndex(1), BoundTableFunction(function), cow_ptr<FunctionData>(),
+	                                 vector<LogicalType> {LogicalType::INTEGER}, vector<Identifier> {"v"});
+	get->AddColumnId(0);
+	auto wrap = [](unique_ptr<LogicalOperator> child, bool value) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(value)));
+		filter->children.push_back(std::move(child));
+		filter->ResolveOperatorTypes();
+		return filter;
+	};
+	get->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(wrap(wrap(std::move(get), true), false));
+	auto target = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(target).at(0);
+	auto leaf = memo.GetChildGroups(memo.GetRepresentativeExpressionId(child)).at(0);
+	if (GENERATE(true, false)) {
+		auto alternate = NativeOperatorSnapshot::CaptureOperator(wrap(memo.CopyRepresentativePlan(leaf), false));
+		auto denied = memo.InsertGroupExpression(std::move(alternate.snapshot), {leaf}).expression;
+		NativeRuleRegistry rules;
+		for (auto rule : DefaultImplementationRules().Implementations()) {
+			if (rule.name == "FilterToStagedFilter") {
+				rule.first_input = [](const LogicalOperator &parent, const LogicalOperator &) {
+					return parent.Cast<LogicalFilter>()
+					    .expressions.at(0)
+					    ->Cast<BoundConstantExpression>()
+					    .GetValue()
+					    .GetValue<bool>();
+				};
+			}
+			rules.RegisterImplementation(std::move(rule));
+		}
+		rules.Freeze();
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		SearchTaskProfile profile;
+		PhysicalSearchSession restricted(*con.context, memo, statistics, rules, profile);
+		auto allowed = memo.GetRepresentativeExpressionId(child);
+		for (auto origin : {denied, allowed, denied, allowed}) {
+			auto batch = restricted.GetImplementationTemplates(origin, budget);
+			REQUIRE(batch.complete);
+			CHECK(batch.expressions.size() == (origin == allowed ? 2 : 1));
+		}
+		CHECK(profile.implementations.members == 1);
+		con.Rollback();
+		return;
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SearchTaskProfile profile;
+	PhysicalSearchSession provider(*con.context, memo, statistics, DefaultImplementationRules(), profile);
+	auto check = [&](idx_t expected) {
+		auto batch = provider.GetImplementationTemplates(target, budget);
+		REQUIRE(batch.complete);
+		CHECK(batch.expressions.size() == expected);
+	};
+	check(1);
+	check(1);
+	CHECK(profile.implementations.members == 1);
+	memo.MergeGroups(child, leaf);
+	check(2);
+	check(2);
+	CHECK(profile.implementations.members == 2);
+	CHECK(profile.implementations.peak_groups == 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO staged inputs keep only verified progress when a cursor is cancelled",
+          "[cbo][cbo_staged_sharing][cbo_filter_capability]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	const idx_t width = 24;
+	auto root = InsertWideFilter(memo, width);
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SearchTaskProfile profile;
+	PhysicalSearchSession provider(*con.context, memo, statistics, DefaultImplementationRules(), profile);
+	{
+		ImplementationTemplateCursor cursor;
+		{
+			SearchBudget::WorkScope scope(budget, 6, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			REQUIRE_FALSE(provider.AppendImplementationTemplates(source, budget, cursor));
+			REQUIRE(scope.IsSearchStopped());
+		}
+		CHECK(profile.implementations.members == 5);
+		con.Interrupt();
+		REQUIRE_THROWS_MATCHES(provider.AppendImplementationTemplates(source, budget, cursor), std::exception,
+		                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+		con.context->ClearInterrupt();
+		CHECK(profile.implementations.members == 5);
+	}
+	auto result = provider.GetImplementationTemplates(source, budget);
+	REQUIRE(result.complete);
+	REQUIRE(result.expressions.size() == 1);
+	CHECK(profile.implementations.members == width);
+	CHECK(profile.implementations.outputs == 2);
+	con.Rollback();
+}
+
 TEST_CASE("CBO filter preparation shares input capability checks until the Memo changes",
           "[cbo][cbo_implementation_jobs][cbo_filter_capability]") {
 	DuckDB db(nullptr);

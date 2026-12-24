@@ -1,31 +1,46 @@
 #include "implementation_matcher.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 
 namespace duckdb {
 namespace cbo {
 
 bool ImplementationMatcher::MatchesInputs(const cbo::ImplementationRule &rule, GroupExpressionId expression,
-                                          NativeCandidateWork &work) const {
+                                          NativeCandidateWork &work) {
 	const auto &children = query.memo.GetChildGroups(expression);
-	if (!rule.first_input || children.empty()) {
+	if (!rule.first_input && !rule.requires_staged_input) {
 		return true;
 	}
-	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
+	if (children.empty()) {
+		return !rule.requires_staged_input;
+	}
 	auto group = query.memo.ResolveGroup(children[0]);
-	if (!rule.any_member) {
-		return rule.first_input(
-		    op, query.memo.GetOperatorSnapshot(query.memo.GetRepresentativeExpressionId(group)).GetOperator());
+	if (rule.first_input &&
+	    !rule.first_input(
+	        query.memo.GetOperatorSnapshot(expression).GetOperator(),
+	        query.memo.GetOperatorSnapshot(query.memo.GetRepresentativeExpressionId(group)).GetOperator())) {
+		return false;
+	}
+	if (!rule.requires_staged_input) {
+		return true;
 	}
 	if (cached_version != query.GetMemoVersion()) {
-		group_matches.clear();
+		staged_inputs.clear();
 		cached_version = query.GetMemoVersion();
 	}
-	auto &check = group_matches[rule.family.index][expression.index];
+	auto &check = staged_inputs[group.index];
+	if (profile) {
+		auto &metrics = work.mandatory ? profile->seeds : profile->implementations;
+		metrics.peak_groups = MaxValue<idx_t>(metrics.peak_groups, staged_inputs.size());
+	}
 	if (check.supported.has_value()) {
 		return *check.supported;
 	}
 	while (auto member = work.NextMember(query.memo, group, check.next)) {
-		if (rule.first_input(op, query.memo.GetOperatorSnapshot(*member).GetOperator())) {
+		if (profile) {
+			++(work.mandatory ? profile->seeds : profile->implementations).members;
+		}
+		if (PhysicalStagedFilter::SupportsInput(query.memo.GetOperatorSnapshot(*member).GetOperator())) {
 			check.supported = true;
 			return true;
 		}
@@ -34,8 +49,16 @@ bool ImplementationMatcher::MatchesInputs(const cbo::ImplementationRule &rule, G
 	return false;
 }
 
+void ImplementationMatcher::RecordOutput(const NativeCandidateWork &work, idx_t pending) {
+	if (profile) {
+		auto &metrics = work.mandatory ? profile->seeds : profile->implementations;
+		++metrics.outputs;
+		metrics.peak_batch = MaxValue<idx_t>(metrics.peak_batch, pending);
+	}
+}
+
 bool ImplementationMatcher::Eligible(const ImplementationRule &rule, GroupExpressionId expression,
-                                     NativeCandidateWork &work) const {
+                                     NativeCandidateWork &work) {
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
 	return query.registry.Compatible(rule, query.memo, expression) &&
 	       rule.Matches(op, query.memo.GetChildGroups(expression).size()) && MatchesInputs(rule, expression, work) &&
@@ -59,6 +82,7 @@ struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::St
 	optional<PublishedMatch> match;
 	optional_ptr<const SeedVisitor> visit;
 	bool accepted = false;
+	bool started = false;
 	bool eligible = false;
 	bool checked = false;
 };
@@ -70,7 +94,13 @@ void ImplementationMatcher::VisitSeeds(GroupExpressionId expression, NativeCandi
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
 	for (auto entry : query.registry.ImplementationCandidates(op.type)) {
 		const auto &rule = entry.get();
-		if (rule.publication || !Eligible(rule, expression, work)) {
+		if (rule.publication) {
+			continue;
+		}
+		if (profile) {
+			++profile->seeds.rules;
+		}
+		if (!Eligible(rule, expression, work)) {
 			continue;
 		}
 		Traversal progress(expression, query.GetVersion(), work.budget, 0);
@@ -181,6 +211,7 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
 					result.value->physical.implementation_version = progress.version;
 					cursor.expressions.push_back(std::move(*result.value));
 					++progress.outputs;
+					RecordOutput(work, cursor.expressions.size());
 				}
 				++progress.next_result;
 				if (!result.more) {
@@ -212,6 +243,7 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
 				result.physical.implementation_version = progress.version;
 				cursor.expressions.push_back(std::move(result));
 				++progress.outputs;
+				RecordOutput(work, cursor.expressions.size());
 			}
 		}
 		if (progress.visit && !cursor.expressions.empty()) {
@@ -250,8 +282,13 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 	try {
 		for (; progress.next_rule < candidates.size(); ++progress.next_rule) {
 			const auto &rule = candidates[progress.next_rule].get();
+			if (!progress.started && profile) {
+				++profile->implementations.rules;
+				progress.started = true;
+			}
 			if (!progress.eligible) {
 				if (!Eligible(rule, expression, work)) {
+					progress.started = false;
 					continue;
 				}
 				progress.eligible = true;
@@ -262,6 +299,7 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 			progress.bindings.reset();
 			progress.summary = {};
 			progress.eligible = false;
+			progress.started = false;
 			if (cursor.one_rule && progress.next_rule + 1 < candidates.size() && !cursor.expressions.empty()) {
 				++progress.next_rule;
 				cursor.more_rules = true;
