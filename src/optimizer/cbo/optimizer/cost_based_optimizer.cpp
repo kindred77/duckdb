@@ -236,6 +236,7 @@ struct InputRuleEligibility {
 	bool grouped_join_graph = false;
 	bool grouped_inner_join = false;
 	bool filtered_aggregate_join = false;
+	bool filtered_scalar_outer_join = false;
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
@@ -312,9 +313,15 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 					context.InterruptCheck();
 					input = *input.get().children.front();
 				}
-				eligible->filtered_aggregate_join |= input.get().type == LogicalOperatorType::LOGICAL_FILTER &&
-				                                     input.get().children.size() == 1 &&
-				                                     inner_join(*input.get().children.front());
+				if (input.get().type == LogicalOperatorType::LOGICAL_FILTER && input.get().children.size() == 1) {
+					auto &child = *input.get().children.front();
+					if (child.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+						auto type = child.Cast<LogicalComparisonJoin>().join_type;
+						eligible->filtered_aggregate_join |= type == JoinType::INNER;
+						eligible->filtered_scalar_outer_join |=
+						    !grouped && (type == JoinType::LEFT || type == JoinType::RIGHT);
+					}
+				}
 			}
 			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
 				eligible->grouped_inner_join = true;
@@ -1007,8 +1014,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph ||
+	           (default_search && eligible.filtered_scalar_outer_join &&
+	            !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||
 	           (default_search && partial && eligible.grouped_inner_join && !eligible.multi_branch_distinct)) {
-		// Even a binary join can keep generating partial aggregates before either orientation is repriced.
+		// Aggregate rewrites can exhaust the budget before either join orientation is repriced.
 		stages[1].optional_work_limit = remaining / 8;
 		stages.push_back({SearchStageId(2), vector<RuleId> {}});
 	}

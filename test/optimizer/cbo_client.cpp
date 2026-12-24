@@ -2004,6 +2004,26 @@ TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "
 	CHECK(overflow->GetError().find("Overflow") != string::npos);
 }
 
+TEST_CASE("CBO reserves pricing for filtered outer joins under scalar aggregates", "[cbo][cbo_filter_stage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact(i BIGINT, k BIGINT)"));
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(b.i), sum(b.i), min(b.i), max(b.i), avg(b.i) "
+		                  "FROM fact a LEFT JOIN fact b ON a.i=b.k WHERE b.i IS NULL OR b.i BETWEEN 1 AND 10");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		auto &info = optimizer.GetInfo();
+		REQUIRE(info.stages.size() == 3);
+		CHECK(info.stages.back().had_plan);
+		CHECK(info.optional_work <= options.optional_work_limit);
+	});
+}
+
 TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_client][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
