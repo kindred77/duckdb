@@ -139,7 +139,7 @@ vector<GroupId> cbo::PublishedOperator::Inputs(const Memo &memo, GroupExpression
 	auto group = memo.GetExpressionGroup(origin);
 	for (idx_t i = 0; i < path.size(); i++) {
 		const auto &inputs = memo.GetChildGroups(path[i]);
-		if (!AcceptsArity(inputs.size()) || memo.GetExpressionGroup(path[i]) != group ||
+		if (!AcceptsArity(inputs.size()) || !memo.HasSameOutputCoordinates(memo.GetExpressionGroup(path[i]), group) ||
 		    semantics[i] != memo.GetOperatorSnapshotOwner(path[i]) ||
 		    !visited.insert(memo.ResolveGroup(group).index).second) {
 			throw InternalException("Invalid or stale CBO publication coverage");

@@ -11,13 +11,14 @@ struct ImplementationMatcher {
 	bool MatchesInputs(const cbo::ImplementationRule &rule, GroupExpressionId expression,
 	                   NativeCandidateWork &work) const;
 	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression, NativeCandidateWork &work) const;
-	optional<ImplementationTemplate> Publish(const shared_ptr<const cbo::PhysicalPublication> &snapshot_rule,
-	                                         idx_t version_index, GroupExpressionId expression,
-	                                         NativeCandidateWork &work);
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                   ImplementationTemplateCursor &cursor);
 
 private:
+	struct Traversal;
+	bool MatchPublication(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work);
+	bool AppendPublished(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work,
+	                     ImplementationTemplateCursor &cursor);
 	SearchSnapshot &query;
 	mutable SearchSnapshot::MemoVersion cached_version;
 	struct GroupMatch {

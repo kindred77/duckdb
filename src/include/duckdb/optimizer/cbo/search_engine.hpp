@@ -8,6 +8,7 @@
 namespace duckdb {
 
 namespace cbo {
+struct ImplementationMatcher;
 struct RequestScheduler;
 }
 class NativeRuleSearch;
@@ -316,6 +317,13 @@ struct ImplementationTemplateCursor {
 	idx_t stage = 0;
 	vector<ImplementationTemplate> expressions;
 	idx_t next_input = 0;
+
+private:
+	friend struct cbo::ImplementationMatcher;
+	struct State {
+		virtual ~State() = default;
+	};
+	unique_ptr<State> progress;
 };
 
 //! A suspended request belongs to its scheduling job. Discarding the job cancels its private work.

@@ -77,6 +77,13 @@ struct MemoBinding {
 	GroupExpressionId expression;
 	idx_t memo_version = 0;
 	vector<MemoBinding> children;
+
+	MemoSlotMapping OutputMapping(const Memo &memo) const {
+		if (memo.GetVersion() != memo_version) {
+			throw InternalException("Stale Memo binding output mapping");
+		}
+		return memo.GetSlotMapping(expression.IsValid() ? memo.GetExpressionGroup(expression) : group, group);
+	}
 };
 
 enum class MemoMatchResult : uint8_t { COMPLETED, STOPPED, BUDGET_EXHAUSTED };

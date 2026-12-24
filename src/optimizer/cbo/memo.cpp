@@ -3450,7 +3450,7 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 			}
 			GetOperatorSnapshot(step);
 			const auto &inputs = GetChildGroups(step);
-			if (inputs.size() != 1 || GetExpressionGroup(step) != expected ||
+			if (inputs.size() != 1 || !HasSameOutputCoordinates(GetExpressionGroup(step), expected) ||
 			    !seen.insert(ResolveGroup(expected).index).second) {
 				throw InternalException("Invalid unary coverage path");
 			}

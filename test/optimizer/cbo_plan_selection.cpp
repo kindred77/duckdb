@@ -14,6 +14,7 @@
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/planner/operator/logical_update.hpp"
 #include "duckdb/execution/operator/persistent/physical_update.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
@@ -10575,15 +10576,19 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 		VOLATILE,
 		MEMORY,
 		STANDALONE,
-		THIRD
+		THIRD,
+		NON_REPRESENTATIVE,
+		MERGED_MEMBER
 	};
 	const auto scenario = GENERATE(Case::DISABLED, Case::NO_QUOTE, Case::EXPENSIVE, Case::FIRST, Case::SECOND,
-	                               Case::REVOKED, Case::VOLATILE, Case::MEMORY, Case::STANDALONE, Case::THIRD);
+	                               Case::REVOKED, Case::VOLATILE, Case::MEMORY, Case::STANDALONE, Case::THIRD,
+	                               Case::NON_REPRESENTATIVE, Case::MERGED_MEMBER);
 	CAPTURE(scenario);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE published_input(k INTEGER,v INTEGER); INSERT INTO published_input VALUES "
 	                          "(1,20),(NULL,40),(-1,70),(3,NULL),(6,90)"));
+	const bool alternate_path = scenario == Case::NON_REPRESENTATIVE || scenario == Case::MERGED_MEMBER;
 	const bool standalone = scenario == Case::STANDALONE;
 	const string sql = standalone                   ? "SELECT v, k, v AS repeated FROM published_input"
 	                   : scenario == Case::VOLATILE ? "SELECT random(), k FROM published_input WHERE k > 0"
@@ -10594,7 +10599,7 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 	const idx_t generation = scenario == Case::THIRD ? 3 : 2;
 	catalog->current = generation;
 	const idx_t winner = scenario == Case::THIRD ? 3
-	                     : (scenario == Case::FIRST || standalone)
+	                     : (scenario == Case::FIRST || standalone || alternate_path)
 	                         ? 1
 	                         : (scenario == Case::SECOND || scenario == Case::REVOKED ? 2 : 0);
 	{
@@ -10603,6 +10608,7 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 		con.BeginTransaction();
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
 		auto seal = [&]() {
+			auto path_checks = make_shared_ptr<idx_t>(0);
 			NativeRuleRegistry registry;
 			RegisterNativeImplementationRules(registry);
 			const auto expensive = scenario == Case::NO_QUOTE ? -1.0 : 1e9;
@@ -10615,15 +10621,77 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 						entry.model = make_shared_ptr<TestFusionCost>(0.01, 1e12);
 					}
 				}
+				if (alternate_path) {
+					auto supports = snapshot.supports;
+					snapshot.supports = [supports, path_checks](const vector<reference<const LogicalOperator>> &path) {
+						++*path_checks;
+						const auto &filter = path.at(1).get().Cast<LogicalFilter>();
+						REQUIRE(supports(path));
+						const bool alternate =
+						    filter.expressions.at(0)->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
+						CHECK(alternate == (*path_checks % 2 == 0));
+						return alternate;
+					};
+				}
 				registry.RegisterPublication(std::move(snapshot));
 			}
 			registry.Freeze();
 			Memo memo;
 			shared_ptr<Binder> binder;
 			auto root = BindSelectedQuery(con, memo, sql, binder);
+			GroupExpressionId alternate;
+			if (alternate_path) {
+				auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+				auto original = memo.GetRepresentativeExpressionId(group);
+				auto filter = memo.CopyRepresentativePlan(group);
+				REQUIRE(filter->type == LogicalFilter::TYPE);
+				auto &layout = filter->Cast<LogicalFilter>().projection_map;
+				for (idx_t i = 0; i < layout.size(); ++i) {
+					REQUIRE(layout[i] == ProjectionIndex(i));
+				}
+				layout.clear();
+				filter->ResolveOperatorTypes();
+				auto &predicate = filter->expressions.at(0);
+				predicate =
+				    make_uniq<BoundConjunctionExpression>(ExpressionType::CONJUNCTION_OR, std::move(predicate),
+				                                          make_uniq<BoundConstantExpression>(Value::BOOLEAN(false)));
+				auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(filter)).snapshot;
+				const auto children = memo.GetChildGroups(original);
+				if (scenario == Case::MERGED_MEMBER) {
+					alternate = memo.InsertGroupExpression(std::move(snapshot), children).expression;
+					auto other = memo.GetExpressionGroup(alternate);
+					REQUIRE(other != group);
+					memo.MergeGroups(group, other);
+					REQUIRE(memo.GetExpressionGroup(alternate) != group);
+				} else {
+					alternate = memo.InsertEquivalentExpression(group, std::move(snapshot), children).expression;
+				}
+				REQUIRE(alternate != original);
+				REQUIRE(memo.GetRepresentativeExpressionId(group) == original);
+			}
 			SearchBudget budget(*con.context, 100000);
 			NativeStatisticsProvider statistics(*con.context, memo, budget);
 			PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+			if (alternate.IsValid()) {
+				auto expression = memo.GetRepresentativeExpressionId(root);
+				ImplementationTemplateCursor cursor;
+				bool done = false;
+				for (idx_t i = 0; i < 256 && !done; i++) {
+					SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+					done = provider.AppendImplementationTemplates(expression, budget, cursor);
+					REQUIRE(scope.IsSearchStopped() == !done);
+				}
+				REQUIRE(done);
+				REQUIRE(*path_checks == 2);
+				vector<idx_t> versions;
+				for (auto &entry : cursor.expressions) {
+					if (auto published = entry.physical.op->TryCast<cbo::PublishedOperator>()) {
+						CHECK(published->path.at(1) == alternate);
+						versions.push_back(published->version.version);
+					}
+				}
+				CHECK(versions == vector<idx_t> {1, 2});
+			}
 			RequiredProperties required;
 			required.columns = provider.GetOutputColumns(root, budget);
 			SearchEngine engine(memo, statistics, budget, provider, false);
@@ -10653,6 +10721,9 @@ TEST_CASE("CBO published versions compete on the physical frontier and bind exac
 			REQUIRE(tree->op);
 			if (winner) {
 				REQUIRE(tree->op->TryCast<cbo::PublishedOperator>());
+				if (alternate.IsValid()) {
+					CHECK(tree->op->TryCast<cbo::PublishedOperator>()->path.at(1) == alternate);
+				}
 				CHECK(tree->op->TryCast<cbo::PublishedOperator>()->snapshot->generation == generation);
 				CHECK(tree->op->TryCast<cbo::PublishedOperator>()->version.version == winner);
 				CHECK(tree->children.at(0)->children.empty());

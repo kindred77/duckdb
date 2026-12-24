@@ -2696,6 +2696,32 @@ TEST_CASE("CBO binding cursor resumes the child Cartesian product across physica
 	auto used = budget.GetConsumedWork();
 	REQUIRE(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 	REQUIRE(budget.GetConsumedWork() == used);
+	REQUIRE(binding.children.at(1).OutputMapping(memo).IsIdentity());
+	auto append = [&](idx_t table) {
+		auto extra = memo.InsertLogicalPlan(RuleConstant(table, 9));
+		auto expression = memo.GetRepresentativeExpressionId(extra);
+		memo.MergeGroups(right, extra);
+		return expression;
+	};
+	auto r3 = append(5);
+	REQUIRE_THROWS(binding.children.at(1).OutputMapping(memo));
+	REQUIRE_THROWS(cursor.Next(binding));
+	vector<GroupExpressionId> rights {r1, r2, r3};
+	auto verify_product = [&]() {
+		NativeBindingCursor fresh(memo, root, pattern, budget);
+		for (auto lhs : {l1, l2}) {
+			for (auto rhs : rights) {
+				REQUIRE(fresh.Next(binding) == MemoBindingResult::MATCHED);
+				REQUIRE(binding.children.at(0).expression == lhs);
+				REQUIRE(binding.children.at(1).expression == rhs);
+				REQUIRE(binding.children.at(1).OutputMapping(memo).IsIdentity());
+			}
+		}
+		REQUIRE(fresh.Next(binding) == MemoBindingResult::EXHAUSTED);
+	};
+	verify_product();
+	rights.push_back(append(6));
+	verify_product();
 }
 
 TEST_CASE("CBO binding cursor resumes matching and materializing wide and deep bindings", "[cbo][cbo_binding_cursor]") {

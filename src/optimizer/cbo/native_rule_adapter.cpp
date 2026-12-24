@@ -1005,11 +1005,13 @@ const MemoPattern &MemoPattern::Child(idx_t slot, idx_t arity) const {
 
 struct NativeBindingCursor::State {
 	struct Frame {
-		Frame(GroupId group, const MemoPattern &pattern, idx_t depth) : group(group), pattern(pattern), depth(depth) {
+		Frame(GroupId group, const MemoPattern &pattern, optional_ptr<const Frame> parent = nullptr)
+		    : group(group), pattern(pattern), depth(parent ? parent->depth + 1 : 0), parent(parent) {
 		}
 		GroupId group;
 		reference<const MemoPattern> pattern;
 		idx_t depth;
+		optional_ptr<const Frame> parent;
 		bool started = false;
 		bool initialized = false;
 		bool opaque_emitted = false;
@@ -1039,7 +1041,7 @@ struct NativeBindingCursor::State {
 		}
 		memo.ResolveGroup(group);
 		join_child.allow_scan = true;
-		root = make_uniq<Frame>(group, this->pattern, 0);
+		root = make_uniq<Frame>(group, this->pattern);
 	}
 
 	const Memo &memo;
@@ -1157,7 +1159,7 @@ struct NativeBindingCursor::State {
 			if (frame.children.size() == index) {
 				const auto &child =
 				    frame.child_pattern ? *frame.child_pattern : frame.pattern.get().Child(index, groups.size());
-				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame.depth + 1));
+				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame));
 			}
 			if (Advance(*frame.children[index])) {
 				frame.children.resize(++index);
@@ -1181,7 +1183,14 @@ struct NativeBindingCursor::State {
 		}
 		if (!frame.initialized) {
 			if (!frame.started) {
-				memo.ResolveGroup(frame.group);
+				const auto owner = memo.ResolveGroup(frame.group);
+				if (!frame.pattern.get().group_leaf) {
+					for (auto ancestor = frame.parent; ancestor; ancestor = ancestor->parent) {
+						if (memo.ResolveGroup(ancestor->group) == owner) {
+							return false;
+						}
+					}
+				}
 				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
 					return false;
 				}

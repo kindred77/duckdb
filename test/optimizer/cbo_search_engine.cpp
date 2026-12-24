@@ -3602,20 +3602,19 @@ TEST_CASE("CBO filter preparation shares input capability checks until the Memo 
 		CHECK(repeated.complete);
 		CHECK(repeated.expressions.size() == count);
 	};
-	{
-		SearchBudget::WorkScope stage(budget, 13, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto partial = provider.GetImplementationTemplates(expression, budget);
-		REQUIRE_FALSE(partial.complete);
-		REQUIRE(partial.expressions.empty());
-	}
-	{
-		SearchBudget::WorkScope stage(budget, width - 13 + 7, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		auto partial = provider.GetImplementationTemplates(expression, budget);
-		CHECK_FALSE(partial.complete);
-		CHECK(partial.expressions.empty());
-		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == 7);
-	}
-	check(root, 0, 1, 58);
+	ImplementationTemplateCursor cursor;
+	auto resume = [&](idx_t limit, bool complete) {
+		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(provider.AppendImplementationTemplates(expression, budget, cursor) == complete);
+		REQUIRE(cursor.expressions.size() == 1);
+	};
+	resume(13, false);
+	resume(width + 1 - 13 + 7, false);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == 7);
+	resume(59, true);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) == 65);
+	CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == width + 1);
+	check(root, 0, 1, 0);
 	auto version = provider.GetVersion();
 	auto extra = NativeOperatorSnapshot::CaptureOperator(FilterInputProjection(width + 1));
 	memo.InsertEquivalentExpression(input, std::move(extra.snapshot), memo.GetChildGroups(source));

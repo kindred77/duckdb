@@ -39,8 +39,7 @@ vector<NativePhysicalImplementation> ImplementationMatcher::Implementations(Grou
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
 	const auto &children = query.memo.GetChildGroups(expression);
 	vector<NativePhysicalImplementation> implementations;
-	for (auto entry :
-	     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+	for (auto entry : query.registry.ImplementationCandidates(op.type)) {
 		const auto &rule = entry.get();
 		if (rule.publication) {
 			continue;
@@ -55,111 +54,176 @@ vector<NativePhysicalImplementation> ImplementationMatcher::Implementations(Grou
 	return implementations;
 }
 
-optional<ImplementationTemplate>
-ImplementationMatcher::Publish(const shared_ptr<const cbo::PhysicalPublication> &snapshot_rule, idx_t version_index,
-                               GroupExpressionId expression, NativeCandidateWork &work) {
-	const auto &rule = *snapshot_rule;
-	if (!rule.versions[version_index].model) {
-		return nullopt;
+struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::State {
+	Traversal(GroupExpressionId expression, idx_t version, SearchBudget &budget, idx_t stage)
+	    : expression(expression), version(version), budget(budget), stage(stage) {
 	}
+	GroupExpressionId expression;
+	idx_t version;
+	reference<SearchBudget> budget;
+	idx_t stage;
+	idx_t next_rule = 0;
+	unique_ptr<NativeBindingCursor> bindings;
+	optional<MemoBinding> binding;
+	BindingSummary summary;
+	idx_t outputs = 0;
+	idx_t next_version = 0;
+	optional<PublishedMatch> match;
+	bool eligible = false;
+};
+
+bool ImplementationMatcher::MatchPublication(const ImplementationRule &definition, Traversal &progress,
+                                             NativeCandidateWork &work) {
+	const auto &rule = *definition.publication;
+	const auto &binding = *progress.binding;
 	vector<GroupExpressionId> path;
 	vector<shared_ptr<const NativeOperatorSnapshot>> semantics;
 	vector<reference<const LogicalOperator>> operators;
-	auto current = expression;
+	reference<const MemoBinding> step(binding);
 	for (auto type : rule.pattern) {
+		auto current = step.get().expression;
+		if (!current.IsValid()) {
+			throw InternalException("Missing concrete publication binding");
+		}
 		auto snapshot = query.memo.GetOperatorSnapshotOwner(current);
 		const auto &logical = snapshot->GetOperator();
 		const auto &inputs = query.memo.GetChildGroups(current);
 		if (logical.type != type || inputs.size() != rule.Inputs().size() || logical.HasLocalSideEffects() ||
-		    query.memo.GetExpressionGroup(current) != query.memo.ResolveGroup(query.memo.GetExpressionGroup(current))) {
-			return nullopt;
+		    !step.get().OutputMapping(query.memo).IsIdentity()) {
+			return false;
 		}
 		for (auto input : inputs) {
-			if (input != query.memo.ResolveGroup(input)) {
-				return nullopt;
+			if (!query.memo.HasSameOutputCoordinates(input, query.memo.ResolveGroup(input))) {
+				return false;
 			}
 		}
 		const auto &scalar = snapshot->GetScalarProperties([&]() { work.Step(); });
 		if (!scalar.supported_bindings || !scalar.can_push_order || scalar.has_expression_barrier ||
 		    scalar.requires_ordered_execution) {
-			return nullopt;
+			return false;
 		}
 		// This ABI accepts transparent interior layouts only.
 		if (!path.empty() && (snapshot->GetOutputBindings() != snapshot->GetChildOutputBindings()[0] ||
 		                      semantics.back()->GetChildOutputBindings()[0] != snapshot->GetOutputBindings() ||
 		                      logical.types != snapshot->GetChildOutputTypes()[0])) {
-			return nullopt;
+			return false;
 		}
 		path.push_back(current);
 		semantics.push_back(snapshot);
 		operators.emplace_back(logical);
 		if (path.size() < rule.pattern.size()) {
-			current = query.memo.GetRepresentativeExpressionId(inputs.at(0));
+			step = step.get().children.at(0);
 		}
 	}
 	if (!rule.supports(operators)) {
-		return nullopt;
+		return false;
 	}
-	auto op = rule.Instantiate({snapshot_rule, version_index, std::move(path), std::move(semantics)});
-	if (!op || op->snapshot != snapshot_rule || &op->version != &rule.versions.at(version_index)) {
-		throw InternalException("Publication changed its selected snapshot or version");
+	progress.match = PublishedMatch {definition.publication, 0, std::move(path), std::move(semantics)};
+	return true;
+}
+
+bool ImplementationMatcher::AppendPublished(const ImplementationRule &rule, Traversal &progress,
+                                            NativeCandidateWork &work, ImplementationTemplateCursor &cursor) {
+	if (!progress.bindings) {
+		progress.bindings = make_uniq<NativeBindingCursor>(query.memo, progress.expression, rule.pattern, work.budget);
 	}
-	ImplementationTemplate result;
-	result.children = op->Inputs(query.memo, expression);
-	result.physical.op = op;
-	result.physical.origin = expression;
-	result.physical.implementation = rule.family;
-	result.physical.implementation_version = query.GetVersion();
-	return result;
+	const auto &versions = rule.publication->versions;
+	for (;;) {
+		if (!progress.binding) {
+			MemoBinding binding;
+			auto result = progress.bindings->Next(binding);
+			if (result == MemoBindingResult::BUDGET_EXHAUSTED) {
+				return false;
+			}
+			if (result == MemoBindingResult::EXHAUSTED) {
+				return true;
+			}
+			progress.binding = std::move(binding);
+		}
+		if (!progress.match && !MatchPublication(rule, progress, work)) {
+			rule.binding_policy.Finish(progress.summary, *progress.binding, false, 0);
+			progress.binding = nullopt;
+			continue;
+		}
+		for (; progress.next_version < versions.size(); ++progress.next_version) {
+			auto index = progress.next_version;
+			work.Step();
+			if (!versions[index].model) {
+				continue;
+			}
+			if (cursor.expressions.size() >= 100000) {
+				throw InvalidInputException("CBO implementation template limit exceeded");
+			}
+			auto &match = *progress.match;
+			match.version_index = index;
+			auto op = rule.publication->Instantiate(match);
+			if (!op || op->snapshot != rule.publication || &op->version != &versions[index] || op->path != match.path) {
+				throw InternalException("Publication changed its selected snapshot, binding or version");
+			}
+			ImplementationTemplate result;
+			result.children = op->Inputs(query.memo, progress.expression);
+			result.physical.op = std::move(op);
+			result.physical.origin = progress.expression;
+			result.physical.implementation = rule.family;
+			result.physical.implementation_version = progress.version;
+			cursor.expressions.push_back(std::move(result));
+			++progress.outputs;
+		}
+		const bool more = rule.binding_policy.Finish(progress.summary, *progress.binding, true, progress.outputs);
+		progress.outputs = 0;
+		progress.match = nullopt;
+		progress.next_version = 0;
+		progress.binding = nullopt;
+		if (!more) {
+			return true;
+		}
+	}
 }
 
 bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
                                                           ImplementationTemplateCursor &cursor) {
-	idx_t position = 0;
+	const auto version = query.GetVersion();
+	if (!cursor.progress) {
+		cursor.progress = make_uniq<Traversal>(expression, version, budget, cursor.stage);
+	}
+	auto &progress = static_cast<Traversal &>(*cursor.progress);
+	if (progress.expression != expression || progress.version != version || &progress.budget.get() != &budget ||
+	    progress.stage != cursor.stage) {
+		throw InternalException("Invalid implementation cursor scope");
+	}
 	NativeCandidateWork work {budget, false};
+	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
+	auto candidates = query.registry.ImplementationCandidates(op.type, cursor.stage);
 	try {
-		const auto version = query.GetVersion();
-		for (auto implementation : Implementations(expression, work)) {
-			for (auto entry : query.registry.ImplementationCandidates(
-			         query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
-				const auto &rule = entry.get();
-				if (rule.publication || *rule.native != implementation) {
+		for (; progress.next_rule < candidates.size(); ++progress.next_rule) {
+			const auto &rule = candidates[progress.next_rule].get();
+			if (!progress.eligible) {
+				if (!query.registry.Compatible(rule, query.memo, expression) ||
+				    !rule.Matches(op, query.memo.GetChildGroups(expression).size()) ||
+				    !MatchesInputs(rule, expression, work) ||
+				    (rule.eligible && !rule.eligible(query.metadata, expression, work))) {
 					continue;
 				}
-				if (position++ < cursor.expressions.size()) {
-					continue;
+				progress.eligible = true;
+			}
+			if (rule.publication) {
+				if (!AppendPublished(rule, progress, work, cursor)) {
+					return false;
 				}
+				progress.bindings.reset();
+				progress.summary = {};
+			} else {
 				work.Step();
-				auto alternative = rule.Apply(query.memo, expression);
-				auto &physical = alternative.physical;
-				physical.implementation_version = version;
-				cursor.expressions.push_back(std::move(alternative));
+				auto result = rule.Apply(query.memo, expression);
+				result.physical.implementation_version = version;
+				cursor.expressions.push_back(std::move(result));
 			}
-		}
-		idx_t published = 0;
-		for (auto entry : query.registry.ImplementationCandidates(
-		         query.memo.GetOperatorSnapshot(expression).GetOperator().type, cursor.stage)) {
-			const auto &rule = entry.get();
-			if (!rule.publication || !query.registry.Compatible(rule, query.memo, expression) ||
-			    !rule.Matches(query.memo.GetOperatorSnapshot(expression).GetOperator(),
-			                  query.memo.GetChildGroups(expression).size())) {
-				continue;
-			}
-			for (idx_t index = 0; index < rule.publication->versions.size(); index++) {
-				if (published++ < cursor.next_input) {
-					continue;
-				}
-				auto alternative = Publish(rule.publication, index, expression, work);
-				work.Step();
-				if (alternative) {
-					cursor.expressions.push_back(std::move(*alternative));
-				}
-				cursor.next_input++;
-			}
+			progress.eligible = false;
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
 		return false;
 	}
+	cursor.progress.reset();
 	return true;
 }
 
