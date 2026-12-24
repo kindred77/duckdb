@@ -324,8 +324,10 @@ struct AggregateEstimator {
 			auto record_layout = [&]() {
 				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(width));
 				cost.can_spill = cost.can_spill && state.kind != AggregateStateMemoryKind::UNKNOWN;
-				cost.can_spill_while_scanning = cost.can_spill_while_scanning && layout.AllConstant() &&
-				                                state.kind == AggregateStateMemoryKind::FIXED;
+				// Radix scan releases completed partitions, including their tuple heaps.
+				const bool spillable_keys = layout.AllConstant() || buffer_manager.HasTemporaryDirectory();
+				cost.can_spill_while_scanning =
+				    cost.can_spill_while_scanning && spillable_keys && state.kind == AggregateStateMemoryKind::FIXED;
 				empty_state_bytes = NativeCandidateAdd(empty_state_bytes, empty_state);
 			};
 			if (!cost.inputs[0].has_unknown_rows && cost.inputs[0].local_rows == 0) {
@@ -412,7 +414,9 @@ struct AggregateEstimator {
 			const auto source_floor = MinValue(
 			    std::numeric_limits<double>::max(),
 			    source_workers * NativeCandidateAdd(row_bytes(partition_rows), AggregateHashBytes(partition_rows)));
-			const auto resident = MaxValue(double(sink_floor), source_floor);
+			// Keep room for variable data in the active partitions even when other blocks are evictable.
+			const auto heap = layout.AllConstant() ? 0 : source_workers * partition_rows * cost.inputs[0].width_bytes;
+			const auto resident = MaxValue(double(sink_floor), NativeCandidateAdd(source_floor, heap));
 			cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, resident);
 			cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, MaxValue(peak, resident));
 		};

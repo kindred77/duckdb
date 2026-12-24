@@ -1,0 +1,20 @@
+# name: test/optimizer/cbo/grouped_sort_memory.test
+# description: Grouped string keys can release partition blocks while external sort consumes rows
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET memory_limit='32MB';
+
+query ITI
+SELECT i%2 AS k, (i%4)::VARCHAR AS s, count(*) FROM range(1000000) r(i) GROUP BY k,s ORDER BY k,s;
+----
+0	0	250000
+0	2	250000
+1	1	250000
+1	3	250000

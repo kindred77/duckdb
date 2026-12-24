@@ -8,6 +8,7 @@
 #include "duckdb/optimizer/cbo/operators/native_family.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/main/settings.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -79,7 +80,8 @@ void PrepareSortCost(ClientContext &context, const vector<BoundOrderByNode> &ord
 		cursor.types.clear();
 	}
 }
-void ApplySortCost(const SortCostProgress &cursor, CostInput &cost) {
+void ApplySortCost(ClientContext &context, const SortCostProgress &cursor, CostInput &cost) {
+	cost.can_spill = BufferManager::GetBufferManager(context).HasTemporaryDirectory();
 	cost.sort_key_bytes = cursor.key_bytes;
 	cost.sort_payload_bytes = cursor.payload_bytes;
 	cost.variable_state = cursor.variable_state;
@@ -181,9 +183,9 @@ public:
 
 		return true;
 	}
-	bool Quote(const RequestCostInputs &, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
 		if (progress.ready) {
-			ApplySortCost(progress, cost);
+			ApplySortCost(inputs.context, progress, cost);
 		}
 		return true;
 	}
@@ -332,7 +334,7 @@ bool OrderEnforcement::Prepare(ClientContext &context, const Memo &memo, NativeS
 			}
 		}
 		PrepareSortCost(context, *keys, columns, work, cost);
-		ApplySortCost(cost, result.cost);
+		ApplySortCost(context, cost, result.cost);
 		result.cost.topology = environment.topology;
 	}
 
