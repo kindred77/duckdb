@@ -1,0 +1,139 @@
+"""Run one Linux query_pair batch, preserving incomplete output and sampled host state."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import time
+
+
+def counters(path, keys):
+    result = {}
+    for line in path.read_text().splitlines():
+        parts = line.split()
+        if parts and parts[0].rstrip(":") in keys:
+            result[parts[0].rstrip(":")] = int(parts[1])
+    return result
+
+
+def snapshot(root, pid=None):
+    sensors = [
+        p.parent
+        for p in Path("/sys/class/hwmon").glob("*/name")
+        if p.read_text().strip() == "coretemp"
+    ]
+    temps = {str(t): int(t.read_text()) for s in sensors for t in s.glob("temp*_input")}
+    if len(temps) < 2:
+        raise RuntimeError("Missing CPU temperature sensors")
+    sample = dict(
+        time=time.time(),
+        temps=temps,
+        load=os.getloadavg(),
+        free=shutil.disk_usage(root).free,
+    )
+    sample.update(counters(Path("/proc/meminfo"), {"MemAvailable"}))
+    sample.update(counters(Path("/proc/vmstat"), {"pswpin", "pswpout"}))
+    if pid:
+        try:
+            sample.update(
+                counters(Path(f"/proc/{pid}/status"), {"VmRSS", "VmHWM", "VmSwap"})
+            )
+        except FileNotFoundError:
+            pass
+    return sample
+
+
+def check(sample, initial, hot_seconds):
+    if max(sample["temps"].values()) >= 90000 and (initial is None or hot_seconds >= 5):
+        raise RuntimeError("CPU temperature guard")
+    if sample["free"] < (144 if initial is None else 16) * 1024**3:
+        raise RuntimeError("Low disk space")
+    if (
+        sample["MemAvailable"] < (24 if initial is None else 4) * 1024**2
+        or sample.get("VmHWM", 0) > 21 * 1024**2
+    ):
+        raise RuntimeError("Memory guard")
+    if sample.get("VmSwap", 0) or (
+        initial and any(sample[k] != initial[k] for k in ("pswpin", "pswpout"))
+    ):
+        raise RuntimeError("Swap activity")
+
+
+def run(root, command, schedule, log, idle=60):
+    def record(pid=None):
+        sample = snapshot(root, pid)
+        print(json.dumps(sample), file=log, flush=True)
+        return sample
+
+    first = record()
+    check(first, None, 0)
+    if idle:
+        time.sleep(idle)
+        start = record()
+        check(start, None, 0)
+        check(start, first, 0)
+    output = root / "records.tsv"
+    with schedule.open("rb") as source, output.open("xb") as out, (
+        root / "stderr"
+    ).open("xb") as err:
+        proc = subprocess.Popen(command, stdin=source, stdout=out, stderr=err)
+        try:
+            progress = time.monotonic()
+            size = 0
+            hot = None
+            while proc.poll() is None:
+                try:
+                    proc.wait(timeout=1)
+                except subprocess.TimeoutExpired:
+                    pass
+                now = time.monotonic()
+                sample = record(proc.pid)
+                hot = (hot or now) if max(sample["temps"].values()) >= 90000 else None
+                check(sample, first, now - hot if hot else 0)
+                current = output.stat().st_size
+                if current != size:
+                    size, progress = current, now
+                if now - progress > 660:
+                    raise RuntimeError("No query progress for 660 seconds")
+            return proc.returncode
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+            print(json.dumps({"exit": proc.returncode}), file=log, flush=True)
+
+
+def main():
+    def terminate(signum, frame):
+        raise SystemExit(128 + signum)
+
+    signal.signal(signal.SIGTERM, terminate)
+    parser = argparse.ArgumentParser(description=__doc__)
+    for name in ("driver", "yihudb", "extension", "schedule", "output"):
+        parser.add_argument(name, type=Path)
+    parser.add_argument(
+        "mode", choices=["observe", "plain", "aa", "native-toggle", "cbo-toggle"]
+    )
+    args = parser.parse_args()
+    root = args.output.resolve()
+    root.mkdir()
+    schedule = root / "schedule"
+    shutil.copyfile(args.schedule, schedule)
+    command = [
+        str(p.resolve())
+        for p in (args.driver, args.yihudb, root / "tmp", args.extension)
+    ] + [args.mode]
+    with (root / "host.jsonl").open("x") as log:
+        print(json.dumps({"command": command}), file=log)
+        try:
+            return run(root, command, schedule, log)
+        except BaseException as exc:
+            print(json.dumps({"invalid": repr(exc)}), file=log)
+            raise
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
