@@ -73,7 +73,10 @@ struct CompressionGeneration {
 		return true;
 	}
 
-	bool PrepareGroups(LogicalAggregate &aggregate, SearchBudget &budget) {
+	optional<NativeStatisticsView> output;
+
+	bool PrepareGroups(LogicalAggregate &aggregate, GroupExpressionId expression, NativeRuleContext &context) {
+		auto &budget = context.budget;
 		aggregate.group_stats.resize(aggregate.groups.size());
 		for (; group < aggregate.groups.size(); group++) {
 			auto &stats = aggregate.group_stats[group];
@@ -83,6 +86,16 @@ struct CompressionGeneration {
 				}
 				auto &key = *aggregate.groups[group];
 				if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					if (key.GetReturnType().id() == LogicalTypeId::VARCHAR) {
+						// A computed key has no input slot. Its bounds belong to this aggregate's output.
+						if (!output) {
+							output = context.GetStatistics().GetExpressionStatistics(expression);
+						}
+						auto &column_stats = output->columns.at(group).statistics;
+						if (column_stats && column_stats->GetType().EqualsIncludingCollation(key.GetReturnType())) {
+							stats = column_stats->ToUnique();
+						}
+					}
 					continue;
 				}
 				auto found = statistics_map.find(key.Cast<BoundColumnRefExpression>().Binding());
@@ -130,7 +143,7 @@ struct CompressionGeneration {
 			if (!compressed) {
 				if (!projection) {
 					if (plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-					    !PrepareGroups(plan->Cast<LogicalAggregate>(), context.budget)) {
+					    !PrepareGroups(plan->Cast<LogicalAggregate>(), binding.expression, context)) {
 						return;
 					}
 					projection.emplace();

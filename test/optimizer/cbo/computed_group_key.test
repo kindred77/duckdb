@@ -1,0 +1,29 @@
+# name: test/optimizer/cbo/computed_group_key.test
+# description: Hash grouping can encode computed string keys and restore their exact values
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE bands AS SELECT i, i%2=0 AS flag FROM range(122880) t(i)
+
+query II
+EXPLAIN SELECT CASE WHEN i%3=0 THEN 'é' WHEN i%3=1 THEN '' ELSE NULL END AS k, flag, count(*)
+FROM bands GROUP BY ALL
+----
+physical_plan	<REGEX>:(?s).*decompress_string.*Hash Group By.*compress_string.*
+
+query TII
+SELECT CASE WHEN i%3=0 THEN 'é' WHEN i%3=1 THEN '' ELSE NULL END AS k, flag, count(*)
+FROM bands GROUP BY ALL ORDER BY k NULLS FIRST, flag
+----
+NULL	0	20480
+NULL	1	20480
+(empty)	0	20480
+(empty)	1	20480
+é	0	20480
+é	1	20480

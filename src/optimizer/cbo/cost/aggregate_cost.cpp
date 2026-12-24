@@ -727,6 +727,7 @@ struct AggregateEstimator {
 		vector<Pending> pending;
 		idx_t nodes = 0;
 		idx_t vector_expressions = 0;
+		idx_t string_keys = 0;
 		column_binding_map_t<idx_t> string_scans;
 		InputSlots input_slots;
 		idx_t scan = 0;
@@ -754,7 +755,9 @@ struct AggregateEstimator {
 		void Run(const LogicalAggregate &aggregate, bool extract_filters, NativeCandidateWork &work) {
 			while (group < aggregate.groups.size()) {
 				work.Step();
-				Bind(*aggregate.groups[group++], false);
+				auto &key = *aggregate.groups[group++];
+				string_keys += key.GetReturnType().InternalType() == PhysicalType::VARCHAR;
+				Bind(key, false);
 			}
 			while (!pending.empty() || function < aggregate.expressions.size()) {
 				if (!pending.empty()) {
@@ -937,6 +940,14 @@ struct AggregateEstimator {
 		cost.extra_cpu_work =
 		    AggregateProjectionWork(expression, aggregate, scalar, !ungrouped, cost.inputs[0].Batches(), selected_input,
 		                            child_columns, work, cursor.projection);
+		if (implementation == CostOperation::HASH_AGGREGATE && cursor.projection.string_keys &&
+		    aggregate.grouping_sets.size() <= 1) {
+			// Hash the string descriptor and compare it again for an existing group.
+			const auto hits = MaxValue(0.0, input_rows - cost.output.local_rows);
+			constexpr auto extra_words = sizeof(string_t) / sizeof(uint64_t) - 1;
+			cost.extra_cpu_work = NativeCandidateAdd(
+			    cost.extra_cpu_work, double(cursor.projection.string_keys * extra_words) * (input_rows + hits));
+		}
 		const bool perfect = implementation == CostOperation::PERFECT_HASH_AGGREGATE;
 		if (perfect) {
 			if (!cursor.perfect) {
