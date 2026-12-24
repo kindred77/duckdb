@@ -231,16 +231,19 @@ string Compare(ClientContext &context, const string &sql, QueryResult &left, Que
 
 int main(int argc, char **argv) {
 	try {
-		if (argc != 5 || (string(argv[4]) != "observe" && string(argv[4]) != "plain")) {
-			throw std::runtime_error("Expected YihuDB root, fresh temp root, local parquet extension, observe|plain");
+		string mode = argc == 5 ? argv[4] : "";
+		if (mode != "observe" && mode != "plain" && mode != "aa" && mode != "native-toggle" && mode != "cbo-toggle") {
+			throw std::runtime_error("Expected YihuDB root, fresh temp root, local parquet extension, "
+			                         "observe|plain|aa|native-toggle|cbo-toggle");
 		}
 		string root = argv[1], temp = argv[2];
 		if (!std::filesystem::create_directory(temp)) {
 			throw std::runtime_error("Expected fresh temp root");
 		}
-		bool observe = string(argv[4]) == "observe";
-		Arm a(root, temp + "/a", argv[3], false, observe);
-		Arm b(root, temp + "/b", argv[3], true, observe);
+		bool first_cbo = mode == "cbo-toggle";
+		bool second_cbo = mode != "aa" && mode != "native-toggle";
+		Arm a(root, temp + "/a", argv[3], first_cbo, mode == "observe" || mode == "aa");
+		Arm b(root, temp + "/b", argv[3], second_cbo, mode != "plain");
 		string key, sequence;
 		bool issues = false;
 		bool started = false;
@@ -263,7 +266,8 @@ int main(int argc, char **argv) {
 				std::cout << key << '\t' << side << std::flush;
 				auto &arm = side == 'A' ? a : b;
 				auto result = arm.Run(sql);
-				if (observe && arm.observation->path != (side == 'A' ? PlanningPath::NATIVE : PlanningPath::CBO)) {
+				bool cbo = side == 'A' ? first_cbo : second_cbo;
+				if (arm.observation && arm.observation->path != (cbo ? PlanningPath::CBO : PlanningPath::NATIVE)) {
 					issues = true;
 				}
 				if (result->HasError()) {
