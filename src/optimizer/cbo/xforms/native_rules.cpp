@@ -1,5 +1,8 @@
 #include "duckdb/optimizer/late_materialization.hpp"
 #include "duckdb/optimizer/partition_aggregate.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
@@ -300,6 +303,26 @@ struct PartitionAggregateGeneration {
 	bool attempted_fold = false;
 	bool folded = false;
 
+	// CheckRowStatistics derives the built-in cast range from both endpoints and declines overflow.
+	static bool CanProveIntegerCast(const Expression &predicate) {
+		if (!BoundComparisonExpression::IsComparison(predicate)) {
+			return false;
+		}
+		auto &comparison = predicate.Cast<BoundFunctionExpression>();
+		auto &left = BoundComparisonExpression::Left(comparison);
+		if (comparison.Function().GetErrorMode() == FunctionErrors::CAN_THROW_RUNTIME_ERROR ||
+		    BoundComparisonExpression::Right(comparison).GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    !RuntimeFilterCastUtil::IsBuiltinCast(left)) {
+			return false;
+		}
+		auto &cast = left.Cast<BoundFunctionExpression>();
+		auto &child = BoundCastExpression::Child(cast);
+		auto &implementation = BoundCastExpression::GetBoundCast(cast);
+		return child.GetExpressionClass() == ExpressionClass::BOUND_REF && child.GetReturnType().IsIntegral() &&
+		       cast.GetReturnType().IsIntegral() && !BoundCastExpression::IsTryCast(cast) &&
+		       !implementation.IsFallible() && implementation.HasStatisticsCallback();
+	}
+
 	bool FoldPartitions(NativeRuleContext &context, unique_ptr<LogicalOperator> &plan,
 	                    const std::function<void()> &checkpoint) {
 		if (!CanFoldPartitionAggregates(*plan)) {
@@ -331,7 +354,7 @@ struct PartitionAggregateGeneration {
 		}
 		for (auto &entry : get.table_filters.ColumnFilters()) {
 			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "FoldPartitions");
-			if (filter.expr->HasParameter() || filter.expr->IsVolatile() || filter.expr->CanThrow() ||
+			if (filter.expr->HasParameter() || filter.expr->IsVolatile() ||
 			    ExpressionFilter::IsOptionalExpression(*filter.expr)) {
 				return false;
 			}
@@ -356,7 +379,7 @@ struct PartitionAggregateGeneration {
 			    }
 			    return std::move(*partitions);
 		    },
-		    interrupt);
+		    interrupt, CanProveIntegerCast);
 		return plan->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET;
 	}
 };

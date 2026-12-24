@@ -327,7 +327,8 @@ void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_
 
 static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
                                      vector<PartitionStatistics> &partition_stats,
-                                     const std::function<void()> &checkpoint) {
+                                     const std::function<void()> &checkpoint,
+                                     const std::function<bool(const Expression &)> &can_prove_cast) {
 	vector<PartitionFilterStatistics> filters;
 	bool can_skip_evaluation = true;
 	get.table_filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
@@ -335,7 +336,8 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 		if (ExpressionFilter::IsPruningOnlyExpression(*filter.expr)) {
 			return;
 		}
-		can_skip_evaluation &= !filter.expr->CanThrow();
+		// For a single checked cast the row proof must also establish representable bounds.
+		can_skip_evaluation &= !filter.expr->CanThrow() || (can_prove_cast && can_prove_cast(*filter.expr));
 		filters.emplace_back(*filter.expr, get, columns);
 	});
 	if (!can_skip_evaluation) {
@@ -390,7 +392,8 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 
 void TryFoldPartitionAggregates(ClientContext &context, unique_ptr<LogicalOperator> &node_ptr,
                                 const std::function<vector<PartitionStatistics>(LogicalGet &)> &enumerate,
-                                const std::function<void()> &checkpoint) {
+                                const std::function<void()> &checkpoint,
+                                const std::function<bool(const Expression &)> &can_prove_cast) {
 	auto &aggr = node_ptr->Cast<LogicalAggregate>();
 	if (!aggr.groups.empty() || aggr.grouping_sets.size() > 1) {
 		// Direct execution produces one row, so it cannot preserve groups or repeated grouping sets.
@@ -492,7 +495,7 @@ void TryFoldPartitionAggregates(ClientContext &context, unique_ptr<LogicalOperat
 
 	vector<LogicalType> types;
 	vector<unique_ptr<Expression>> agg_results;
-	if (!PruneAggregatePartitions(get, context, partition_stats, checkpoint)) {
+	if (!PruneAggregatePartitions(get, context, partition_stats, checkpoint, can_prove_cast)) {
 		return;
 	}
 

@@ -89,3 +89,25 @@ query II
 EXPLAIN SELECT min(i),max(i),count(*) FROM read_parquet('{TEST_DIR}/filtered_groups.parquet') WHERE i>=2048
 ----
 physical_plan	<REGEX>:(?s).*READ_PARQUET.*
+
+statement ok
+RESET disabled_optimizers
+
+query II
+EXPLAIN SELECT count(*) FROM read_parquet('{TEST_DIR}/filtered_groups.parquet') WHERE i::INTEGER > -1
+----
+physical_plan	<!REGEX>:(?s).*READ_PARQUET.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/filtered_groups.parquet') WHERE v::INTEGER > -1
+----
+4096
+
+statement ok
+COPY (SELECT i::BIGINT AS k FROM (VALUES (42),(2147483648)) t(i))
+TO '{TEST_DIR}/overflow_filter.parquet' (FORMAT parquet)
+
+statement error
+SELECT count(*) FROM read_parquet('{TEST_DIR}/overflow_filter.parquet') WHERE k::INTEGER > 0
+----
+<REGEX>:.*out of range.*
