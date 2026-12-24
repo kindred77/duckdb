@@ -4057,6 +4057,30 @@ TEST_CASE("CBO reserves hash sink startup memory before admitting partial aggreg
 	con.Commit();
 }
 
+TEST_CASE("CBO reserves pricing work for a grouped two-way join", "[cbo][cbo_grouped_join_pricing]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE dim AS SELECT i, (i%4)::INTEGER region FROM range(1000) t(i);"
+	              "CREATE TABLE fact AS SELECT i%1000 k, i::INTEGER v FROM range(200000) t(i); ANALYZE"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto plan = BindOptimizerQuery(
+	    con, "SELECT region, sum(v) s FROM dim JOIN fact ON i=k GROUP BY region ORDER BY s LIMIT 3", binder);
+	CostBasedOptimizerOptions options;
+	options.enable_pruning = prune;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(plan));
+	const auto &info = optimizer.GetInfo();
+	REQUIRE(info.stages.size() == 3);
+	CHECK(info.stages.back().outcome == SearchOutcome::COMPLETED);
+	CHECK(info.selected_cost < info.incumbent_cost);
+	CHECK(info.optional_work < options.optional_work_limit);
+	CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO reprices grouped join alternatives before the query budget is exhausted",
           "[cbo][cbo_grouped_join_pricing]") {
 	const bool prune = GENERATE(false, true);

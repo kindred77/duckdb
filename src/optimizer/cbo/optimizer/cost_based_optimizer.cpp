@@ -233,6 +233,7 @@ struct InputRuleEligibility {
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
+	bool grouped_inner_join = false;
 	bool filtered_aggregate_join = false;
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
@@ -315,6 +316,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				                                     inner_join(*input.get().children.front());
 			}
 			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
+				eligible->grouped_inner_join = true;
 				for (auto &child : op.children.front()->children) {
 					eligible->grouped_join_graph |= inner_join(*child);
 				}
@@ -971,8 +973,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		stages.push_back({SearchStageId(2), nullopt, reuse ? remaining / 2 : remaining / 8});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
-	} else if (grouped_graph) {
-		// Join enumeration can invalidate the grouped winner before its new inputs have been priced.
+	} else if (grouped_graph ||
+	           (default_search && partial && eligible.grouped_inner_join && !eligible.multi_branch_distinct)) {
+		// Even a binary join can keep generating partial aggregates before either orientation is repriced.
 		stages[1].optional_work_limit = remaining / 8;
 		stages.push_back({SearchStageId(2), vector<RuleId> {}});
 	}
