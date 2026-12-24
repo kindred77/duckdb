@@ -64,9 +64,15 @@ static bool SupportsExpressionKey(const LogicalComparisonJoin &join, const JoinC
 	auto &left = condition.GetLHS();
 	auto &right = condition.GetRHS();
 	// Binding has already applied collation functions to both sides. Check the resulting key types.
-	return left.GetReturnType() == right.GetReturnType() && !ExpressionBarrier::Required(left) &&
-	       !ExpressionBarrier::Required(right) && !ExpressionBarrier::Contains(left) &&
-	       !ExpressionBarrier::Contains(right);
+	if (left.GetReturnType() != right.GetReturnType() || ExpressionBarrier::Contains(left) ||
+	    ExpressionBarrier::Contains(right)) {
+		return false;
+	}
+	// Inner hash equality keys run on their original inputs. Reordering still requires non-throwing keys.
+	if (hash && join.join_type == JoinType::INNER && condition.GetComparisonType() == ExpressionType::COMPARE_EQUAL) {
+		return !left.IsVolatile() && !right.IsVolatile() && !left.HasSubquery() && !right.HasSubquery();
+	}
+	return !ExpressionBarrier::Required(left) && !ExpressionBarrier::Required(right);
 }
 
 const char *RejectBlockwise(const LogicalOperator &op, idx_t count) {

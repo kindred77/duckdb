@@ -1973,3 +1973,33 @@ TEST_CASE("Planner rejects invalid positional DISTINCT keys before column prunin
 	REQUIRE(result->HasError());
 	REQUIRE(result->GetError().find("DISTINCT key does not match its input column") != string::npos);
 }
+
+TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "[cbo][cbo_client][cbo_checked_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys_t(i INTEGER, d DATE)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO keys_t VALUES (1,'2020-01-01'), (2,'2020-01-02'), (NULL,NULL)"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	const string query = "SELECT count(*) FROM keys_t a JOIN keys_t b ON ";
+	con.context->RunFunctionInTransaction([&]() {
+		for (auto &entry : vector<pair<string, bool>> {{"a.i+1=b.i AND a.d<b.d", true},
+		                                               {"a.d+1=b.d AND a.i=b.i", true},
+		                                               {"a.i+random()=b.i", false},
+		                                               {"__internal_barrier(a.i)+1=b.i", false},
+		                                               {"a.i+1<b.i", false}}) {
+			CAPTURE(entry.first);
+			Parser parser(*con.context);
+			parser.ParseQuery(query + entry.first);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CHECK(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan) == entry.second);
+		}
+	});
+	auto result = con.Query(query + "a.i+1=b.i AND a.d<b.d");
+	REQUIRE_NO_FAIL(*result);
+	CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO keys_t VALUES (2147483647,'2020-01-03')"));
+	auto overflow = con.Query(query + "a.i=b.i+1");
+	REQUIRE(overflow->HasError());
+	CHECK(overflow->GetError().find("Overflow") != string::npos);
+}
