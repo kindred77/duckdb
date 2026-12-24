@@ -2100,7 +2100,22 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 	SECTION("single vector") {
 		split = false;
 	}
-	SECTION("deep offset") {
+	SECTION("multiple output vectors") {
+		sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT 2049";
+	}
+	SECTION("one default row group") {
+		sql += " OFFSET 122875";
+		split = false;
+	}
+	SECTION("beyond a default row group") {
+		sql += " OFFSET 122876";
+	}
+	SECTION("deep offset reduced by row group pruning") {
+		sql += " OFFSET 4000000";
+		split = false;
+	}
+	SECTION("deep offset without pruning") {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='row_group_pruner'"));
 		sql += " OFFSET 4000000";
 	}
 	SECTION("explicit rules") {

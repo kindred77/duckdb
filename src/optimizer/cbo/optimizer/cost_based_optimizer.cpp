@@ -12,6 +12,7 @@
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -443,7 +444,8 @@ static bool IsSmallOrderedScan(const LogicalOperator &plan, SearchBudget &budget
 	const auto offset =
 	    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
 	auto &order = *limit.children.front();
-	if (offset > STANDARD_VECTOR_SIZE || limit.limit_val.GetConstantValue() > STANDARD_VECTOR_SIZE - offset ||
+	if (limit.limit_val.GetConstantValue() > STANDARD_VECTOR_SIZE || offset > DEFAULT_ROW_GROUP_SIZE ||
+	    limit.limit_val.GetConstantValue() > DEFAULT_ROW_GROUP_SIZE - offset ||
 	    order.type != LogicalOperatorType::LOGICAL_ORDER_BY || order.children.size() != 1) {
 		return false;
 	}
@@ -905,7 +907,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (!eligible.key_domains) {
 		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 	}
-	// Keep full sort and TopN competing without expanding a scan into ranges for a single vector of retained rows.
+	// Skip range expansion for one output vector with a retained prefix within one default row group.
 	if (!options.stages && policy.enabled && !policy.disabled.count(OptimizerType::TOP_N) &&
 	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) && IsSmallOrderedScan(*plan, budget)) {
 		policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
