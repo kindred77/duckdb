@@ -1382,6 +1382,40 @@ TEST_CASE("CBO plain file filter pushdown preserves shared scan identity", "[cbo
 	con.Rollback();
 }
 
+TEST_CASE("CBO prunes file view payload while preserving filter inputs", "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
+	DuckDB db(nullptr);
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
+	Connection con(db);
+	auto path = "'" + StringUtil::Replace(TestCreatePath("cbo_view_projection.parquet"), "'", "''") + "'";
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i AS k, i%2 AS flag, i::VARCHAR AS payload FROM range(10) t(i)) TO " +
+	                          path + " (FORMAT parquet)"));
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE VIEW file_input AS SELECT * FROM read_parquet(" + path + "); SET debug_enable_cbo=true"));
+	const auto prune = GENERATE(false, true);
+	if (!prune) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='unused_columns'"));
+	}
+	idx_t columns = 0;
+	auto &config = ClientConfig::GetConfig(*con.context);
+	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+		reference<PhysicalOperator> input(data.physical_plan->Root());
+		while (input.get().type != PhysicalOperatorType::TABLE_SCAN && input.get().children.size() == 1) {
+			input = input.get().children[0].get();
+		}
+		if (input.get().type == PhysicalOperatorType::TABLE_SCAN) {
+			columns = input.get().Cast<PhysicalTableScan>().column_ids.size();
+		}
+		return PhysicalResultCollector::GetResultCollector(context, data);
+	};
+	auto result = con.Query("SELECT k FROM file_input WHERE flag=1 ORDER BY k");
+	config.get_result_collector = nullptr;
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(CHECK_COLUMN(*result, 0, {1, 3, 5, 7, 9}));
+	REQUIRE(columns == (prune ? 2 : 3));
+}
+
 TEST_CASE("CBO parameter scan pushdown rebinds cached plans without freezing values",
           "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
 	DuckDB db(nullptr);

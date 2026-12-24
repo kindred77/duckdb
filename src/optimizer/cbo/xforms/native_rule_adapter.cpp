@@ -347,6 +347,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			const auto input_type = op.children.front()->type;
 			needs_output_pruning |=
 			    input_type == LogicalOperatorType::LOGICAL_WINDOW || input_type == LogicalOperatorType::LOGICAL_UNNEST;
+			// A nested projection can expose more reader columns than its consumers demand.
+			if (input_type == LogicalOperatorType::LOGICAL_GET) {
+				auto &get = op.children.front()->Cast<LogicalGet>();
+				needs_output_pruning |=
+				    get.children.empty() && get.function.projection_pushdown && get.GetColumnIds().size() > 1;
+			}
 			for (auto &expr : op.expressions) {
 				if (expr->GetReturnType().id() == LogicalTypeId::STRUCT) {
 					needs_output_pruning = true;
