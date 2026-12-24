@@ -2011,11 +2011,16 @@ TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_cli
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%3 k FROM range(10000) t(i)"));
 	const string input = " FROM fact a JOIN fact b ON a.k=b.k WHERE a.i<10 AND b.i<10";
 	string query;
+	bool multi_branch = false;
 	SECTION("grouped") {
 		query = "SELECT a.k,count(*)" + input + " GROUP BY a.k";
 	}
 	SECTION("scalar distinct") {
 		query = "SELECT count(DISTINCT a.k)" + input;
+	}
+	SECTION("mixed distinct") {
+		query = "SELECT count(DISTINCT a.k),count(*)" + input;
+		multi_branch = true;
 	}
 	for (auto mode : {0, 1, 2}) {
 		CAPTURE(mode);
@@ -2036,7 +2041,11 @@ TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_cli
 			auto &info = optimizer.GetInfo();
 			REQUIRE(info.optional_work <= options.optional_work_limit);
 			if (mode == 0) {
-				REQUIRE(info.stages.size() == 4);
+				REQUIRE(info.stages.size() == (multi_branch ? 4 : 2));
+				if (!multi_branch) {
+					CHECK(info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+					CHECK(info.join_candidates > 0);
+				}
 				CHECK(info.stages[1].had_plan);
 				CHECK(info.stages[1].best_cost < info.incumbent_cost);
 				CHECK(info.selected_cost < info.incumbent_cost);

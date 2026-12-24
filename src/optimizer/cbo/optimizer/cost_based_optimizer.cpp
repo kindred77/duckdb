@@ -234,6 +234,7 @@ struct InputRuleEligibility {
 	bool has_mark = false;
 	bool grouped_join_graph = false;
 	bool filtered_aggregate_join = false;
+	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
@@ -284,6 +285,16 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			// Mixed DISTINCT stages can introduce shared inputs and multiple aggregate branches.
+			if (op.expressions.size() > 1 && !eligible->multi_branch_distinct) {
+				for (auto &expression : op.expressions) {
+					context.InterruptCheck();
+					if (expression->Cast<BoundAggregateExpression>().IsDistinct()) {
+						eligible->multi_branch_distinct = true;
+						break;
+					}
+				}
+			}
 			const bool grouped = !op.Cast<LogicalAggregate>().groups.empty();
 			if (grouped) {
 				eligible->grouped_aggregates++;
@@ -443,6 +454,32 @@ static bool IsSmallOrderedScan(const LogicalOperator &plan, SearchBudget &budget
 		current = *current.get().children.front();
 	}
 	return false;
+}
+
+static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
+	auto skip_unary = [&](const CostContext &input) -> const CostContext & {
+		reference<const CostContext> current = input;
+		while (current.get().children.size() == 1) {
+			budget.RecordMandatoryWork();
+			current = *current.get().children.front();
+		}
+		return current.get();
+	};
+	auto &join = skip_unary(root);
+	if (join.input.operation != CostOperation::HASH_JOIN || join.children.size() != 2) {
+		return nullopt;
+	}
+	for (auto &child : join.children) {
+		if (!skip_unary(*child).children.empty()) {
+			return nullopt;
+		}
+	}
+	// Stop only if the new plan saves at least the original join's entire local work.
+	const auto local = join.cost.total - join.cost.child_cost;
+	if (local <= 0 || local > root.cost.total || root.cost.total - local >= root.cost.total) {
+		return nullopt;
+	}
+	return root.cost.total - local;
 }
 
 static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
@@ -910,20 +947,27 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (reuse || expanding || filtered) {
 		// Explore aggregate inputs before join expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
+		optional<double> threshold;
 		if (reuse || expanding) {
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {
 				early_rules.emplace_back(i);
 			}
 		} else {
-			// Price pushed and unpushed inputs before aggregate and join alternatives multiply.
+			if (incumbent && !eligible.multi_branch_distinct) {
+				threshold = FilteredJoinThreshold(*incumbent, budget);
+			}
+			// Price both orientations and aggregate placement before testing the cost threshold.
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (rule.option && *rule.option == OptimizerType::FILTER_PUSHDOWN) {
+				if (rule.option && (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
+				                    (threshold && (*rule.option == OptimizerType::JOIN_ORDER ||
+				                                   *rule.option == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
+				                                   *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE)))) {
 					early_rules.emplace_back(i);
 				}
 			}
 		}
-		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8};
+		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8, threshold};
 		stages.push_back({SearchStageId(2), nullopt, reuse ? remaining / 2 : remaining / 8});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
