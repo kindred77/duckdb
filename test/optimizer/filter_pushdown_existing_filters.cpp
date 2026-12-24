@@ -1073,3 +1073,20 @@ TEST_CASE("Repeated scan pushdown preserves evaluation boundaries", "[optimizer]
 		REQUIRE(scan.bind_data->Cast<RepeatedPushdownData>().callback_filter_counts.empty());
 	}
 }
+
+TEST_CASE("Date differences preserve only child error barriers", "[optimizer][date_difference_errors]") {
+	DuckDB db;
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dates(a DATE, b DATE, s VARCHAR, i INTEGER)"));
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a-b, a-i, a-CAST(s AS DATE) FROM dates");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &expressions = planner.plan->expressions;
+		REQUIRE(expressions.size() == 3);
+		CHECK_FALSE(expressions[0]->CanThrow());
+		CHECK(expressions[1]->CanThrow());
+		CHECK(expressions[2]->CanThrow());
+	});
+}
