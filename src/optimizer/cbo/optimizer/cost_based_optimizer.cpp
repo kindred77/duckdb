@@ -232,6 +232,7 @@ struct InputRuleEligibility {
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
+	bool filtered_grouped_join = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
@@ -288,6 +289,17 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 				       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
 			};
+			if (op.children.size() == 1) {
+				reference<const LogicalOperator> input = *op.children.front();
+				while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION &&
+				       input.get().children.size() == 1) {
+					context.InterruptCheck();
+					input = *input.get().children.front();
+				}
+				eligible->filtered_grouped_join |= input.get().type == LogicalOperatorType::LOGICAL_FILTER &&
+				                                   input.get().children.size() == 1 &&
+				                                   inner_join(*input.get().children.front());
+			}
 			if (op.children.size() == 1 && inner_join(*op.children.front())) {
 				for (auto &child : op.children.front()->children) {
 					eligible->grouped_join_graph |= inner_join(*child);
@@ -853,13 +865,25 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
 	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
 	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
-	if (reuse || expanding) {
+	const bool filtered =
+	    default_search && eligible.filtered_grouped_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
+	if (reuse || expanding || filtered) {
 		// Explore grouped alternatives before join expansion can exhaust the query budget.
-		vector<RuleId> aggregate_rules;
-		for (auto i = aggregate_begin; i < aggregate_end; i++) {
-			aggregate_rules.emplace_back(i);
+		vector<RuleId> early_rules;
+		if (reuse || expanding) {
+			for (auto i = aggregate_begin; i < aggregate_end; i++) {
+				early_rules.emplace_back(i);
+			}
+		} else {
+			// Price pushed and unpushed inputs before aggregate and join alternatives multiply.
+			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+				auto &rule = registry.GetExplorationRule(RuleId(i));
+				if (rule.option && *rule.option == OptimizerType::FILTER_PUSHDOWN) {
+					early_rules.emplace_back(i);
+				}
+			}
 		}
-		stages[1] = {SearchStageId(1), std::move(aggregate_rules), remaining / 8};
+		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8};
 		stages.push_back({SearchStageId(2), nullopt, reuse ? remaining / 2 : remaining / 8});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});

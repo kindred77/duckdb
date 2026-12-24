@@ -2003,3 +2003,40 @@ TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "
 	REQUIRE(overflow->HasError());
 	CHECK(overflow->GetError().find("Overflow") != string::npos);
 }
+
+TEST_CASE("CBO prices filters before expanding a grouped inner join", "[cbo][cbo_client][cbo_filter_stage]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%3 k FROM range(10000) t(i)"));
+	const string query = "SELECT a.k,count(*) FROM fact a JOIN fact b ON a.k=b.k "
+	                     "WHERE a.i<10 AND b.i<10 GROUP BY a.k";
+	for (auto mode : {0, 1, 2}) {
+		CAPTURE(mode);
+		if (mode == 2) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+		}
+		con.context->RunFunctionInTransaction([&]() {
+			Parser parser(*con.context);
+			parser.ParseQuery(query);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			if (mode == 1) {
+				options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
+			}
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			REQUIRE(info.optional_work <= options.optional_work_limit);
+			if (mode == 0) {
+				REQUIRE(info.stages.size() == 4);
+				CHECK(info.stages[1].had_plan);
+				CHECK(info.stages[1].best_cost < info.incumbent_cost);
+				CHECK(info.selected_cost < info.incumbent_cost);
+			} else {
+				CHECK(info.stages.size() == (mode == 1 ? 1 : 2));
+			}
+		});
+	}
+}
