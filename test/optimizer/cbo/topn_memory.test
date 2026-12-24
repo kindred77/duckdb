@@ -1,0 +1,26 @@
+# name: test/optimizer/cbo/topn_memory.test
+# description: TopN needs room for both heaps while combining deep offsets
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET memory_limit='24MB';
+
+query I
+SELECT i FROM range(1000000) t(i) ORDER BY i DESC LIMIT 3 OFFSET 500000;
+----
+499999
+499998
+499997
+
+query I
+SELECT i FROM range(1000000) t(i) ORDER BY i DESC LIMIT 3 OFFSET 1;
+----
+999998
+999997
+999996

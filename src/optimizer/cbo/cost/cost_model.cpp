@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_pipeline.hpp"
 #include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/common/sorting/topn_heap.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/optimizer/relation_statistics/recursive_cte_estimate.hpp"
 #include "duckdb/common/exception.hpp"
@@ -639,7 +640,9 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
 		cpu = AddCost(cpu, MultiplyCost(retained, comparisons));
 		quote.startup_cpu = cpu;
-		quote.state_bytes = MultiplyCost(retained, input.inputs[0].width_bytes);
+		// The local heap remains live while Combine copies entries and payload into the global heap.
+		const auto entry_bytes = AddCost(input.inputs[0].width_bytes, sizeof(TopNEntry));
+		quote.state_bytes = MultiplyCost(MultiplyCost(2, retained), entry_bytes);
 	} else if (operation == CostOperation::TOP_KEY_FILTER) {
 		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
 		const auto per_row = AddCost(words, std::log2(MaxValue(2.0, input.retained_rows)));

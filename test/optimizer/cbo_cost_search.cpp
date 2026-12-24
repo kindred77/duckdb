@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/common/sorting/topn_heap.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 
 #include <cmath>
@@ -73,14 +74,15 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	topn.retained_rows = 10;
 	auto small = model.Estimate(topn, resources, {CostEstimate()});
 	REQUIRE(small.feasible);
-	REQUIRE(small.peak_memory_bytes == 80);
+	const auto bytes_per_row = 2 * (sizeof(TopNEntry) + 8);
+	REQUIRE(small.peak_memory_bytes == 10 * bytes_per_row);
 	REQUIRE(small.startup == small.total);
 	REQUIRE(model.GetLowerBound(topn, resources).total <= small.total);
 	topn.retained_rows = 100;
 	auto offset = model.Estimate(topn, resources, {CostEstimate()});
-	REQUIRE(offset.peak_memory_bytes == 800);
+	REQUIRE(offset.peak_memory_bytes == 100 * bytes_per_row);
 	REQUIRE(offset.total > small.total);
-	resources.memory_limit_bytes = 100;
+	resources.memory_limit_bytes = 10 * bytes_per_row;
 	REQUIRE_FALSE(model.Estimate(topn, resources, {CostEstimate()}).feasible);
 	topn.retained_rows = 10;
 	REQUIRE(model.Estimate(topn, resources, {CostEstimate()}).feasible);
