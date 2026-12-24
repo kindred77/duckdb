@@ -15,6 +15,7 @@ class Optimizer;
 class MemoSearch;
 class NativeFilterProperties;
 class NativeStatisticsProvider;
+struct NativeStatisticsSnapshot;
 class NativeStatisticsDependencies;
 class NativeRuleSearch;
 struct NativeCandidateWork;
@@ -46,9 +47,14 @@ struct NativeRuleContext {
 	using LegalityCheck = std::function<bool(NativeRuleContext &)>;
 	optional_ptr<LegalityCheck> resume_legal;
 	bool OptimizerDisabled(OptimizerType type) const;
+	optional_ptr<const NativeStatisticsSnapshot> PreparedStatistics() const {
+		return prepared_statistics.get();
+	}
 	NativeStatisticsProvider &GetStatistics();
 
 private:
+	friend class NativeRuleSearch;
+	shared_ptr<const NativeStatisticsSnapshot> prepared_statistics;
 	NativeRuleSearch &search;
 };
 
@@ -114,6 +120,8 @@ struct NativeRuleDefinition : cbo::TransformDefinition {
 	optional<idx_t> remaining_work_divisor;
 	//! A fully bound generator can resume after staging a prefix without rerunning its legality check.
 	bool resumable_batch = false;
+	//! Prepare the root group after promise acceptance. Binding-only inputs are read lazily.
+	bool prepare_group_statistics = false;
 	//! Restrict statistics reads to opaque inputs whose representative has this type.
 	optional<LogicalOperatorType> statistics_boundary_type;
 	//! Read filter facts from the direct children of a matching root operator of this type.

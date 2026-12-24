@@ -234,6 +234,10 @@ RuleId NativeRuleRegistry::RegisterRule(NativeRuleDefinition rule) {
 	if (!rule.legal || !rule.generate) {
 		throw InvalidInputException("Native rule requires legality and generation callbacks");
 	}
+	if (rule.prepare_group_statistics &&
+	    (rule.dependency != NativeRuleDependency::BINDING_STATISTICS || rule.statistics_boundary_type)) {
+		throw InvalidInputException("Root statistics require a dependency covering the root group");
+	}
 	if ((rule.filter_inputs || rule.filter_input_parent_type) &&
 	    rule.dependency != NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
 		throw InvalidInputException("Filter fact inputs require filter property dependencies");
@@ -1318,6 +1322,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					}
 				};
 			}
+			if (rule.prepare_group_statistics) {
+				context.prepared_statistics = GetStatistics().GetGroupStatisticsSnapshot(group);
+			}
 			auto emit = [&](const MemoBinding &binding) {
 				if (!apply_binding(binding)) {
 					return false;
@@ -1371,6 +1378,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			stop = NativeRuleResult::WORK_LIMIT;
 		}
 	}
+	context.prepared_statistics.reset();
 	progress.rule = rule_id;
 	progress.target = group;
 	// A rule cap ends enumeration. The outer stage can still pause insertion of the completed prefix.

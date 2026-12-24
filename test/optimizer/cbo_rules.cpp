@@ -149,6 +149,81 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 }
 } // namespace
 
+TEST_CASE("CBO transform statistics follow promise and release private references on every exit",
+          "[cbo][cbo_transform_statistics]") {
+	enum class Exit : uint8_t { NORMAL, REJECT, NO_DEMAND, ERROR, LIMIT, PAUSE, CANCEL };
+	const auto mode =
+	    GENERATE(Exit::NORMAL, Exit::REJECT, Exit::NO_DEMAND, Exit::ERROR, Exit::LIMIT, Exit::PAUSE, Exit::CANCEL);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto shared = statistics.GetGroupStatisticsSnapshot(root);
+	const auto references = shared.use_count();
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("read_group");
+	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+	rule.prepare_group_statistics = mode != Exit::NO_DEMAND;
+	if (mode == Exit::LIMIT) {
+		rule.binding_limit = 1;
+	}
+	idx_t checks = 0;
+	rule.promise = [&](GroupExpressionId, NativeRuleContext &context) {
+		CHECK_FALSE(context.PreparedStatistics());
+		CHECK(shared.use_count() == references);
+		return mode != Exit::REJECT;
+	};
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		++checks;
+		if (mode == Exit::NO_DEMAND) {
+			CHECK_FALSE(context.PreparedStatistics());
+		} else {
+			REQUIRE(context.PreparedStatistics());
+			CHECK(context.PreparedStatistics().get() == shared.get());
+			CHECK(shared.use_count() == references + 1);
+		}
+		if (mode == Exit::PAUSE && checks == 1) {
+			while (context.budget.TryConsumeWork(SearchWork::MATCH)) {
+			}
+		}
+		if (mode == Exit::CANCEL) {
+			con.Interrupt();
+			context.budget.CheckInterrupt();
+		}
+		if (mode == Exit::ERROR) {
+			throw InvalidInputException("Test transform error");
+		}
+		return false;
+	};
+	auto id = registry.RegisterRule(std::move(rule));
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, statistics);
+	if (mode == Exit::PAUSE) {
+		SearchBudget::WorkScope scope(budget, 1000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(expression, id) == NativeRuleResult::BUDGET_EXHAUSTED);
+		CHECK(shared.use_count() == references);
+	}
+	if (mode == Exit::CANCEL) {
+		REQUIRE_THROWS_WITH(search.ApplyRule(expression, id), Catch::Contains("Interrupted!"));
+		con.context->ClearInterrupt();
+	} else if (mode == Exit::ERROR) {
+		REQUIRE_THROWS_WITH(search.ApplyRule(expression, id), Catch::Contains("Test transform error"));
+	} else {
+		auto result = search.ApplyRule(expression, id);
+		CHECK(result == (mode == Exit::LIMIT ? NativeRuleResult::BINDING_LIMIT : NativeRuleResult::COMPLETED));
+	}
+	CHECK(checks == (mode == Exit::REJECT ? 0 : mode == Exit::PAUSE ? 2 : 1));
+	CHECK(shared.use_count() == references);
+	CHECK(statistics.GetGroupStatisticsSnapshot(root) == shared);
+	con.Rollback();
+}
+
 TEST_CASE("CBO approves exploration separately and freezes its stage and generation",
           "[cbo][cbo_transform_publication]") {
 	DuckDB db(nullptr);
@@ -8806,13 +8881,25 @@ TEST_CASE("CBO statistics completion rejects replaced definitions with surviving
 	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
 	rule.pattern =
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
-	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+	const bool read_in_promise = GENERATE(false, true);
+	auto observe = [&](NativeRuleContext &context) {
 		calls++;
 		auto source = context.GetStatistics().GetCTEProducerGroup(consumer);
 		observed.push_back(source);
 		auto view = context.GetStatistics().GetGroupStatistics(source);
 		REQUIRE(view.columns[0].statistics);
 		values.push_back(NumericStats::Min(*view.columns[0].statistics));
+	};
+	if (read_in_promise) {
+		rule.promise = [&](GroupExpressionId, NativeRuleContext &context) {
+			observe(context);
+			return true;
+		};
+	}
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
+		if (!read_in_promise) {
+			observe(context);
+		}
 		return false;
 	};
 	rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
