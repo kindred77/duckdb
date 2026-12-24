@@ -12,6 +12,8 @@ struct SeedPlanner {
 	ImplementationMatcher &rules;
 	ExpressionRequest &expressions;
 	OrderEnforcer &enforcer;
+	vector<SearchCandidate> Seeds(GroupId group, const RequiredProperties &required,
+	                              const SearchEnvironment &environment, SearchBudget &budget, bool alternatives);
 	vector<SearchCandidate> SourceSeedCandidates(GroupId group, const RequiredProperties &required,
 	                                             const SearchEnvironment &environment, NativeCandidateWork &work);
 	optional<SearchCandidate> GetSeedCandidate(GroupId group, const RequiredProperties &required,

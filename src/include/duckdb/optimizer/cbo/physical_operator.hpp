@@ -14,9 +14,11 @@ struct PhysicalOperatorId : public TypedIndex<PhysicalOperatorId> {
 
 struct GroupExpressionId;
 class Memo;
+class NativeOperatorSnapshot;
 class NativeStatisticsProvider;
 class SearchBudget;
 struct CostInput;
+struct SearchEnvironment;
 struct NativeCandidateWork;
 struct NativeScalarProperties;
 struct CostContext;
@@ -104,6 +106,15 @@ public:
 	const PhysicalOperatorId family;
 
 public:
+	//! Native implementations must retain the exact parameter snapshot of their logical origin.
+	virtual bool HasOrigin(idx_t, const NativeOperatorSnapshot &) const {
+		return false;
+	}
+
+	virtual bool Available(const SearchEnvironment &, bool) const {
+		return true;
+	}
+
 	virtual OptimizationLevel Priority() const {
 		return OptimizationLevel::LOW;
 	}
@@ -178,6 +189,10 @@ public:
 	                                                   const vector<PhysicalSourceCapabilities> &children,
 	                                                   NativeCandidateWork &work) const;
 	virtual void EnumerateSources(SourceRequests &requests) const;
+	//! A variant is requested explicitly by its primary source or as a fallback.
+	virtual bool IsSeedVariant() const {
+		return false;
+	}
 	virtual bool RequiresAlternativeSeed() const {
 		return false;
 	}

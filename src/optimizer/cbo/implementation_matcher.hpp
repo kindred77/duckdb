@@ -10,12 +10,14 @@ struct ImplementationMatcher {
 	}
 	bool MatchesInputs(const cbo::ImplementationRule &rule, GroupExpressionId expression,
 	                   NativeCandidateWork &work) const;
-	vector<NativePhysicalImplementation> Implementations(GroupExpressionId expression, NativeCandidateWork &work) const;
+	using SeedVisitor = std::function<bool(const vector<ImplementationTemplate> &)>;
+	void VisitSeeds(GroupExpressionId expression, NativeCandidateWork &work, const SeedVisitor &visit);
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                   ImplementationTemplateCursor &cursor);
 
 private:
 	struct Traversal;
+	bool Eligible(const ImplementationRule &rule, GroupExpressionId expression, NativeCandidateWork &work) const;
 	bool MatchPublication(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work);
 	bool AppendBindings(const ImplementationRule &rule, Traversal &progress, NativeCandidateWork &work,
 	                    ImplementationTemplateCursor &cursor);

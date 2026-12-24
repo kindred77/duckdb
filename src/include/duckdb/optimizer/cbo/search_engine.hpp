@@ -273,6 +273,7 @@ private:
 } // namespace cbo
 
 struct SearchCandidate {
+	optional<cbo::TransformId> source_transform;
 	shared_ptr<const cbo::PhysicalOperator> op;
 	bool derive_plan_statistics = false;
 	idx_t optimization_request = 0;

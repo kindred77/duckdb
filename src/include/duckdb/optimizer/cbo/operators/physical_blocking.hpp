@@ -79,6 +79,10 @@ public:
 		return model;
 	}
 
+	bool HasOrigin(idx_t member, const NativeOperatorSnapshot &snapshot) const override {
+		return identity == member && semantics.get() == &snapshot;
+	}
+
 	bool Equals(const PhysicalAggregate &other) const {
 		return identity == other.identity &&
 		       (semantics == other.semantics || semantics->MatchesParameters(*other.semantics));

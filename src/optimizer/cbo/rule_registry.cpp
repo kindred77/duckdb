@@ -83,30 +83,6 @@ bool cbo::ImplementationRule::Matches(const LogicalOperator &op, idx_t arity) co
 	return pattern.CanMatchRoot(op.type, arity) && legal(op, arity);
 }
 
-ImplementationTemplate cbo::ImplementationRule::Select(const Memo &memo, GroupExpressionId expression,
-                                                       PhysicalOperatorId requested) const {
-	if (!Matches(memo.GetOperatorSnapshot(expression).GetOperator(), memo.GetChildGroups(expression).size())) {
-		throw InvalidInputException("Implementation rule %s does not match the source expression", name);
-	}
-	if (publication) {
-		throw InternalException("A published rule requires a version cursor");
-	}
-	if (pattern.RequiresTraversal() || legal_binding) {
-		throw InternalException("Implementation requires a concrete binding");
-	}
-	auto binding = MemoBinding::BindGroupLeaves(memo, expression);
-	for (idx_t position = 0; position < ImplementationTemplate::MAX_TEMPLATES; ++position) {
-		auto output = Next(memo, binding, position);
-		if (output.value && output.value->physical.implementation == requested) {
-			return std::move(*output.value);
-		}
-		if (!output.more) {
-			break;
-		}
-	}
-	throw InternalException("Physical transform did not emit the requested family");
-}
-
 cbo::ImplementationResult cbo::ImplementationRule::Next(const Memo &memo, const MemoBinding &binding,
                                                         idx_t position) const {
 	if (!generate || binding.memo_version != memo.GetVersion()) {
@@ -121,23 +97,38 @@ cbo::ImplementationResult cbo::ImplementationRule::Next(const Memo &memo, const 
 	}
 	auto &entry = *result.value;
 	auto &descriptor = entry.physical;
-	if (!descriptor.op || !Produces(descriptor.op->family) || !descriptor.op->CostModel() ||
+	if (!descriptor.op ||
+	    !descriptor.op->HasOrigin(memo.GetLogicalExpressionIdentity(binding.expression),
+	                              memo.GetOperatorSnapshot(binding.expression)) ||
+	    !Produces(descriptor.op->family) || !descriptor.op->CostModel() ||
 	    !descriptor.op->AcceptsArity(entry.children.size()) || descriptor.enforcer || descriptor.op->EnforcedOrder() ||
 	    (descriptor.origin.IsValid() && descriptor.origin != binding.expression) ||
 	    (descriptor.implementation.IsValid() && descriptor.implementation != descriptor.op->family) ||
-	    descriptor.implementation_version || descriptor.memo_version ||
-	    (descriptor.op->RequiresOriginalInputs() && entry.children != memo.GetChildGroups(binding.expression))) {
+	    descriptor.source_transform || descriptor.implementation_version || descriptor.memo_version ||
+	    entry.children != memo.GetChildGroups(binding.expression)) {
 		throw InternalException("Invalid physical alternative from implementation rule %s", name);
 	}
+	descriptor.source_transform = id;
 	descriptor.origin = binding.expression;
 	descriptor.implementation = descriptor.op->family;
 	return result;
 }
 
 void cbo::PhysicalPublication::ValidateShape() const {
-	if (!instantiate || inputs.empty() || pattern.empty() || pattern.size() > 32 ||
-	    (pattern.size() > 1 && inputs.size() != 1)) {
+	if (!instantiate || inputs.empty()) {
 		throw InvalidInputException("Invalid CBO publication pattern or input contract");
+	}
+	unordered_set<string> names;
+	for (idx_t i = 0; i <= implementations.size(); ++i) {
+		const auto &transform = Transform(i);
+		const auto &types = transform.pattern;
+		if (types.empty() || types.size() > 32 || (types.size() > 1 && inputs.size() != 1) ||
+		    std::find(types.begin(), types.end(), LogicalOperatorType::LOGICAL_INVALID) != types.end()) {
+			throw InvalidInputException("Invalid CBO publication pattern or input contract");
+		}
+		if (transform.name.empty() || !transform.supports || !names.insert(transform.name).second) {
+			throw InvalidInputException("Invalid or duplicate CBO publication transform");
+		}
 	}
 }
 
@@ -146,22 +137,36 @@ void NativeRuleRegistry::RegisterPublication(cbo::PhysicalPublication snapshot) 
 		throw InternalException("Native rule registry is frozen");
 	}
 	snapshot.ValidateShape();
-	cbo::ImplementationRule rule;
-	rule.name = snapshot.provider + "." + snapshot.name;
-	rule.stages = snapshot.stages;
-	rule.family = snapshot.family;
 	const auto arity = snapshot.Inputs().size();
-	auto pattern = MemoPattern::CreateOperatorPattern(snapshot.pattern.back(),
-	                                                  vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
-	for (idx_t i = snapshot.pattern.size() - 1; i > 0; --i) {
-		pattern = MemoPattern::CreateOperatorPattern(snapshot.pattern[i - 1], {pattern});
+	auto family = make_shared_ptr<const cbo::PhysicalPublication>(std::move(snapshot));
+	const auto count = implementations.size();
+	try {
+		for (idx_t i = 0; i <= family->implementations.size(); ++i) {
+			const auto &transform = family->Transform(i);
+			cbo::ImplementationRule rule;
+			rule.name = family->provider + "." + transform.name;
+			rule.stages = family->stages;
+			rule.family = family->family;
+			auto pattern = MemoPattern::CreateOperatorPattern(
+			    transform.pattern.back(), vector<MemoPattern>(arity, MemoPattern::CreateGroupPattern()));
+			for (idx_t step = transform.pattern.size() - 1; step > 0; --step) {
+				pattern = MemoPattern::CreateOperatorPattern(transform.pattern[step - 1], {pattern});
+			}
+			rule.pattern = std::move(pattern);
+			rule.legal = [arity](const LogicalOperator &, idx_t count) {
+				return count == arity;
+			};
+			rule.publication = family;
+			rule.publication_transform = i;
+			RegisterImplementation(std::move(rule));
+		}
+	} catch (...) {
+		if (implementations.size() != count) {
+			implementations.resize(count);
+			families.erase(family->family.index);
+		}
+		throw;
 	}
-	rule.pattern = std::move(pattern);
-	rule.legal = [arity](const LogicalOperator &, idx_t count) {
-		return count == arity;
-	};
-	rule.publication = make_shared_ptr<const cbo::PhysicalPublication>(std::move(snapshot));
-	RegisterImplementation(std::move(rule));
 }
 
 vector<GroupId> cbo::PublishedOperator::Inputs(const Memo &memo, GroupExpressionId origin) const {
@@ -206,13 +211,15 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 		throw InternalException("Native rule registry is frozen");
 	}
 	if (rule.name.empty() || !rule.family.IsValid() || !rule.legal || bool(rule.generate) == bool(rule.publication) ||
-	    bool(rule.native) != bool(rule.generate)) {
+	    bool(rule.native) != bool(rule.generate) || bool(rule.definition) != bool(rule.native) ||
+	    (rule.native && rule.definition->implementation != *rule.native)) {
 		throw InvalidInputException("Incomplete physical implementation rule");
 	}
 	if (rule.publication) {
 		const auto &snapshot = *rule.publication;
 		snapshot.ValidateShape();
-		if (rule.family != snapshot.family || rule.name != snapshot.provider + "." + snapshot.name) {
+		if (rule.family != snapshot.family ||
+		    rule.name != snapshot.provider + "." + snapshot.Transform(rule.publication_transform).name) {
 			throw InvalidInputException("Mismatched CBO publication rule");
 		}
 		if (!snapshot.family.IsValid() || snapshot.family.index < cbo::PhysicalPublication::FIRST_FAMILY ||
@@ -235,22 +242,32 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 		}
 	}
 	for (const auto &existing : implementations) {
-		if (existing.name == rule.name || existing.Produces(rule.family) ||
-		    std::any_of(rule.additional_families.begin(), rule.additional_families.end(),
-		                [&](PhysicalOperatorId id) { return existing.Produces(id); })) {
+		if (existing.name == rule.name) {
 			throw InvalidInputException("Duplicate physical implementation rule %s", rule.name);
 		}
+	}
+	for (auto id : declared) {
+		auto entry = families.find(id);
+		if (entry != families.end() &&
+		    (entry->second.native != rule.definition || entry->second.publication != rule.publication)) {
+			throw InvalidInputException("Conflicting physical family definition for %s", rule.name);
+		}
+	}
+	for (auto id : declared) {
+		families.emplace(id, cbo::PhysicalFamilyDefinition {rule.definition, rule.publication});
 	}
 	implementations.push_back(std::move(rule));
 }
 
-optional_ptr<const cbo::ImplementationRule> NativeRuleRegistry::FindImplementation(PhysicalOperatorId family) const {
-	const auto &rules = Implementations();
-	auto found = family_index.find(family.index);
-	if (found == family_index.end()) {
+optional_ptr<const cbo::PhysicalFamilyDefinition> NativeRuleRegistry::FindFamily(PhysicalOperatorId family) const {
+	if (!frozen) {
+		throw InternalException("Physical family lookup requires a frozen registry");
+	}
+	auto found = families.find(family.index);
+	if (found == families.end()) {
 		return nullptr;
 	}
-	return rules.at(found->second);
+	return found->second;
 }
 
 const vector<cbo::ImplementationRule> &NativeRuleRegistry::Implementations() const {
@@ -403,7 +420,19 @@ void NativeRuleRegistry::Freeze() {
 	for (idx_t i = 0; i < rules.size(); i++) {
 		install(rules[i], i, exploration);
 	}
-	for (idx_t i = 0; i < implementations.size(); i++) {
+	vector<idx_t> order;
+	for (idx_t i = 0; i < implementations.size(); ++i) {
+		order.push_back(i);
+	}
+	std::stable_sort(order.begin(), order.end(), [&](idx_t a, idx_t b) {
+		const auto &left = implementations[a];
+		const auto &right = implementations[b];
+		if (!left.publication || !right.publication) {
+			return !left.publication && bool(right.publication);
+		}
+		return std::tie(left.publication->provider, left.name) < std::tie(right.publication->provider, right.name);
+	});
+	for (auto i : order) {
 		const auto &rule = implementations[i];
 		install(implementations[i], i, implementation);
 		if (rule.stages) {
@@ -416,12 +445,6 @@ void NativeRuleRegistry::Freeze() {
 	}
 	for (auto &stage : stage_implementations) {
 		stage.second.Union(unrestricted);
-	}
-	for (idx_t i = 0; i < implementations.size(); ++i) {
-		family_index.emplace(implementations[i].family.index, i);
-		for (auto id : implementations[i].additional_families) {
-			family_index.emplace(id.index, i);
-		}
 	}
 	frozen = true;
 }

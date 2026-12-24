@@ -47,11 +47,11 @@ const NativeRuleRegistry &DefaultImplementationRules() {
 }
 
 NativePhysicalImplementation NativeImplementation(PhysicalOperatorId family) {
-	auto rule = DefaultImplementationRules().FindImplementation(family);
-	if (!rule || !rule->native) {
+	auto definition = DefaultImplementationRules().FindFamily(family);
+	if (!definition || !definition->native) {
 		throw InternalException("Unknown native operator family");
 	}
-	return *rule->native;
+	return definition->native->implementation;
 }
 
 namespace {
@@ -75,19 +75,14 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 		rule.eligible = [](const cbo::CostMetadata &metadata, GroupExpressionId, NativeCandidateWork &) {
 			return !metadata.statistics.HasRecursiveCTE();
 		};
-	} else if constexpr (std::is_same<OP, cbo::PhysicalAdaptiveCTE>::value) {
-		// A recursive term runs on a separate schedule from the direct consumer.
-		rule.available = [](const cbo::CostMetadata &metadata, const SearchEnvironment &environment) {
-			return !environment.resources.require_known_memory && !metadata.statistics.HasRecursiveCTE();
-		};
 	}
 	rule.first_input = std::move(child);
 	rule.any_member = any;
-	rule.reject = std::move(reject);
+	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(implementation, std::move(reject));
 	rule.legal = std::move(legal);
 	if (!family.IsValid() && implementation != NativePhysicalImplementation::RECURSIVE_KEY_JOIN &&
 	    implementation != NativePhysicalImplementation::STAGED_FILTER) {
-		rule.standalone = [implementation, check = rule.reject](const LogicalOperator &op, idx_t count) {
+		rule.standalone = [implementation, check = rule.definition->reject](const LogicalOperator &op, idx_t count) {
 			return check ? !check(op, count) : NativeAdmission::IsSupported(op, implementation, count);
 		};
 	}
@@ -238,7 +233,7 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 	rule.native = implementation;
 	rule.family = NativeFamily(implementation);
 	rule.additional_families.push_back(OrderedSampleFamily(implementation));
-	rule.reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
+	auto reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
 		if (op.type != LogicalSample::TYPE || count != 1) {
 			return "Native physical implementation does not match logical operator";
 		}
@@ -253,7 +248,8 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 		}
 		return nullptr;
 	};
-	rule.legal = [reject = rule.reject](const LogicalOperator &op, idx_t count) {
+	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(implementation, reject);
+	rule.legal = [reject](const LogicalOperator &op, idx_t count) {
 		return !reject(op, count);
 	};
 	rule.standalone = rule.legal;
@@ -281,7 +277,7 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		return op.type != LogicalExpressionGet::TYPE &&
 		       NativeAdmission::IsSupported(op, NativePhysicalImplementation::COLUMN_DATA_SCAN, count);
 	};
-	rule.reject = [](const LogicalOperator &op, idx_t count) -> const char * {
+	auto reject = [](const LogicalOperator &op, idx_t count) -> const char * {
 		if (!((op.type == LogicalExpressionGet::TYPE && count == 1) ||
 		      (!count && (op.type == LogicalCTERef::TYPE || op.type == LogicalColumnDataGet::TYPE)))) {
 			return "Native physical implementation does not match logical operator";
@@ -294,6 +290,7 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		}
 		return nullptr;
 	};
+	rule.definition = make_shared_ptr<const cbo::NativeFamilyDefinition>(*rule.native, reject);
 	rule.first_input = [](const LogicalOperator &, const LogicalOperator &input) {
 		return input.type == LogicalDummyScan::TYPE;
 	};

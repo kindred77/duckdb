@@ -1078,6 +1078,18 @@ struct NativeBindingCursor::State {
 	MemoBinding output;
 	vector<OutputFrame> output_frames;
 
+	bool mandatory = false;
+
+	bool Step() {
+		if (!mandatory) {
+			return budget.TryConsumeWork(SearchWork::MATCH);
+		}
+		budget.RecordMandatoryWork();
+		return true;
+	}
+	bool Stopped() const {
+		return !mandatory && budget.IsExhausted();
+	}
 	bool ReadGroup(GroupId group, bool members) {
 		D_ASSERT(on_read);
 		if (budget.DeadlineReached()) {
@@ -1085,7 +1097,7 @@ struct NativeBindingCursor::State {
 		}
 		return InvokeNativeRuleCallback(memo, [&]() {
 			on_read(group, members);
-			return !budget.IsExhausted();
+			return !Stopped();
 		});
 	}
 
@@ -1182,7 +1194,7 @@ struct NativeBindingCursor::State {
 				frame.children.resize(++index);
 				continue;
 			}
-			if (budget.IsExhausted()) {
+			if (Stopped()) {
 				frame.resume_child = optional_idx(index);
 				return false;
 			}
@@ -1208,7 +1220,7 @@ struct NativeBindingCursor::State {
 						}
 					}
 				}
-				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				if (!Step()) {
 					return false;
 				}
 				frame.started = true;
@@ -1237,13 +1249,14 @@ struct NativeBindingCursor::State {
 					return true;
 				}
 			}
-			if (budget.IsExhausted()) {
+			if (Stopped()) {
 				return false;
 			}
 		}
 		while (frame.candidate.IsValid() || frame.enumerate_members) {
 			if (!frame.candidate.IsValid()) {
-				auto member = memo.NextLogicalGroupExpression(frame.group, frame.next, budget, SearchWork::MATCH);
+				auto member = memo.NextLogicalGroupExpression(
+				    frame.group, frame.next, budget, mandatory ? nullopt : optional<SearchWork>(SearchWork::MATCH));
 				if (!member) {
 					return false;
 				}
@@ -1253,7 +1266,7 @@ struct NativeBindingCursor::State {
 				frame.next_read_child = 0;
 			}
 			const bool matched = Match(frame, frame.candidate);
-			if (!matched && budget.IsExhausted()) {
+			if (!matched && Stopped()) {
 				return false;
 			}
 			frame.candidate = GroupExpressionId();
@@ -1261,7 +1274,7 @@ struct NativeBindingCursor::State {
 				frame.current = true;
 				return true;
 			}
-			if (budget.IsExhausted()) {
+			if (Stopped()) {
 				return false;
 			}
 		}
@@ -1277,7 +1290,7 @@ struct NativeBindingCursor::State {
 			const auto &input = frame.input.get();
 			auto &binding = frame.output.get();
 			if (!frame.initialized) {
-				if (!budget.TryConsumeWork(SearchWork::MATCH)) {
+				if (!Step()) {
 					return false;
 				}
 				binding.group = input.group;
@@ -1304,12 +1317,14 @@ NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPa
 }
 
 NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern,
-                                         SearchBudget &budget, idx_t maximum_depth, ReadCallback on_read)
+                                         SearchBudget &budget, idx_t maximum_depth, ReadCallback on_read,
+                                         bool mandatory)
     : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth,
                           std::move(on_read)) {
 	if (!memo.IsLogicalExpression(expression) || state->pattern.group_leaf) {
 		throw InvalidInputException("Expression binding requires a logical operator root");
 	}
+	state->mandatory = mandatory;
 	state->root->group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	// A scheduled expression enters matching directly, without enumerating its group.
 	state->root->candidate = expression;
@@ -1326,18 +1341,18 @@ MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
 			throw InternalException("Memo changed during native rule matching");
 		}
 		// Finishing the previous binding can leave no more charged work before exhaustion.
-		if (state->budget.DeadlineReached()) {
+		if (!state->mandatory && state->budget.DeadlineReached()) {
 			return MemoBindingResult::BUDGET_EXHAUSTED;
 		}
 		if (state->exhausted) {
 			return MemoBindingResult::EXHAUSTED;
 		}
-		if (state->budget.IsExhausted()) {
+		if (state->Stopped()) {
 			return MemoBindingResult::BUDGET_EXHAUSTED;
 		}
 		if (!state->pending_binding) {
 			if (!state->Advance(*state->root)) {
-				if (state->budget.IsExhausted()) {
+				if (state->Stopped()) {
 					return MemoBindingResult::BUDGET_EXHAUSTED;
 				}
 				state->exhausted = true;

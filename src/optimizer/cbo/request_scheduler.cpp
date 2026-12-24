@@ -60,19 +60,8 @@ SearchCandidateBatch RequestScheduler::Prepare(GroupId group, GroupExpressionId 
 				candidate->op = physical->op;
 			}
 		} else {
-			auto expression = physical->origin;
-			auto rule = query.registry.FindImplementation(physical->implementation);
-			if (!rule || !rule->native) {
-				throw InternalException("Foreign native implementation template");
-			}
-			auto implementation = *rule->native;
-			auto alternatives = rules.Implementations(expression, work);
-			if (std::find(alternatives.begin(), alternatives.end(), implementation) == alternatives.end()) {
-				throw InternalException("Foreign native implementation template");
-			}
-			candidate =
-			    expressions.Build(expression, implementation, required, environment, work, physical->implementation,
-			                      progress ? &progress->request : nullptr, physical_expression);
+			candidate = expressions.Build(*physical, query.memo.GetChildGroups(physical_expression), required,
+			                              environment, work, progress ? &progress->request : nullptr);
 		}
 		if (candidate) {
 			if (physical) {

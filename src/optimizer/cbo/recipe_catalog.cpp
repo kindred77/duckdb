@@ -8,7 +8,7 @@ shared_ptr<const NativeCandidateParameters>
 RecipeCatalog::FreezeCandidateParameters(GroupExpressionId expression, NativePhysicalImplementation implementation,
                                          const OrderSpec &order, idx_t estimated_cardinality,
                                          shared_ptr<const cbo::FamilyParameters> program, PhysicalOperatorId family,
-                                         shared_ptr<const PhysicalOperator> publication) {
+                                         shared_ptr<const PhysicalOperator> definition) {
 	if (registered_implementations >= 100000) {
 		throw InvalidInputException("Native physical implementation limit exceeded");
 	}
@@ -16,16 +16,19 @@ RecipeCatalog::FreezeCandidateParameters(GroupExpressionId expression, NativePhy
 	const auto registration_version = query.GetVersion();
 	auto parameters = make_shared_ptr<const NativeCandidateParameters>(NativeRegistration {
 	    ImplementationId(registered_implementations), expression, implementation, family, order, estimated_cardinality,
-	    registration_version, version.first, version.second, std::move(program), std::move(publication)});
+	    registration_version, version.first, version.second, std::move(program), std::move(definition)});
 	registered_implementations++;
 	return parameters;
 }
 
-shared_ptr<const NativeCandidateParameters>
-RecipeCatalog::Register(GroupExpressionId expression, NativePhysicalImplementation implementation,
-                        const OrderSpec &order, idx_t estimated_cardinality, NativeCandidateWork &work,
-                        shared_ptr<const cbo::FamilyParameters> &&program, PhysicalOperatorId family,
-                        optional_ptr<RegistrationProgress> progress) {
+shared_ptr<const NativeCandidateParameters> RecipeCatalog::Register(
+    GroupExpressionId expression, NativePhysicalImplementation implementation, const OrderSpec &order,
+    idx_t estimated_cardinality, NativeCandidateWork &work, shared_ptr<const cbo::FamilyParameters> &&program,
+    const shared_ptr<const PhysicalOperator> &definition, optional_ptr<RegistrationProgress> progress) {
+	if (!definition) {
+		throw InternalException("Missing physical definition during parameter registration");
+	}
+	const auto family = definition->family;
 	RegistrationProgress scratch;
 	auto &cursor = progress ? *progress : scratch;
 	auto &hash = cursor.hash;
@@ -33,7 +36,7 @@ RecipeCatalog::Register(GroupExpressionId expression, NativePhysicalImplementati
 		hash = CombineHash(Hash(expression.index), Hash(query.memo.GetVersion()));
 		hash = CombineHash(hash, Hash(estimated_cardinality));
 		hash = CombineHash(hash, Hash(static_cast<uint8_t>(implementation)));
-		hash = CombineHash(hash, Hash(family.index));
+		hash = CombineHash(hash, definition->HashValue());
 	}
 	for (; cursor.key < order.keys.size(); cursor.key++) {
 		auto &key = order.keys[cursor.key];
@@ -55,14 +58,15 @@ RecipeCatalog::Register(GroupExpressionId expression, NativePhysicalImplementati
 			if (existing->expression == expression && existing->implementation == implementation &&
 			    existing->physical_operator == family && existing->memo_version == query.memo.GetVersion() &&
 			    existing->memo_revision == query.memo.GetRevision() && existing->enforced_order == order &&
-			    existing->estimated_cardinality == estimated_cardinality) {
+			    existing->estimated_cardinality == estimated_cardinality &&
+			    (existing->definition == definition || existing->definition->Matches(*definition))) {
 				return existing;
 			}
 		}
 	}
 	work.Step();
-	auto parameters =
-	    FreezeCandidateParameters(expression, implementation, order, estimated_cardinality, std::move(program), family);
+	auto parameters = FreezeCandidateParameters(expression, implementation, order, estimated_cardinality,
+	                                            std::move(program), family, definition);
 	if (reusable) {
 		reusable_parameters[bucket].push_back(parameters);
 	}

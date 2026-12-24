@@ -31,7 +31,7 @@ struct NativeRegistration {
 	idx_t memo_version;
 	idx_t memo_revision;
 	shared_ptr<const cbo::FamilyParameters> parameters;
-	shared_ptr<const cbo::PhysicalOperator> publication;
+	shared_ptr<const cbo::PhysicalOperator> definition;
 };
 struct NativeCandidateParameters final : NativeRegistration, cbo::TypedPhysicalBinding<NativeCandidateParameters> {
 	explicit NativeCandidateParameters(NativeRegistration registration) : NativeRegistration(std::move(registration)) {

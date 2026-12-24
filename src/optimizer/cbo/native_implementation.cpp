@@ -119,9 +119,9 @@ const char *NativeAdmission::Rejection(const LogicalOperator &op, NativePhysical
 				break;
 			}
 		}
-		if (auto rule = DefaultImplementationRules().FindImplementation(NativeFamily(implementation))) {
-			if (rule->reject) {
-				return rule->reject(op, child_count);
+		if (auto family = DefaultImplementationRules().FindFamily(NativeFamily(implementation))) {
+			if (family->native && family->native->reject) {
+				return family->native->reject(op, child_count);
 			}
 		}
 		return "Unknown native physical implementation";

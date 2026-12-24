@@ -34,6 +34,10 @@ struct RuleId : public TypedIndex<RuleId> {
 	using TypedIndex::TypedIndex;
 };
 
+namespace cbo {
+enum class TransformId : idx_t;
+}
+
 struct ExpressionOrigin {
 	RuleId rule;
 	GroupExpressionId source;
@@ -43,6 +47,8 @@ struct ExpressionOrigin {
 //! An implementation template, independent of estimated costs and frozen construction recipes.
 struct PhysicalExpressionDescriptor {
 	GroupExpressionId origin;
+	//! Diagnostic provenance. Equivalent results keep the first transform that inserted them.
+	optional<cbo::TransformId> source_transform;
 	PhysicalOperatorId implementation;
 	idx_t implementation_version = 0;
 	OptimizationLevel optimization_level = OptimizationLevel::LOW;

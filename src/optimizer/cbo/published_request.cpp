@@ -17,7 +17,7 @@ public:
 		FinalizedCandidate fixed;
 		BindNativeParameters(fixed, parameters);
 		fixed.properties = output;
-		const auto &definition = *parameters->publication;
+		const auto &definition = *parameters->definition;
 		fixed.cost = owner.PrepareLocalInput(definition);
 		vector<reference<const DerivedProperties>> inputs;
 		for (const auto &child : owner.children) {
@@ -37,14 +37,15 @@ SearchCandidate PublishedRequest::PreparePublication(const PhysicalExpressionDes
 	const auto &op = *descriptor.op->TryCast<cbo::PublishedOperator>();
 	const auto group = query.memo.GetExpressionGroup(descriptor.origin);
 	auto inputs = op.Inputs(query.memo, descriptor.origin);
-	const auto rule = query.registry.FindImplementation(descriptor.implementation);
-	if (!rule || rule->publication != op.snapshot) {
+	const auto family = query.registry.FindFamily(descriptor.implementation);
+	if (!family || family->publication != op.snapshot) {
 		throw InternalException("Foreign published implementation snapshot");
 	}
 	requirements.AppendColumns(group, work, layout.columns);
 	requirements.PrepareChildRequests(inputs, layout, work);
 	SearchCandidate result;
 	result.expression = descriptor.origin;
+	result.source_transform = descriptor.source_transform;
 	result.physical_operator = descriptor.implementation;
 	result.op = descriptor.op;
 	result.executable = true;

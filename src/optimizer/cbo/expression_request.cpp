@@ -15,12 +15,23 @@ CostRelation ExpressionRequest::RepresentativeRelation(GroupId group) {
 	// Slot remapping does not change cardinality, total width or variable-width status.
 	return EstimateRelation(query.statistics.GetExpressionEstimate(query.memo.GetRepresentativeExpressionId(group)));
 }
-optional<SearchCandidate> ExpressionRequest::Build(GroupExpressionId expression,
-                                                   NativePhysicalImplementation implementation,
-                                                   const RequiredProperties &required,
+optional<SearchCandidate> ExpressionRequest::Build(const PhysicalExpressionDescriptor &physical,
+                                                   const vector<GroupId> &children, const RequiredProperties &required,
                                                    const SearchEnvironment &environment, NativeCandidateWork &work,
-                                                   PhysicalOperatorId requested_family,
-                                                   optional_ptr<RequestProgress> resume, GroupExpressionId physical) {
+                                                   optional_ptr<RequestProgress> resume) {
+	const auto expression = physical.origin;
+	const auto &definition = physical.op;
+	auto family = query.registry.FindFamily(physical.implementation);
+	if (!family || !family->native || !definition || definition->family != physical.implementation ||
+	    physical.implementation_version != query.GetVersion() ||
+	    !definition->HasOrigin(query.memo.GetLogicalExpressionIdentity(expression),
+	                           query.memo.GetOperatorSnapshot(expression))) {
+		throw InternalException("Foreign native implementation template");
+	}
+	const auto implementation = family->native->implementation;
+	if (!definition->Available(environment, query.statistics.HasRecursiveCTE())) {
+		return nullopt;
+	}
 	if (resume && resume->completion) {
 		return builder.CompleteCandidate(*resume->completion, implementation, required, environment, work,
 		                                 resume->slots.walk);
@@ -36,40 +47,6 @@ optional<SearchCandidate> ExpressionRequest::Build(GroupExpressionId expression,
 	const auto version = query.GetMemoVersion();
 	const auto &snapshot = query.memo.GetOperatorSnapshot(expression);
 	const auto &op = snapshot.GetOperator();
-	ImplementationTemplate seed;
-	auto available = [&](const cbo::ImplementationRule &rule) {
-		return !rule.available || rule.available(query.metadata, environment);
-	};
-	if (!physical.IsValid()) {
-		if (!requested_family.IsValid()) {
-			for (auto entry : query.registry.ImplementationCandidates(
-			         query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
-				const auto &rule = entry.get();
-				if (!rule.publication && *rule.native == implementation && available(rule)) {
-					requested_family = rule.family;
-					break;
-				}
-			}
-			if (!requested_family.IsValid()) {
-				return nullopt;
-			}
-		}
-		auto rule = query.registry.FindImplementation(requested_family);
-		if (!rule || !available(*rule)) {
-			return nullopt;
-		}
-		seed = rule->Select(query.memo, expression, requested_family);
-	} else {
-		auto rule = query.registry.FindImplementation(query.memo.GetPhysicalExpression(physical).implementation);
-		if (!rule || !available(*rule)) {
-			return nullopt;
-		}
-	}
-	const auto &children = physical.IsValid() ? query.memo.GetChildGroups(physical) : seed.children;
-	auto definition = physical.IsValid() ? query.memo.GetPhysicalExpression(physical).op : seed.physical.op;
-	if (!definition) {
-		throw InternalException("Missing native physical definition");
-	}
 	auto properties = cbo::SingleHostProperties({});
 	if (!definition->AcceptsArity(children.size())) {
 		throw InternalException("Invalid native physical input count");
@@ -99,6 +76,7 @@ optional<SearchCandidate> ExpressionRequest::Build(GroupExpressionId expression,
 	}
 	SearchCandidate result;
 	result.physical_operator = definition->family;
+	result.source_transform = physical.source_transform;
 	result.expression = expression;
 	result.op = definition;
 	result.children = children;

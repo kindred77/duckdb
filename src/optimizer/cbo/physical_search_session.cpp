@@ -21,7 +21,7 @@ struct PhysicalSearchSession::State {
 	cbo::OrderEnforcer enforcer {query, inputs, builder};
 	cbo::PublishedRequest published {query, inputs, recipes};
 	cbo::SeedPlanner seeds {query, inputs, rules, expressions, enforcer};
-	cbo::RequestScheduler scheduler {query, inputs, rules, expressions, enforcer, published};
+	cbo::RequestScheduler scheduler {query, inputs, expressions, enforcer, published};
 };
 PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo &memo,
                                              NativeStatisticsProvider &statistics)

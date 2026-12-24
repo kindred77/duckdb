@@ -18,7 +18,7 @@ public:
 		    !node.op->AcceptsArity(node.children.size()) || !node.op->TryCast<PublishedOperator>()) {
 			throw InternalException("Changed published physical operator before sealing");
 		}
-		const auto &pattern = node.op->TryCast<cbo::PublishedOperator>()->snapshot->pattern;
+		const auto &pattern = node.op->TryCast<cbo::PublishedOperator>()->pattern;
 		if (pattern.size() != binding.covered.size() + 1) {
 			throw InternalException("Changed published physical coverage");
 		}

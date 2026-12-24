@@ -145,6 +145,10 @@ public:
 		}
 	}
 
+	bool HasOrigin(idx_t member, const NativeOperatorSnapshot &snapshot) const override {
+		return identity == member && semantics.get() == &snapshot;
+	}
+
 	bool Equals(const NativeRelationalOperator &other) const {
 		if (identity != other.identity) {
 			return false;

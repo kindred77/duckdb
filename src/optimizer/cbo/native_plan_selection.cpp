@@ -226,11 +226,14 @@ private:
 			if (physical_children.size() != 1 || memo.ResolveGroup(physical_children[0]) != plan.key.group) {
 				throw InternalException("Native enforcer has invalid physical Memo children");
 			}
-		} else if (recipe.publication) {
-			if (recipe.publication != physical.op || !physical.op->TryCast<cbo::PublishedOperator>() ||
+		} else if (recipe.implementation == NativePhysicalImplementation::PUBLISHED) {
+			if (recipe.definition != physical.op || !physical.op->TryCast<cbo::PublishedOperator>() ||
 			    physical_children != physical.op->TryCast<cbo::PublishedOperator>()->Inputs(memo, plan.expression)) {
 				throw InternalException("Changed physical publication or coverage");
 			}
+		} else if (!recipe.definition ||
+		           (recipe.definition != physical.op && !recipe.definition->Matches(*physical.op))) {
+			throw InternalException("Native selection has different physical operator parameters");
 		} else if (physical_children != memo.GetChildGroups(plan.expression)) {
 			throw InternalException("Native selection has different physical Memo children");
 		}
@@ -266,8 +269,8 @@ private:
 		if (!plan.enforcer) {
 			NativeBinding(*result).local_operator =
 			    memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
-			if (recipe.publication) {
-				const auto &path = recipe.publication->TryCast<cbo::PublishedOperator>()->path;
+			if (recipe.implementation == NativePhysicalImplementation::PUBLISHED) {
+				const auto &path = recipe.definition->TryCast<cbo::PublishedOperator>()->path;
 				for (idx_t i = 1; i < path.size(); i++) {
 					budget.RecordMandatoryWork();
 					NativeBinding(*result).covered.push_back(

@@ -839,6 +839,7 @@ struct SearchEngine::State {
 		ValidateCandidate(context, candidate);
 		PhysicalExpressionDescriptor physical;
 		physical.origin = candidate.expression;
+		physical.source_transform = candidate.source_transform;
 		physical.implementation = candidate.physical_operator;
 		physical.op = candidate.op;
 		physical.implementation_version = context.key.implementations;

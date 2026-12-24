@@ -102,7 +102,7 @@ public:
 	NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
 	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
 	NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern, SearchBudget &budget,
-	                    idx_t maximum_depth = 1000, ReadCallback on_read = {});
+	                    idx_t maximum_depth = 1000, ReadCallback on_read = {}, bool mandatory = false);
 	~NativeBindingCursor();
 	NativeBindingCursor(const NativeBindingCursor &) = delete;
 	NativeBindingCursor &operator=(const NativeBindingCursor &) = delete;

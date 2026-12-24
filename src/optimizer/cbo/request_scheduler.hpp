@@ -10,7 +10,6 @@ namespace cbo {
 struct RequestScheduler {
 	SearchSnapshot &query;
 	InputRequirements &inputs;
-	ImplementationMatcher &rules;
 	ExpressionRequest &expressions;
 	OrderEnforcer &enforcer;
 	PublishedRequest &published;

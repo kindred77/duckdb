@@ -5,6 +5,8 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
 #include "duckdb/optimizer/cbo/exploration_publication.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
@@ -71,6 +73,58 @@ public:
 
 private:
 	double price;
+};
+
+class BoundProduct final : public cbo::SnapshotOperator<BoundProduct, LogicalCrossProduct> {
+public:
+	BoundProduct(PhysicalOperatorId family, const Memo &memo, const MemoBinding &binding, bool discounted)
+	    : SnapshotOperator(family, memo.GetLogicalExpressionIdentity(binding.expression),
+	                       memo.GetOperatorSnapshotOwner(binding.expression)),
+	      lhs(binding.children.at(0).expression), rhs(binding.children.at(1).expression), discounted(discounted),
+	      model(discounted ? 0.01 : 1e6) {
+	}
+	const GroupExpressionId lhs, rhs;
+	const bool discounted;
+	const ProductQuote model;
+	bool Equals(const BoundProduct &other) const {
+		return lhs == other.lhs && rhs == other.rhs && discounted == other.discounted &&
+		       SnapshotOperator::Equals(other);
+	}
+	hash_t HashParameters() const override {
+		auto hash = CombineHash(SnapshotOperator::HashParameters(), Hash(lhs.index));
+		return CombineHash(CombineHash(hash, Hash(rhs.index)), Hash(discounted));
+	}
+	bool AcceptsArity(idx_t arity) const override {
+		return arity == 2;
+	}
+	bool RequiresOriginalInputs() const override {
+		return true;
+	}
+	cbo::OutputLayout Layout() const override {
+		return cbo::OutputLayout::Concatenate();
+	}
+	cbo::InputRole Role(idx_t slot) const override {
+		return slot ? cbo::InputRole::BUILD : cbo::InputRole::PROBE;
+	}
+	cbo::SourceBehavior Sources() const override {
+		return cbo::SourceBehavior::PROBE;
+	}
+	cbo::SourceContract SourceProperties() const override {
+		return cbo::SourceContract::Forward(cbo::SourceRouting::PROBE);
+	}
+	void ConfigureCost(CostInput &input) const override {
+		input.operation = CostOperation::NESTED_LOOP_JOIN;
+		input.variable_state = true;
+	}
+	shared_ptr<const cbo::CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
+		return cbo::CrossProductCost(scalar);
+	}
+	optional_ptr<const cbo::LocalCostModel> CostModel() const override {
+		return model;
+	}
+	optional_ptr<const cbo::ExecutionMapping> Mapping() const override {
+		return cbo::CrossProductMapping();
+	}
 };
 
 struct ProductCatalog {
@@ -148,6 +202,103 @@ cbo::PhysicalPublication ProductSnapshot(const shared_ptr<ProductCatalog> &catal
 }
 } // namespace
 
+TEST_CASE("CBO executes the second output of a concrete multi-binding transform",
+          "[cbo][cbo_shared_family][cbo_binary_publication][cbo_binding_execution]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const string sql =
+	    "SELECT a.i,b.j FROM (SELECT i FROM range(100) t(i)) a CROSS JOIN (SELECT j FROM range(2) t(j)) b";
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	auto source = memo.GetRepresentativeExpressionId(group);
+	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalCrossProduct::TYPE);
+	auto inputs = memo.GetChildGroups(source);
+	auto append = [&](idx_t slot, idx_t table) {
+		auto input = memo.GetRepresentativeExpressionId(inputs[slot]);
+		auto plan = memo.CopyRepresentativePlan(input);
+		REQUIRE(plan->type == LogicalProjection::TYPE);
+		plan->Cast<LogicalProjection>().table_index = TableIndex(table);
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(plan)).snapshot;
+		return memo.InsertEquivalentExpression(inputs[slot], std::move(snapshot), memo.GetChildGroups(input))
+		    .expression;
+	};
+	append(0, 1001);
+	append(1, 1002);
+	append(1, 1003);
+	NativeRuleRegistry registry;
+	idx_t emitted = 0;
+	for (auto rule : DefaultImplementationRules().Implementations()) {
+		if (rule.name == "CrossToProduct") {
+			auto child =
+			    MemoPattern::CreateOperatorPattern(LogicalProjection::TYPE, {MemoPattern::CreateGroupPattern()});
+			rule.pattern = MemoPattern::CreateOperatorPattern(LogicalCrossProduct::TYPE, {child, child});
+			rule.generate = [family = rule.family, &emitted](const Memo &memo, const MemoBinding &binding,
+			                                                 idx_t position) -> cbo::ImplementationResult {
+				++emitted;
+				ImplementationTemplate entry;
+				entry.children = memo.GetChildGroups(binding.expression);
+				entry.physical.op = make_shared_ptr<BoundProduct>(family, memo, binding, position == 1);
+				return {std::move(entry), position < 2};
+			};
+		}
+		registry.RegisterImplementation(std::move(rule));
+	}
+	registry.Freeze();
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	auto batch = provider.GetImplementationTemplates(source, budget);
+	REQUIRE(batch.complete);
+	CHECK(emitted == 18);
+	REQUIRE(batch.expressions.size() == 18);
+	for (const auto &entry : batch.expressions) {
+		REQUIRE(memo.InsertPhysicalExpression(entry.physical, entry.children));
+	}
+	CHECK(memo.GetGroupExpressions(group).size() == 13);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	const auto &product = *result.best->children.at(0);
+	const auto &winner = memo.GetPhysicalExpression(product.physical_expression);
+	auto selected = winner.op->TryCast<BoundProduct>();
+	REQUIRE(selected);
+	REQUIRE(selected->discounted);
+	CHECK(product.cost.total == Approx(product.cost.child_cost + 2.0 + 16.0 / 4096));
+	auto wrong = product;
+	wrong.physical_expression = *memo.NextImplementation(source);
+	REQUIRE(wrong.physical_expression != product.physical_expression);
+	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, group, wrong, provider, budget, *planner.binder),
+	                    Catch::Contains("different physical operator parameters"));
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
+	auto sealed = NativePlanSelection::Seal(*con.context, {std::move(tree)});
+	owner.physical_plan = CBOPlanTranslator::Translate(*con.context, std::move(sealed));
+	owner.properties.always_require_rebind = false;
+	con.Commit();
+	auto rows = prepared->Execute();
+	REQUIRE_NO_FAIL(*rows);
+	REQUIRE(rows->Collection().Count() == 200);
+	vector<bool> seen(200);
+	for (idx_t row = 0; row < 200; ++row) {
+		auto lhs = rows->Collection().GetValue(0, row).GetValue<int64_t>();
+		auto rhs = rows->Collection().GetValue(1, row).GetValue<int64_t>();
+		REQUIRE((lhs >= 0 && lhs < 100 && rhs >= 0 && rhs < 2));
+		REQUIRE_FALSE(seen[2 * lhs + rhs]);
+		seen[2 * lhs + rhs] = true;
+	}
+}
+
 TEST_CASE("CBO published candidates honor the stage during generation and reuse",
           "[cbo][cbo_transform_publication][cbo_binary_publication]") {
 	DuckDB db(nullptr);
@@ -191,6 +342,90 @@ TEST_CASE("CBO published candidates honor the stage during generation and reuse"
 	con.Rollback();
 }
 
+TEST_CASE("CBO published transforms share one family and retain the first successful provenance",
+          "[cbo][cbo_shared_family][cbo_binary_publication]") {
+	const bool reject = GENERATE(false, true);
+	CAPTURE(reject);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto catalog = make_shared_ptr<ProductCatalog>();
+	auto snapshot = ProductSnapshot(catalog, 1, true);
+	auto visited = make_shared_ptr<vector<string>>();
+	auto supported = snapshot.supports;
+	snapshot.supports = [supported, visited, reject](const vector<reference<const LogicalOperator>> &ops) {
+		visited->push_back("product");
+		return !reject && supported(ops);
+	};
+	snapshot.implementations.push_back(
+	    {"second", snapshot.pattern, [supported, visited](const vector<reference<const LogicalOperator>> &ops) {
+		     visited->push_back("second");
+		     return supported(ops);
+	     }});
+	cbo::PublicationSnapshot::Replace(*con.context, {snapshot});
+	auto captured = cbo::PublicationSnapshot::Capture(*con.context);
+	REQUIRE(captured);
+	auto conflict = snapshot;
+	conflict.name = "conflicting";
+	conflict.implementations.clear();
+	REQUIRE_THROWS_WITH(cbo::PublicationSnapshot::Replace(*con.context, {snapshot, conflict}),
+	                    Catch::Contains("Conflicting physical family"));
+	REQUIRE(cbo::PublicationSnapshot::Capture(*con.context) == captured);
+	cbo::PublicationSnapshot::Replace(*con.context, {});
+	con.BeginTransaction();
+	NativeRuleRegistry registry;
+	RegisterNativeImplementationRules(registry);
+	captured->Register(registry);
+	registry.Freeze();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.i,b.j FROM range(100) a(i) CROSS JOIN range(2) b(j)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	ImplementationTemplateCursor cursor;
+	bool done = false;
+	for (idx_t i = 0; i < 128 && !done; ++i) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		done = provider.AppendImplementationTemplates(expression, budget, cursor);
+		CHECK(scope.IsSearchStopped() == !done);
+	}
+	REQUIRE(done);
+	CHECK(*visited == vector<string> {"product", "second"});
+	REQUIRE(cursor.expressions.size() == (reject ? 3 : 5));
+	const auto first = cursor.expressions.at(1).physical.source_transform;
+	REQUIRE(first);
+	vector<GroupExpressionId> members;
+	for (idx_t i = 1; i < cursor.expressions.size(); ++i) {
+		auto &entry = cursor.expressions[i];
+		REQUIRE(entry.physical.source_transform);
+		CHECK((entry.physical.source_transform == first) == (i <= 2));
+		auto inserted = memo.InsertPhysicalExpression(entry.physical, entry.children);
+		REQUIRE(inserted);
+		if (i <= 2) {
+			members.push_back(inserted->expression);
+		} else {
+			CHECK(inserted->expression == members.at(i - 3));
+		}
+		CHECK(memo.GetPhysicalExpression(inserted->expression).source_transform == first);
+	}
+	REQUIRE(members[0] != members[1]);
+	REQUIRE(memo.NextImplementation(expression) == members[0]);
+	REQUIRE(memo.NextImplementation(expression, members[0]) == members[1]);
+	CHECK_FALSE(memo.NextImplementation(expression, members[1]));
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	for (auto id : members) {
+		CHECK(provider.PrepareCandidate(id, required, {}, budget).candidates.size() == 1);
+	}
+	CHECK(visited->size() == 2);
+	con.Rollback();
+}
+
 TEST_CASE("CBO SQL exploration and implementation releases have independent lifetimes",
           "[cbo][cbo_transform_publication][cbo_binary_publication]") {
 	DuckDB db(nullptr);
@@ -212,7 +447,12 @@ TEST_CASE("CBO SQL exploration and implementation releases have independent life
 	auto review = [](const cbo::ExplorationPublication &entry) {
 		return entry.evidence == 99;
 	};
-	cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(catalog, 1, true)});
+	auto snapshot = ProductSnapshot(catalog, 1, true);
+	snapshot.implementations.push_back({"second", snapshot.pattern, snapshot.supports});
+	snapshot.supports = [](const vector<reference<const LogicalOperator>> &) {
+		return false;
+	};
+	cbo::PublicationSnapshot::Replace(*con.context, {snapshot});
 	cbo::ExplorationPublication::Replace(*con.context, {{"binary_test", 1, 99, rule}}, review);
 	REQUIRE_NO_FAIL(con.Query(sql));
 	REQUIRE(*visits > 0);

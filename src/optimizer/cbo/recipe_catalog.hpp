@@ -23,11 +23,12 @@ public:
 	FreezeCandidateParameters(GroupExpressionId expression, NativePhysicalImplementation implementation,
 	                          const OrderSpec &order, idx_t estimated_cardinality,
 	                          shared_ptr<const cbo::FamilyParameters> program, PhysicalOperatorId family,
-	                          shared_ptr<const PhysicalOperator> publication = nullptr);
+	                          shared_ptr<const PhysicalOperator> definition);
 	shared_ptr<const NativeCandidateParameters>
 	Register(GroupExpressionId expression, NativePhysicalImplementation implementation, const OrderSpec &order,
 	         idx_t estimated_cardinality, NativeCandidateWork &work, shared_ptr<const cbo::FamilyParameters> &&program,
-	         PhysicalOperatorId family, optional_ptr<RegistrationProgress> progress = nullptr);
+	         const shared_ptr<const PhysicalOperator> &definition,
+	         optional_ptr<RegistrationProgress> progress = nullptr);
 	const NativeCandidateParameters &ValidateParameters(const shared_ptr<const NativeCandidateParameters> &parameters,
 	                                                    ImplementationId implementation) const;
 	const NativeCandidateParameters &Parameters(const CostContext &selected) const;

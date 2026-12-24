@@ -34,6 +34,10 @@ public:
 		return semantics->GetOperator().template Cast<LOGICAL>();
 	}
 
+	bool HasOrigin(idx_t member, const NativeOperatorSnapshot &snapshot) const override {
+		return identity == member && semantics.get() == &snapshot;
+	}
+
 	bool Equals(const OP &other) const {
 		return identity == other.identity &&
 		       (semantics == other.semantics || semantics->MatchesParameters(*other.semantics));

@@ -26,10 +26,10 @@ SearchCandidate RecipeBuilder::CompleteCandidate(PendingRecipe &cursor, NativePh
 	auto &result = cursor.candidate;
 	const auto expression = result.expression;
 	if (!result.parameters) {
-		BindNativeParameters(result, recipes.Register(expression, implementation,
-		                                              result.enforcer ? required.order : OrderSpec(),
-		                                              cursor.estimated_rows, work, std::move(cursor.program),
-		                                              result.physical_operator, cursor.registration));
+		BindNativeParameters(result,
+		                     recipes.Register(expression, implementation,
+		                                      result.enforcer ? required.order : OrderSpec(), cursor.estimated_rows,
+		                                      work, std::move(cursor.program), result.op, cursor.registration));
 	}
 	if (!cursor.cost_ready) {
 		cost.FinalizePlanCost(result, implementation, double(cursor.expression_count), environment, work,

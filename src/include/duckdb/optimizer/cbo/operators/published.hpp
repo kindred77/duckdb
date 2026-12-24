@@ -30,20 +30,32 @@ struct PublishedMatch {
 	idx_t version_index;
 	vector<GroupExpressionId> path;
 	vector<shared_ptr<const NativeOperatorSnapshot>> semantics;
+	idx_t transform_index;
+};
+
+struct PublishedImplementation {
+	string name;
+	vector<LogicalOperatorType> pattern;
+	std::function<bool(const vector<reference<const LogicalOperator>> &)> supports;
 };
 
 //! A snapshot is copied into the query registry. Only the binding callback may check revocation.
-struct PhysicalPublication {
+struct PhysicalPublication : PublishedImplementation {
 	//! The legacy uint8_t implementation and alternate bit occupy the first 512 IDs.
 	static constexpr idx_t FIRST_FAMILY = 512;
 	string provider;
-	string name;
 	PhysicalOperatorId family;
 	idx_t generation = 0;
 	idx_t abi = 0;
 	optional<set<idx_t>> stages;
-	vector<LogicalOperatorType> pattern;
-	std::function<bool(const vector<reference<const LogicalOperator>> &)> supports;
+	//! Each approved transform targets this exact family, ABI, request policy and version set.
+	vector<PublishedImplementation> implementations;
+	const PublishedImplementation &Transform(idx_t index) const {
+		if (index == 0) {
+			return *this;
+		}
+		return implementations.at(index - 1);
+	}
 	vector<PublishedVersion> versions;
 	const vector<InputConsumption> &Inputs() const {
 		return inputs;
@@ -91,9 +103,8 @@ public:
 	explicit PublishedOperator(PublishedMatch match)
 	    : TypedPhysicalOperator(match.publication->family), snapshot(std::move(match.publication)),
 	      version(snapshot->versions.at(match.version_index)), path(std::move(match.path)),
-	      semantics(std::move(match.semantics)) {
-		if (path.empty() || path.size() != semantics.size() || path.size() != snapshot->pattern.size() ||
-		    !version.model) {
+	      pattern(snapshot->Transform(match.transform_index).pattern), semantics(std::move(match.semantics)) {
+		if (path.empty() || path.size() != semantics.size() || path.size() != pattern.size() || !version.model) {
 			throw InvalidInputException("Incomplete published operator");
 		}
 	}
@@ -125,10 +136,9 @@ public:
 	}
 
 	bool Equals(const PublishedOperator &other) const {
-		if (snapshot->provider != other.snapshot->provider || snapshot->name != other.snapshot->name ||
-		    snapshot->Inputs() != other.snapshot->Inputs() || snapshot->generation != other.snapshot->generation ||
-		    version.version != other.version.version || version.abi != other.version.abi ||
-		    version.evidence != other.version.evidence || path != other.path) {
+		if (snapshot != other.snapshot || pattern != other.pattern || snapshot->Inputs() != other.snapshot->Inputs() ||
+		    snapshot->generation != other.snapshot->generation || version.version != other.version.version ||
+		    version.abi != other.version.abi || version.evidence != other.version.evidence || path != other.path) {
 			return false;
 		}
 		for (idx_t i = 0; i < semantics.size(); i++) {
@@ -152,6 +162,7 @@ public:
 	const shared_ptr<const PhysicalPublication> snapshot;
 	const PublishedVersion &version;
 	const vector<GroupExpressionId> path;
+	const vector<LogicalOperatorType> &pattern;
 
 private:
 	const vector<shared_ptr<const NativeOperatorSnapshot>> semantics;

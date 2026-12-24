@@ -169,6 +169,9 @@ public:
 	                                           const vector<PhysicalSourceCapabilities> &children,
 	                                           NativeCandidateWork &work) const override;
 	void EnumerateSources(SourceRequests &requests) const override;
+	bool IsSeedVariant() const override {
+		return ordered;
+	}
 	bool RequiresAlternativeSeed() const override {
 		return true;
 	}

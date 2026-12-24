@@ -367,11 +367,72 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
 	idx_t matches = 0;
 	for (const auto &rule : registry.Implementations()) {
 		if (rule.family == alternative.physical.implementation) {
-			REQUIRE_THROWS(rule.Select(memo, child, rule.family));
+			REQUIRE_FALSE(
+			    rule.Matches(memo.GetOperatorSnapshot(child).GetOperator(), memo.GetChildGroups(child).size()));
 			matches++;
 		}
 	}
 	REQUIRE(matches == 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO validates each native transform result before publishing its batch",
+          "[cbo][cbo_physical_memo][cbo_rule_batches]") {
+	enum class Fault { FAMILY, ORIGIN, INPUT, ENFORCER, VERSION, SOURCE };
+	auto fault = GENERATE(Fault::FAMILY, Fault::ORIGIN, Fault::INPUT, Fault::ENFORCER, Fault::VERSION, Fault::SOURCE);
+	CAPTURE(fault);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = BindCandidateQuery(con, memo, "SELECT 42");
+	auto source = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	for (auto rule : DefaultImplementationRules().Implementations()) {
+		if (rule.native != NativePhysicalImplementation::PROJECTION) {
+			continue;
+		}
+		rule.generate = [build = rule.generate, fault](const Memo &memo, const MemoBinding &binding, idx_t position) {
+			auto result = build(memo, binding, position);
+			result.more = position == 0;
+			if (!position) {
+				return result;
+			}
+			auto &physical = result.value->physical;
+			switch (fault) {
+			case Fault::FAMILY:
+			case Fault::ORIGIN: {
+				auto family = fault == Fault::FAMILY ? PhysicalOperatorId(2048) : physical.op->family;
+				auto identity =
+				    memo.GetLogicalExpressionIdentity(binding.expression) + (fault == Fault::ORIGIN ? 1 : 0);
+				physical.op = make_shared_ptr<cbo::PhysicalProjection>(
+				    family, identity, memo.GetOperatorSnapshotOwner(binding.expression));
+				break;
+			}
+			case Fault::INPUT:
+				result.value->children.at(0) = binding.group;
+				break;
+			case Fault::ENFORCER:
+				physical.enforcer = true;
+				break;
+			case Fault::VERSION:
+				physical.implementation_version = 1;
+				break;
+			case Fault::SOURCE:
+				physical.source_transform = cbo::TransformId::GET_TO_SCAN;
+				break;
+			}
+			return result;
+		};
+		registry.RegisterImplementation(std::move(rule));
+	}
+	registry.Freeze();
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	REQUIRE_THROWS_WITH(provider.GetImplementationTemplates(source, budget),
+	                    Catch::Contains("Invalid physical alternative"));
+	CHECK_FALSE(memo.NextImplementation(source));
 	con.Rollback();
 }
 
@@ -420,7 +481,9 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 		shared_ptr<const cbo::PhysicalOperator> duplicate;
 		for (const auto &rule : DefaultImplementationRules().Implementations()) {
 			if (rule.Produces(descriptor.implementation)) {
-				duplicate = rule.Select(memo, descriptor.origin, descriptor.implementation).physical.op;
+				auto result = rule.Next(memo, MemoBinding::BindGroupLeaves(memo, descriptor.origin), 0);
+				REQUIRE(result.value);
+				duplicate = result.value->physical.op;
 				break;
 			}
 		}
@@ -5476,7 +5539,8 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 						REQUIRE(definition);
 						REQUIRE(definition->family == recipe.physical_operator);
 						const auto contract = definition->SourceProperties();
-						if (contract.routing == cbo::SourceRouting::OWN && !recipe.publication &&
+						if (contract.routing == cbo::SourceRouting::OWN &&
+						    recipe.implementation != NativePhysicalImplementation::PUBLISHED &&
 						    recipe.implementation != NativePhysicalImplementation::SAMPLE &&
 						    recipe.implementation != NativePhysicalImplementation::SAMPLE_SCAN &&
 						    recipe.implementation != NativePhysicalImplementation::COLUMN_DATA_SCAN) {
@@ -6140,6 +6204,78 @@ TEST_CASE("Native Window source requests retain the more expensive multiple-sour
 		}
 		config.get_result_collector = nullptr;
 	}
+}
+
+TEST_CASE("CBO same-family SAMPLE transforms keep different request conditions and seed provenance",
+          "[cbo][cbo_shared_family][cbo_sample_candidates]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto group = BindCandidateQuery(con, memo, "SELECT * FROM range(100) t(i) USING SAMPLE 50 PERCENT (bernoulli,42)");
+	auto source = memo.GetRepresentativeExpressionId(group);
+	while (memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		group = memo.GetChildGroups(source).at(0);
+		source = memo.GetRepresentativeExpressionId(group);
+	}
+	REQUIRE(memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_SAMPLE);
+	NativeRuleRegistry registry;
+	for (auto rule : DefaultImplementationRules().Implementations()) {
+		if (rule.name != "SampleToOperator") {
+			registry.RegisterImplementation(std::move(rule));
+			continue;
+		}
+		rule.additional_families.clear();
+		for (bool ordered : {true, false}) {
+			auto copy = rule;
+			if (!ordered) {
+				copy.id = nullopt;
+				copy.name = "ordinary_sample";
+			}
+			copy.generate = [ordered, family = rule.family](const Memo &owner, const MemoBinding &binding,
+			                                                idx_t) -> cbo::ImplementationResult {
+				ImplementationTemplate entry;
+				entry.children = owner.GetChildGroups(binding.expression);
+				entry.physical.op = make_shared_ptr<cbo::PhysicalSample>(
+				    family, owner.GetLogicalExpressionIdentity(binding.expression),
+				    owner.GetOperatorSnapshotOwner(binding.expression), false, ordered);
+				return {std::move(entry), false};
+			};
+			registry.RegisterImplementation(std::move(copy));
+		}
+	}
+	registry.Freeze();
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	auto batch = provider.GetImplementationTemplates(source, budget);
+	REQUIRE(batch.complete);
+	REQUIRE(batch.expressions.size() == 2);
+	const auto &first = batch.expressions[0];
+	const auto &second = batch.expressions[1];
+	REQUIRE(first.physical.implementation == second.physical.implementation);
+	REQUIRE(first.physical.source_transform != second.physical.source_transform);
+	REQUIRE_FALSE(first.physical.op->Matches(*second.physical.op));
+	auto a = memo.InsertPhysicalExpression(first.physical, first.children);
+	auto b = memo.InsertPhysicalExpression(second.physical, second.children);
+	REQUIRE(a);
+	REQUIRE(b);
+	REQUIRE(a->expression != b->expression);
+	CHECK(provider.PrepareCandidate(a->expression, required, {}, budget).candidates.empty());
+	CHECK(provider.PrepareCandidate(b->expression, required, {}, budget).candidates.size() == 1);
+	SearchBudget zero(*con.context, 0);
+	auto seed = provider.GetSeedCandidate(group, required, {}, zero);
+	REQUIRE(seed);
+	CHECK(seed->source_transform == second.physical.source_transform);
+	CHECK(seed->op->Matches(*second.physical.op));
+	CHECK(zero.GetConsumedWork() == 0);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(group, required);
+	REQUIRE(result.best);
+	CHECK(result.best->physical_expression == b->expression);
+	con.Rollback();
 }
 
 TEST_CASE("Native SAMPLE candidates freeze all methods and execute the actual selected roots",

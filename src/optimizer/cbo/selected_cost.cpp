@@ -48,7 +48,7 @@ public:
 			const auto &estimate = result.statistics ? result.statistics->current : owner.statistics;
 			BindNativeParameters(result, recipes.Register(recipe.expression, implementation, recipe.enforced_order,
 			                                              estimate->GetCardinalityForPlan(), work, std::move(program),
-			                                              recipe.physical_operator, cursor.registration));
+			                                              recipe.definition, cursor.registration));
 			return std::move(result);
 		};
 		try {

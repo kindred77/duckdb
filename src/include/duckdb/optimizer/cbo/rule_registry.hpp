@@ -168,6 +168,21 @@ namespace cbo {
 struct CostMetadata;
 struct PhysicalPublication;
 
+//! Shared by all transforms targeting the same native execution and admission contract.
+struct NativeFamilyDefinition {
+	using Rejection = std::function<const char *(const LogicalOperator &, idx_t)>;
+	NativeFamilyDefinition(NativePhysicalImplementation implementation, Rejection reject)
+	    : implementation(implementation), reject(std::move(reject)) {
+	}
+	NativePhysicalImplementation implementation;
+	Rejection reject;
+};
+
+struct PhysicalFamilyDefinition {
+	shared_ptr<const NativeFamilyDefinition> native;
+	shared_ptr<const PhysicalPublication> publication;
+};
+
 struct ImplementationResult {
 	optional<ImplementationTemplate> value;
 	bool more = false;
@@ -187,22 +202,21 @@ struct ImplementationRule : TransformDefinition {
 	}
 
 	shared_ptr<const PhysicalPublication> publication;
+	idx_t publication_transform = 0;
 
 	//! A structural check shared by the implementation rule and plan preflight.
-	using Rejection = std::function<const char *(const LogicalOperator &, idx_t)>;
+	using Rejection = NativeFamilyDefinition::Rejection;
 	using ChildPredicate = std::function<bool(const LogicalOperator &, const LogicalOperator &)>;
 	//! Optional eligibility proofs that require Memo scope or a concrete search environment.
 	std::function<bool(const CostMetadata &, GroupExpressionId, NativeCandidateWork &)> eligible;
-	std::function<bool(const CostMetadata &, const SearchEnvironment &)> available;
 	ChildPredicate first_input;
 	bool any_member = false;
-	Rejection reject;
+	shared_ptr<const NativeFamilyDefinition> definition;
 	//! A standalone guarantee for rewrites that cannot rely on a later Memo match.
 	std::function<bool(const LogicalOperator &, idx_t)> standalone;
 
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
 	ImplementationResult Next(const Memo &memo, const MemoBinding &binding, idx_t position) const;
-	ImplementationTemplate Select(const Memo &memo, GroupExpressionId expression, PhysicalOperatorId requested) const;
 };
 
 } // namespace cbo
@@ -225,7 +239,7 @@ public:
 	void RegisterImplementation(cbo::ImplementationRule rule);
 	bool CanImplement(const LogicalOperator &op) const;
 	void RegisterPublication(cbo::PhysicalPublication snapshot);
-	optional_ptr<const cbo::ImplementationRule> FindImplementation(PhysicalOperatorId family) const;
+	optional_ptr<const cbo::PhysicalFamilyDefinition> FindFamily(PhysicalOperatorId family) const;
 	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;
@@ -245,7 +259,7 @@ private:
 	cbo::TransformSet wildcard;
 	map<LogicalOperatorType, cbo::TransformSet> extensions;
 	vector<NativeRuleDefinition> rules;
-	unordered_map<idx_t, idx_t> family_index;
+	unordered_map<idx_t, cbo::PhysicalFamilyDefinition> families;
 	vector<cbo::ImplementationRule> implementations;
 	bool frozen = false;
 };

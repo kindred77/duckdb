@@ -34,24 +34,12 @@ bool ImplementationMatcher::MatchesInputs(const cbo::ImplementationRule &rule, G
 	return false;
 }
 
-vector<NativePhysicalImplementation> ImplementationMatcher::Implementations(GroupExpressionId expression,
-                                                                            NativeCandidateWork &work) const {
+bool ImplementationMatcher::Eligible(const ImplementationRule &rule, GroupExpressionId expression,
+                                     NativeCandidateWork &work) const {
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
-	const auto &children = query.memo.GetChildGroups(expression);
-	vector<NativePhysicalImplementation> implementations;
-	for (auto entry : query.registry.ImplementationCandidates(op.type)) {
-		const auto &rule = entry.get();
-		if (rule.publication) {
-			continue;
-		}
-		auto kind = *rule.native;
-		if (rule.family == NativeFamily(kind) && query.registry.Compatible(rule, query.memo, expression) &&
-		    rule.Matches(op, children.size()) && MatchesInputs(rule, expression, work) &&
-		    (!rule.eligible || rule.eligible(query.metadata, expression, work))) {
-			implementations.push_back(kind);
-		}
-	}
-	return implementations;
+	return query.registry.Compatible(rule, query.memo, expression) &&
+	       rule.Matches(op, query.memo.GetChildGroups(expression).size()) && MatchesInputs(rule, expression, work) &&
+	       (!rule.eligible || rule.eligible(query.metadata, expression, work));
 }
 
 struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::State {
@@ -69,13 +57,37 @@ struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::St
 	idx_t outputs = 0;
 	idx_t next_result = 0;
 	optional<PublishedMatch> match;
+	optional_ptr<const SeedVisitor> visit;
+	bool accepted = false;
 	bool eligible = false;
 	bool checked = false;
 };
 
+void ImplementationMatcher::VisitSeeds(GroupExpressionId expression, NativeCandidateWork &work,
+                                       const SeedVisitor &visit) {
+	D_ASSERT(work.mandatory);
+	ImplementationTemplateCursor batch;
+	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
+	for (auto entry : query.registry.ImplementationCandidates(op.type)) {
+		const auto &rule = entry.get();
+		if (rule.publication || !Eligible(rule, expression, work)) {
+			continue;
+		}
+		Traversal progress(expression, query.GetVersion(), work.budget, 0);
+		progress.visit = visit;
+		if (!AppendBindings(rule, progress, work, batch)) {
+			throw InternalException("Mandatory implementation stopped before a seed decision");
+		}
+		if (progress.accepted) {
+			return;
+		}
+	}
+}
+
 bool ImplementationMatcher::MatchPublication(const ImplementationRule &definition, Traversal &progress,
                                              NativeCandidateWork &work) {
-	const auto &rule = *definition.publication;
+	const auto &family = *definition.publication;
+	const auto &rule = family.Transform(definition.publication_transform);
 	const auto &binding = *progress.binding;
 	vector<GroupExpressionId> path;
 	vector<shared_ptr<const NativeOperatorSnapshot>> semantics;
@@ -89,7 +101,7 @@ bool ImplementationMatcher::MatchPublication(const ImplementationRule &definitio
 		auto snapshot = query.memo.GetOperatorSnapshotOwner(current);
 		const auto &logical = snapshot->GetOperator();
 		const auto &inputs = query.memo.GetChildGroups(current);
-		if (logical.type != type || inputs.size() != rule.Inputs().size() || logical.HasLocalSideEffects() ||
+		if (logical.type != type || inputs.size() != family.Inputs().size() || logical.HasLocalSideEffects() ||
 		    !step.get().OutputMapping(query.memo).IsIdentity()) {
 			return false;
 		}
@@ -119,7 +131,8 @@ bool ImplementationMatcher::MatchPublication(const ImplementationRule &definitio
 	if (!rule.supports(operators)) {
 		return false;
 	}
-	progress.match = PublishedMatch {definition.publication, 0, std::move(path), std::move(semantics)};
+	progress.match = PublishedMatch {definition.publication, 0, std::move(path), std::move(semantics),
+	                                 definition.publication_transform};
 	return true;
 }
 
@@ -127,7 +140,8 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
                                            NativeCandidateWork &work, ImplementationTemplateCursor &cursor) {
 	const bool traverse = rule.pattern.RequiresTraversal();
 	if (traverse && !progress.bindings) {
-		progress.bindings = make_uniq<NativeBindingCursor>(query.memo, progress.expression, rule.pattern, work.budget);
+		progress.bindings = make_uniq<NativeBindingCursor>(query.memo, progress.expression, rule.pattern, work.budget,
+		                                                   1000, NativeBindingCursor::ReadCallback {}, work.mandatory);
 	}
 
 	for (;;) {
@@ -192,11 +206,19 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
 				ImplementationTemplate result;
 				result.children = op->Inputs(query.memo, progress.expression);
 				result.physical.op = std::move(op);
+				result.physical.source_transform = rule.id;
 				result.physical.origin = progress.expression;
 				result.physical.implementation = rule.family;
 				result.physical.implementation_version = progress.version;
 				cursor.expressions.push_back(std::move(result));
 				++progress.outputs;
+			}
+		}
+		if (progress.visit && !cursor.expressions.empty()) {
+			progress.accepted = (*progress.visit)(cursor.expressions);
+			cursor.ReleaseRule();
+			if (progress.accepted) {
+				return true;
 			}
 		}
 		progress.checked = false;
@@ -229,10 +251,7 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 		for (; progress.next_rule < candidates.size(); ++progress.next_rule) {
 			const auto &rule = candidates[progress.next_rule].get();
 			if (!progress.eligible) {
-				if (!query.registry.Compatible(rule, query.memo, expression) ||
-				    !rule.Matches(op, query.memo.GetChildGroups(expression).size()) ||
-				    !MatchesInputs(rule, expression, work) ||
-				    (rule.eligible && !rule.eligible(query.metadata, expression, work))) {
+				if (!Eligible(rule, expression, work)) {
 					continue;
 				}
 				progress.eligible = true;

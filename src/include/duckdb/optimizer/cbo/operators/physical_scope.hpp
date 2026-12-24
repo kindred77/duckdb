@@ -36,6 +36,13 @@ void CTESourceRequests(SourceRequests &requests, bool materialize);
 template <class LOGICAL, CostOperation OPERATION, bool MATERIALIZE = true>
 class PhysicalCTE final : public SnapshotOperator<PhysicalCTE<LOGICAL, OPERATION, MATERIALIZE>, LOGICAL> {
 public:
+	bool Available(const SearchEnvironment &environment, bool recursive) const override {
+		if constexpr (OPERATION == CostOperation::CTE && !MATERIALIZE) {
+			return !environment.resources.require_known_memory && !recursive;
+		}
+		return true;
+	}
+
 	ExchangeFlow ExchangeInput() const override {
 		return OPERATION == CostOperation::CTE ? ExchangeFlow::NESTED : ExchangeFlow::UNKNOWN;
 	}
