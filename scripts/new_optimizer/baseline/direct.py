@@ -57,7 +57,7 @@ def manifest(folder, seed):
     return rows
 
 
-def read_direct(lines, schedule):
+def read_direct(lines, schedule, invalid=()):
     stream = iter(lines)
     rows = []
     for query in schedule:
@@ -107,6 +107,21 @@ def read_direct(lines, schedule):
                 path={1: "native", 2: "cbo"}.get(arms["B"][4], "unknown"),
             )
         )
+        if key in invalid:
+            rows[-1].update(status="invalid", reason="host swap interval")
     if next(stream, None) is not None:
         raise ValueError("Extra records")
     return rows
+
+
+def invalid_pairs(raw, events):
+    """Map guarded byte intervals to complete or in-flight paired submissions."""
+    ranges = [e["invalid_bytes"] for e in events if "invalid_bytes" in e]
+    invalid = set()
+    offset = 0
+    for line in raw.splitlines(keepends=True):
+        end = offset + len(line)
+        if any(left <= end and right >= offset for left, right in ranges):
+            invalid.add(line.split()[0].decode())
+        offset = end
+    return invalid

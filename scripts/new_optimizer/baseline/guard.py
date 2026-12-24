@@ -46,7 +46,7 @@ def snapshot(root, pid=None):
     return sample
 
 
-def check(sample, initial, hot_seconds):
+def check(sample, initial, hot_seconds, *, isolate_host_swap=False):
     if max(sample["temps"].values()) >= 90000 and (initial is None or hot_seconds >= 5):
         raise RuntimeError("CPU temperature guard")
     if sample["free"] < (144 if initial is None else 16) * 1024**3:
@@ -57,12 +57,14 @@ def check(sample, initial, hot_seconds):
     ):
         raise RuntimeError("Memory guard")
     if sample.get("VmSwap", 0) or (
-        initial and any(sample[k] != initial[k] for k in ("pswpin", "pswpout"))
+        not isolate_host_swap
+        and initial
+        and any(sample[k] != initial[k] for k in ("pswpin", "pswpout"))
     ):
         raise RuntimeError("Swap activity")
 
 
-def run(root, command, schedule, log, idle=60):
+def run(root, command, schedule, log, idle=60, direct=False):
     def record(pid=None):
         sample = snapshot(root, pid)
         print(json.dumps(sample), file=log, flush=True)
@@ -84,16 +86,32 @@ def run(root, command, schedule, log, idle=60):
             progress = time.monotonic()
             size = 0
             hot = None
+            previous = first
+            before = 0
+            last_swap = None
             while proc.poll() is None:
                 try:
                     proc.wait(timeout=1)
                 except subprocess.TimeoutExpired:
                     pass
                 now = time.monotonic()
+                offset = output.stat().st_size
                 sample = record(proc.pid)
                 hot = (hot or now) if max(sample["temps"].values()) >= 90000 else None
-                check(sample, first, now - hot if hot else 0)
                 current = output.stat().st_size
+                pages = sum(sample[k] - previous[k] for k in ("pswpin", "pswpout"))
+                if direct and pages:
+                    # Conservatively invalidate every pair overlapping this sampling interval.
+                    print(
+                        json.dumps({"invalid_bytes": [before, current]}),
+                        file=log,
+                        flush=True,
+                    )
+                    if pages > 16 or (last_swap is not None and now - last_swap < 5):
+                        raise RuntimeError("Sustained host swap activity")
+                    last_swap = now
+                check(sample, first, now - hot if hot else 0, isolate_host_swap=direct)
+                previous, before = sample, offset
                 if current != size:
                     size, progress = current, now
                 if now - progress > 660:
@@ -117,7 +135,20 @@ def main():
     parser.add_argument(
         "mode", choices=["observe", "plain", "aa", "native-toggle", "cbo-toggle"]
     )
+    parser.add_argument(
+        "--direct",
+        action="store_true",
+        help="Isolate incidental host swap to affected direct pairs",
+    )
     args = parser.parse_args()
+    if args.direct and (
+        args.mode != "observe"
+        or any(
+            line.split()[1:] not in (["AB"], ["BA"])
+            for line in args.schedule.read_text().splitlines()
+        )
+    ):
+        parser.error("--direct requires observed single pairs")
     root = args.output.resolve()
     root.mkdir()
     schedule = root / "schedule"
@@ -129,7 +160,7 @@ def main():
     with (root / "host.jsonl").open("x") as log:
         print(json.dumps({"command": command}), file=log)
         try:
-            return run(root, command, schedule, log)
+            return run(root, command, schedule, log, direct=args.direct)
         except BaseException as exc:
             print(json.dumps({"invalid": repr(exc)}), file=log)
             raise

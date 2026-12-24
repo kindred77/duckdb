@@ -36,3 +36,10 @@ class DirectTest(unittest.TestCase):
         self.assertEqual(row["times"], {"E": [10, 16]})
         with self.assertRaises(ValueError):
             self.read("10 9 3 1 -1 2 equal", "16 9 5 2 0 2 first")
+
+    def test_swap_interval(self):
+        from .direct import invalid_pairs
+
+        raw = b"Q1 A\nQ1 B\nQ2 B\nQ2 A\nQ3 A\nQ3 B\n"
+        self.assertEqual(invalid_pairs(raw, [{"invalid_bytes": [13, 13]}]), {"Q2"})
+        self.assertEqual(invalid_pairs(raw, [{"invalid_bytes": [9, 17]}]), {"Q1", "Q2"})
