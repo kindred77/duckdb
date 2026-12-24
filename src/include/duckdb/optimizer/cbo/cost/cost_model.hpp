@@ -411,6 +411,8 @@ struct CostEstimate {
 	double peak_memory_bytes = 0;
 	//! Part of the overlapping peak that can be evicted while producing output.
 	double reclaimable_memory_bytes = 0;
+	//! Resident state destroyed only after the source has been fully drained.
+	double released_on_drain_bytes = 0;
 	double global_rows = 0;
 	double local_rows = 0;
 	double build_rows = 0;

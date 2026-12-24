@@ -1105,6 +1105,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		ValidateCostNumber(child.write_bytes);
 		ValidateCostNumber(child.peak_memory_bytes);
 		ValidateCostNumber(child.reclaimable_memory_bytes);
+		ValidateCostNumber(child.released_on_drain_bytes);
 		if (child.deferred_memory) {
 			auto &deferred = *child.deferred_memory;
 			ValidateCostNumber(deferred.required_peak_bytes);
@@ -1127,6 +1128,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		if (child.reclaimable_memory_bytes > child.peak_memory_bytes) {
 			throw InvalidInputException("CBO reclaimable child memory exceeds its peak");
+		}
+		if (child.released_on_drain_bytes > child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes) {
+			throw InvalidInputException("CBO drained memory exceeds resident state");
 		}
 		ValidateCostNumber(child.spill_bytes);
 		if (child.startup > child.total) {
@@ -1666,6 +1670,15 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		RejectCost(result, CostRejection::UNKNOWN_MEMORY);
 		return result;
 	}
+	if (input.operation == CostOperation::CTE && input.cte_policy == CTEExecutionPolicy::MATERIALIZE &&
+	    children.size() == 2) {
+		// The working table overlaps both phases, but the consumer starts after the producer drains.
+		const auto &consumer = children[1];
+		const auto consumer_resident = consumer.GetRequiredPeakMemory() - consumer.reclaimable_memory_bytes;
+		const auto separate = MinValue(children[0].released_on_drain_bytes, consumer_resident);
+		child_memory -= separate;
+		child_resident_memory -= separate;
+	}
 	auto own_resident_memory = input.can_spill ? input.fixed_memory_bytes : memory;
 	auto own_reclaimable = memory - own_resident_memory;
 	auto own_retained = memory;
@@ -1693,6 +1706,17 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	    MinValue(result.peak_memory_bytes,
 	             AddCost(MaxValue(0.0, child_retained - child_resident_memory),
 	                     input.can_spill_while_scanning ? MaxValue(0.0, own_retained - own_resident_memory) : 0));
+	if (input.operation == CostOperation::HASH_AGGREGATE && input.aggregate_memory_bytes &&
+	    input.can_spill_while_scanning) {
+		// The single-scan radix source destroys its finished partitions, including the last active one.
+		result.released_on_drain_bytes = own_resident_memory;
+	} else if (children.size() == 1 &&
+	           (input.operation == CostOperation::PASS_THROUGH || input.operation == CostOperation::PROJECTION ||
+	            input.operation == CostOperation::VECTOR_PROJECTION)) {
+		result.released_on_drain_bytes = children[0].released_on_drain_bytes;
+	}
+	result.released_on_drain_bytes =
+	    MinValue(result.released_on_drain_bytes, result.peak_memory_bytes - result.reclaimable_memory_bytes);
 	if (has_conditional_memory) {
 		// PipelineTask releases local projection buffers before a blocking sink is finalized.
 		switch (input.operation) {

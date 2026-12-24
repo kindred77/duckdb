@@ -346,7 +346,8 @@ bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
 	           a->output_pipeline_bytes != b->output_pipeline_bytes || a->retained_bytes != b->retained_bytes))) {
 		return false;
 	}
-	if (left.peak_memory_bytes > right.peak_memory_bytes) {
+	if (left.peak_memory_bytes > right.peak_memory_bytes ||
+	    left.released_on_drain_bytes < right.released_on_drain_bytes) {
 		return false;
 	}
 	if ((left.reclaimable_memory_bytes || right.reclaimable_memory_bytes) &&
@@ -1163,7 +1164,7 @@ struct SearchEngine::State {
 	              FrontierCursor &cursor) {
 		// PreferPlan ranks admitted plans first. Only a strictly cheaper, non-deferred plan can prune.
 		if (!context.best || context.best->cost.total >= lower.total || lower.memory_check_deferred ||
-		    lower.reclaimable_memory_bytes) {
+		    lower.reclaimable_memory_bytes || lower.released_on_drain_bytes) {
 			return false;
 		}
 		auto peers = FindPeers(context, plan, cursor, false);
@@ -1207,7 +1208,8 @@ struct SearchEngine::State {
 			}
 			auto &child = plan->children[children.size()];
 			children.push_back(child->cost);
-			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.memory_check_deferred;
+			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.released_on_drain_bytes &&
+			                     !child->cost.memory_check_deferred;
 		}
 		auto &input = plan->input;
 		const auto &op = memo.GetPhysicalExpression(plan->physical_expression).op;

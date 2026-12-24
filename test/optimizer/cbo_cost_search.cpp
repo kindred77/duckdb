@@ -1324,6 +1324,53 @@ TEST_CASE("CBO deferred native memory remains unknown to strict admission", "[cb
 	REQUIRE(model.Estimate(input, resources, {}).rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("CBO materialized CTE separates drained hash state from consumer memory", "[cbo][cbo_cost_search]") {
+	NativeCostModel model;
+	CostResources resources;
+	resources.memory_limit_bytes = 100;
+	CostEstimate scan;
+	scan.peak_memory_bytes = 12;
+	CostInput aggregate;
+	aggregate.operation = CostOperation::HASH_AGGREGATE;
+	aggregate.inputs = {CostRows(100)};
+	aggregate.output = CostRows(1);
+	aggregate.groups = 1;
+	aggregate.group_state_bytes = 8;
+	aggregate.fixed_memory_bytes = 56;
+	aggregate.aggregate_memory_bytes = 56;
+	aggregate.can_spill = aggregate.can_spill_while_scanning = true;
+	auto producer = model.Estimate(aggregate, resources, {scan});
+	REQUIRE(producer.peak_memory_bytes == 68);
+	CostInput projection;
+	projection.operation = CostOperation::PASS_THROUGH;
+	projection.inputs = {aggregate.output};
+	projection.output = aggregate.output;
+	auto projected = model.Estimate(projection, resources, {producer});
+	CostEstimate consumer;
+	consumer.peak_memory_bytes = 80;
+	CostInput cte;
+	cte.operation = CostOperation::CTE;
+	cte.inputs = {projection.output, CostRows(1)};
+	cte.output = cte.inputs[1];
+	cte.cte_materialization_rows = 1;
+	cte.cte_policy = CTEExecutionPolicy::MATERIALIZE;
+	auto cost = model.Estimate(cte, resources, {projected, consumer});
+	REQUIRE(cost.feasible);
+	CHECK(cost.peak_memory_bytes == 100);
+	CHECK(cost.spill_bytes == 0);
+	consumer.peak_memory_bytes++;
+	CHECK_FALSE(model.Estimate(cte, resources, {projected, consumer}).feasible);
+	consumer.peak_memory_bytes = 20;
+	CHECK(model.Estimate(cte, resources, {projected, consumer}).peak_memory_bytes == 76);
+	consumer.peak_memory_bytes = 80;
+	aggregate.can_spill_while_scanning = false;
+	auto pinned = model.Estimate(aggregate, resources, {scan});
+	CHECK_FALSE(model.Estimate(cte, resources, {pinned, consumer}).feasible);
+	cte.cte_policy = CTEExecutionPolicy::ADAPTIVE;
+	cte.cte_materialization_rows = optional_idx();
+	CHECK_FALSE(model.Estimate(cte, resources, {projected, consumer}).feasible);
+}
+
 TEST_CASE("CBO CTE cost stores the producer width once and defers unknown execution memory",
           "[cbo][cbo_cost_search][cbo_a54_cte_search]") {
 	NativeCostModel model;
