@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/scalar_fn_pushdown.hpp"
 #include "duckdb/optimizer/type_pushdown.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/optimizer/row_group_pruner.hpp"
 #include "duckdb/optimizer/unnest_rewriter.hpp"
 #include "duckdb/optimizer/remove_duplicate_groups.hpp"
@@ -278,6 +279,18 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	if (!Settings::Get<EnableOptimizerSetting>(optimizer.context)) {
 		return plan;
+	}
+	if (plan->type == LogicalOperatorType::LOGICAL_LIMIT &&
+	    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+		auto &limit = plan->Cast<LogicalLimit>();
+		if (limit.limit_val.Type() == LimitNodeType::CONSTANT_VALUE && limit.limit_val.GetConstantValue() == 0 &&
+		    limit.offset_val.Type() != LimitNodeType::EXPRESSION_VALUE && !plan->CTEContainsDML()) {
+			budget.RecordMandatoryWork();
+			FilterPushdown pushdown(optimizer);
+			plan = pushdown.Rewrite(std::move(plan));
+			plan->ResolveOperatorTypes();
+			return plan;
+		}
 	}
 	vector<pair<reference<LogicalOperator>, idx_t>> pending;
 	pending.emplace_back(*plan, 0);

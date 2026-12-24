@@ -1,0 +1,55 @@
+# name: test/optimizer/cbo/zero_limit.test
+# description: Normalize zero limits without pruning parameterized or disabled limits
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE items AS SELECT i, i::VARCHAR AS label FROM range(1000) r(i)
+
+query II
+EXPLAIN SELECT i FROM items ORDER BY i LIMIT 0
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query IT
+SELECT i, label FROM items ORDER BY i DESC LIMIT 0 OFFSET 7
+----
+
+query TT
+SELECT typeof(max(i)), typeof(max(label)) FROM (SELECT i, label FROM items LIMIT 0)
+----
+BIGINT	VARCHAR
+
+statement ok
+PREPARE lim AS SELECT i FROM items ORDER BY i LIMIT $1
+
+query I
+EXECUTE lim(0)
+----
+
+query I
+EXECUTE lim(1)
+----
+0
+
+statement ok
+CREATE SEQUENCE seq
+
+query I
+SELECT nextval('seq') FROM items LIMIT 0
+----
+
+query I
+SELECT nextval('seq')
+----
+1
+
+statement ok
+SET disabled_optimizers='filter_pushdown'
+
+query II
+EXPLAIN SELECT i FROM items ORDER BY i LIMIT 0
+----
+physical_plan	<!REGEX>:(?s).*Empty Result.*
