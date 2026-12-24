@@ -21,6 +21,7 @@
 #include "duckdb/main/statement_iterator.hpp"
 #include "duckdb/main/error_manager.hpp"
 #include "duckdb/main/parse_iterator.hpp"
+#include "duckdb/main/planning_observation.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/main/query_result.hpp"
@@ -335,9 +336,38 @@ static bool IsExplainAnalyze(ClientContext &context, SQLStatement *statement) {
 	return explain.explain_type == ExplainType::EXPLAIN_ANALYZE;
 }
 
+static constexpr char PLANNING_OBSERVATION_TAG = 0;
+static constexpr const char *PLANNING_OBSERVATION_KEY = "planning_observation";
+
+const void *PlanningObservation::GetStateTag() const {
+	return &PLANNING_OBSERVATION_TAG;
+}
+
+shared_ptr<PlanningObservation> PlanningObservation::Register(ClientContext &context) {
+	auto state = make_shared_ptr<PlanningObservation>();
+	auto registered = context.GetContext().GetRegisteredState().GetOrInsert(PLANNING_OBSERVATION_KEY, state);
+	if (registered->GetStateTag() != &PLANNING_OBSERVATION_TAG) {
+		throw InvalidInputException("Planning observation state key is already in use");
+	}
+	return shared_ptr_cast<ClientContextState, PlanningObservation>(std::move(registered));
+}
+
 shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal(ClientContextLock &lock,
                                                                                  unique_ptr<SQLStatement> statement,
                                                                                  const QueryParameters &parameters) {
+	shared_ptr<PlanningObservation> observation;
+	context->GetRegisteredState().ForEachState([&](ClientContextState &state) {
+		if (state.GetStateTag() == &PLANNING_OBSERVATION_TAG) {
+			auto current = context->GetRegisteredState().Get<ClientContextState>(PLANNING_OBSERVATION_KEY);
+			if (current.get() == &state) {
+				observation = shared_ptr_cast<ClientContextState, PlanningObservation>(std::move(current));
+			}
+		}
+	});
+	if (observation) {
+		observation->Reset();
+		observation->start = PlanningObservation::Clock::now();
+	}
 	StatementType statement_type = statement->type;
 	auto result = make_shared_ptr<PreparedStatementData>(statement_type);
 
@@ -366,6 +396,10 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 		result->physical_plan = make_uniq<PhysicalPlan>(Allocator::Get(*this));
 		result->physical_plan->SetRoot(logical_planner.reused_statement->physical_plan->Root());
 		result->reused_statement = std::move(logical_planner.reused_statement);
+		if (observation) {
+			observation->ready = PlanningObservation::Clock::now();
+			observation->path = PlanningPath::REUSED;
+		}
 		return result;
 	}
 
@@ -395,12 +429,19 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 			options.optional_work_limit = Settings::Get<DebugCboBudgetSetting>(*this);
 			CostBasedOptimizer optimizer(*logical_planner.binder, *this, options);
 			result->physical_plan = optimizer.Optimize(std::move(logical_plan));
+			if (observation && optimizer.GetInfo().search_finished) {
+				observation->outcome = optimizer.GetInfo().outcome;
+			}
 		} else {
 			PhysicalPlanGenerator physical_planner(*this);
 			result->physical_plan = physical_planner.Plan(std::move(logical_plan));
 		}
 	}
 	D_ASSERT(result->physical_plan);
+	if (observation) {
+		observation->ready = PlanningObservation::Clock::now();
+		observation->path = use_cbo ? PlanningPath::CBO : PlanningPath::NATIVE;
+	}
 	return result;
 }
 

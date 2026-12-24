@@ -15,6 +15,7 @@
 #include "catch.hpp"
 #include "test_helpers.hpp"
 #include "duckdb/main/client_config.hpp"
+#include "duckdb/main/planning_observation.hpp"
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -334,6 +335,28 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 			}
 		}
 	}
+}
+
+TEST_CASE("Observe the actual planning path for each client statement", "[cbo][cbo_client][planning_observation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto observed = PlanningObservation::Register(*con.context);
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	REQUIRE(observed->path == PlanningPath::NATIVE);
+	REQUIRE(observed->ready >= observed->start);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto before = std::chrono::steady_clock::now();
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	REQUIRE(observed->path == PlanningPath::CBO);
+	REQUIRE(observed->start >= before);
+	REQUIRE(observed->ready >= observed->start);
+	REQUIRE(observed->ready <= std::chrono::steady_clock::now());
+	REQUIRE(observed->outcome == SearchOutcome::COMPLETED);
+	REQUIRE(con.Query("SELECT * FROM missing_observation_table")->HasError());
+	REQUIRE(observed->path == PlanningPath::UNKNOWN);
+	REQUIRE_NO_FAIL(con.Query("SET debug_disable_optimizer=true"));
+	REQUIRE_NO_FAIL(con.Query("SELECT 42"));
+	REQUIRE(observed->path == PlanningPath::NATIVE);
 }
 
 TEST_CASE("CBO development setting selects the actual client compiler before legacy RBO", "[cbo][cbo_client]") {
