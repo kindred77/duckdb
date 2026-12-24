@@ -12,6 +12,7 @@
 #include "duckdb/function/partition_stats.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/partition_aggregate.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -373,6 +374,20 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 }
 
 void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_ptr<LogicalOperator> &node_ptr) {
+	D_ASSERT(&aggr == node_ptr.get());
+	TryFoldPartitionAggregates(context, node_ptr, [&](LogicalGet &get) {
+		if (!get.function.get_partition_stats) {
+			return vector<PartitionStatistics>();
+		}
+		GetPartitionStatsInput input(get.function, get.bind_data.get());
+		return get.function.get_partition_stats(context, input);
+	});
+}
+
+void TryFoldPartitionAggregates(ClientContext &context, unique_ptr<LogicalOperator> &node_ptr,
+                                const std::function<vector<PartitionStatistics>(LogicalGet &)> &enumerate,
+                                const std::function<void()> &checkpoint) {
+	auto &aggr = node_ptr->Cast<LogicalAggregate>();
 	if (!aggr.groups.empty() || aggr.grouping_sets.size() > 1) {
 		// Direct execution produces one row, so it cannot preserve groups or repeated grouping sets.
 		return;
@@ -448,18 +463,13 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 		return;
 	}
 	auto &get = child_ref.get().Cast<LogicalGet>();
-	if (!get.function.get_partition_stats) {
-		// GET does not support getting the partition stats
-		return;
-	}
 	if (get.extra_info.sample_options) {
 		// only use row group statistics if we query the whole table
 		return;
 	}
 
 	// we can do the rewrite! get the stats
-	GetPartitionStatsInput input(get.function, get.bind_data.get());
-	auto partition_stats = get.function.get_partition_stats(context, input);
+	auto partition_stats = enumerate(get);
 	if (partition_stats.empty()) {
 		// no partition stats found
 		return;
@@ -500,6 +510,9 @@ void StatisticsPropagator::TryExecuteAggregates(LogicalAggregate &aggr, unique_p
 				return;
 			}
 			for (idx_t partition_idx = 1; partition_idx < partition_stats.size(); partition_idx++) {
+				if (checkpoint) {
+					checkpoint();
+				}
 				Value rhs;
 				if (!TryGetValueFromStats(context.GetContext(), partition_stats[partition_idx], storage_index,
 				                          *comparator, result_type, rhs)) {

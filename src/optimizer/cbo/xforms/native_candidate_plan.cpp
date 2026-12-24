@@ -1988,6 +1988,9 @@ const vector<ColumnBinding> &NativeCandidatePlan::GetRootOutputBindings() const 
 }
 
 void NativeCandidatePlan::CheckUnsealed() const {
+	if (partition_aggregate) {
+		throw InvalidInputException("Cannot modify a sealed partition aggregate");
+	}
 	if (scan_pair) {
 		throw InvalidInputException("Cannot modify a sealed aggregate scan pair");
 	}

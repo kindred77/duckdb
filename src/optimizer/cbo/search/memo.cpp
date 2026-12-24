@@ -927,6 +927,28 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			}
 		}
 	}
+	idx_t literal_occurrence = 0;
+	if (candidate.partition_aggregate) {
+		const auto &proof = *candidate.partition_aggregate;
+		if (&proof.memo.get() != this || !IsCurrentLogicalExpression(proof.source, proof.source_identity) ||
+		    !IsCurrentLogicalExpression(proof.scan, proof.scan_identity) ||
+		    (origin && origin->source != proof.source) ||
+		    ResolveGroup(GetExpressionGroup(proof.source)) != ResolveGroup(target) ||
+		    GetOperatorSnapshot(proof.source).GetOutputBindings() != candidate.GetRootOutputBindings() ||
+		    candidate.expressions.size() != 2 ||
+		    candidate.RootSnapshot().GetOperator().type != LogicalOperatorType::LOGICAL_PROJECTION) {
+			throw InvalidInputException("Stale or unrelated partition aggregate");
+		}
+		const auto &scan = *expressions[proof.scan.index];
+		if (!scan.occurrence || scan.merged_scan_occurrence || !scan.children.empty() ||
+		    scan.snapshot->GetOperator().type != LogicalOperatorType::LOGICAL_GET ||
+		    CollectEvaluationOccurrences(*expressions[proof.source.index], nullptr) !=
+		        vector<idx_t> {scan.occurrence}) {
+			throw InvalidInputException("Partition aggregate requires a single source scan");
+		}
+		// The literal row accounts for the scan evaluated from its partition metadata.
+		literal_occurrence = scan.occurrence;
+	}
 	idx_t projection_occurrence = 0;
 	if (candidate.volatile_projection) {
 		const auto &proof = *candidate.volatile_projection;
@@ -1327,8 +1349,9 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 			    std::move(expression.snapshot), std::move(children), expression.scan_source, partition_source,
 			    expression.partition_estimate, row_number && inserted.empty(), auxiliary_source, auxiliary_occurrence,
 			    origin, root ? insertion_target : GroupId(), root && shared ? shared->source : GroupExpressionId(),
-			    root ? projection_occurrence : (inserted.size() == 1 ? selection_occurrence : 0), empty_join_source,
-			    candidate.scan_pair ? merged_occurrences[inserted.size()] : 0);
+			    root ? projection_occurrence
+			         : (inserted.empty() ? literal_occurrence : (inserted.size() == 1 ? selection_occurrence : 0)),
+			    empty_join_source, candidate.scan_pair ? merged_occurrences[inserted.size()] : 0);
 			if (root && result.group == insertion_target) {
 				return result;
 			}

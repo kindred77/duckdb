@@ -1,4 +1,5 @@
 #include "duckdb/optimizer/late_materialization.hpp"
+#include "duckdb/optimizer/partition_aggregate.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -238,7 +239,121 @@ NotNullExpressionAnalyzer::InputProof AggregateInputProof(NativeRuleContext &con
 	};
 }
 
-struct AggregateStatisticsGeneration {
+bool CanFoldPartitionAggregates(const LogicalOperator &op) {
+	auto &aggr = op.Cast<LogicalAggregate>();
+	if (!aggr.groups.empty() || aggr.grouping_sets.size() > 1 || !aggr.grouping_functions.empty() ||
+	    op.expressions.empty() || op.expressions.size() > 8) {
+		return false;
+	}
+	for (auto &expr : op.expressions) {
+		auto &aggregate = expr->Cast<BoundAggregateExpression>();
+		auto &name = aggregate.Function().GetName();
+		if (aggregate.GetOrderBys() || aggregate.GetFilter() || aggregate.IsDistinct() ||
+		    (name != "min" && name != "max" && name != "count_star")) {
+			return false;
+		}
+		for (auto &child : aggregate.GetChildren()) {
+			if (child->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+} // namespace
+
+struct PartitionAggregateGeneration {
+	NativeCandidatePlan Capture(NativeRuleFragment &fragment, const MemoBinding &binding, const Memo &memo) {
+		// The reduction consumed the only scan. Its result is a standalone literal relation.
+		auto &plan = fragment.GetPlan();
+		if (plan->type != LogicalOperatorType::LOGICAL_EXPRESSION_GET || plan->children.size() != 1 ||
+		    plan->children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN ||
+		    plan->Cast<LogicalExpressionGet>().expressions.size() != 1 ||
+		    !plan->Cast<LogicalExpressionGet>().IsFoldable()) {
+			throw InternalException("Expected literal values from exact partition aggregation");
+		}
+		NativeCandidatePlan candidate;
+		// A scalar reduction projects one row and needs no VALUES materialization.
+		auto &row = plan->Cast<LogicalExpressionGet>();
+		auto projection = make_uniq<LogicalProjection>(row.table_index, std::move(row.expressions.front()));
+		projection->children = std::move(row.children);
+		projection->ResolveOperatorTypesFromChildren();
+		auto values = NativeOperatorSnapshot::CaptureOperator(std::move(projection));
+		auto dummy = NativeOperatorSnapshot::CaptureOperator(std::move(values.children[0]));
+		auto input = candidate.AddExpression(std::move(dummy.snapshot), {});
+		candidate.AddExpression(std::move(values.snapshot), {NativeCandidateInput::NewExpression(input)});
+		reference<const MemoBinding> leaf = binding;
+		while (!leaf.get().children.empty()) {
+			leaf = leaf.get().children.at(0);
+		}
+		const auto scan = leaf.get().expression;
+		using Certificate = NativeCandidatePlan::PartitionAggregateCertificate;
+		candidate.partition_aggregate = make_uniq<Certificate>(
+		    Certificate {memo, binding.expression, memo.GetLogicalExpressionIdentity(binding.expression), scan,
+		                 memo.GetLogicalExpressionIdentity(scan)});
+		return candidate;
+	}
+
+	idx_t paid = 0;
+	bool attempted_fold = false;
+	bool folded = false;
+
+	bool FoldPartitions(NativeRuleContext &context, unique_ptr<LogicalOperator> &plan,
+	                    const std::function<void()> &checkpoint) {
+		if (!CanFoldPartitionAggregates(*plan)) {
+			return false;
+		}
+		reference<LogicalOperator> input = *plan->children[0];
+		idx_t columns = 0;
+		while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			columns += 1 + input.get().expressions.size();
+			if (columns > 64) {
+				return false;
+			}
+			for (auto &expr : input.get().expressions) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return false;
+				}
+			}
+			input = *input.get().children[0];
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_GET) {
+			return false;
+		}
+		auto &get = input.get().Cast<LogicalGet>();
+		if (!get.function.get_partition_stats_bounded || !get.bind_data || get.bind_data->SupportStatementCache() ||
+		    get.table_filters.HasFilters() || get.dynamic_filters || get.extra_info.sample_options ||
+		    get.has_pushed_projection || get.at_clause) {
+			return false;
+		}
+		// Prepay the complete source walk and each reduction before borrowing row group metadata.
+		static constexpr idx_t MAX_PARTITIONS = 1024;
+		while (paid < MAX_PARTITIONS * (1 + plan->expressions.size())) {
+			checkpoint();
+			paid++;
+		}
+		auto &client = context.optimizer.context;
+		auto interrupt = [&]() {
+			context.budget.CheckInterrupt();
+		};
+		TryFoldPartitionAggregates(
+		    client, plan,
+		    [&](LogicalGet &scan) {
+			    GetPartitionStatsInput stats(scan.function, scan.bind_data.get());
+			    auto partitions = scan.function.get_partition_stats_bounded(client, stats, MAX_PARTITIONS, interrupt);
+			    if (!partitions || partitions->size() > MAX_PARTITIONS) {
+				    return vector<PartitionStatistics>();
+			    }
+			    return std::move(*partitions);
+		    },
+		    interrupt);
+		return plan->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+	}
+};
+
+namespace {
+struct AggregateStatisticsGeneration : PartitionAggregateGeneration {
 	AggregateProofProgress proof;
 	optional<NativeStatisticsColumns> scan_columns;
 
@@ -252,6 +367,13 @@ struct AggregateStatisticsGeneration {
 	bool changed = false;
 	bool removed = false;
 	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		if (!attempted_fold) {
+			if (FoldPartitions(context, fragment.GetPlan(), checkpoint)) {
+				folded = true;
+				return true;
+			}
+			attempted_fold = true;
+		}
 		auto &plan = *fragment.GetPlan();
 		auto &input = *plan.children[0];
 		if (bindings.empty()) {
@@ -407,6 +529,21 @@ struct UnusedAggregateGeneration {
 };
 
 template <class RewriteState>
+optional<NativeCandidatePlan> CaptureAggregateCandidate(RewriteState &, NativeRuleFragment &fragment,
+                                                        const MemoBinding &, const Memo &) {
+	return fragment.ResumeCandidateCapture();
+}
+
+optional<NativeCandidatePlan> CaptureAggregateCandidate(AggregateStatisticsGeneration &state,
+                                                        NativeRuleFragment &fragment, const MemoBinding &binding,
+                                                        const Memo &memo) {
+	if (!state.folded) {
+		return fragment.ResumeCandidateCapture();
+	}
+	return state.Capture(fragment, binding, memo);
+}
+
+template <class RewriteState>
 struct UnaryAggregateGeneration {
 	explicit UnaryAggregateGeneration(RewriteState state) : rewrite(std::move(state)) {
 	}
@@ -448,7 +585,7 @@ struct UnaryAggregateGeneration {
 					output_mapping = fragment->GetOutputMapping();
 					validated = true;
 				}
-				candidate = fragment->ResumeCandidateCapture();
+				candidate = CaptureAggregateCandidate(rewrite, *fragment, binding, context.memo);
 				if (!candidate) {
 					return;
 				}
@@ -2093,7 +2230,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 				return true;
 			}
 		}
-		return false;
+		return CanFoldPartitionAggregates(op);
 	};
 	statistics.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;

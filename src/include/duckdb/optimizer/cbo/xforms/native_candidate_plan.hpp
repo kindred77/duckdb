@@ -80,6 +80,15 @@ private:
 	struct PartitionCover;
 	friend class Memo;
 	friend class NativeRuleFragment;
+	friend struct PartitionAggregateGeneration;
+	struct PartitionAggregateCertificate {
+		reference<const Memo> memo;
+		GroupExpressionId source;
+		idx_t source_identity;
+		GroupExpressionId scan;
+		idx_t scan_identity;
+	};
+	unique_ptr<PartitionAggregateCertificate> partition_aggregate;
 	void CheckUnsealed() const;
 	const NativeOperatorSnapshot &RootSnapshot() const;
 	void SetPartitionEstimate(CandidateExpressionId expression, NativePartitionEstimate estimate, const Memo &memo);
