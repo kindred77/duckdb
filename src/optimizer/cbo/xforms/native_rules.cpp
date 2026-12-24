@@ -1441,6 +1441,20 @@ NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
 	return rule;
 }
 
+static bool HasBoundedJoinInput(const Memo &memo, GroupExpressionId expression) {
+	for (auto child : memo.GetChildGroups(expression)) {
+		auto id = memo.TryGetOriginalRepresentativeExpressionId(child);
+		if (!id.IsValid()) {
+			continue;
+		}
+		auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
+		if (type == LogicalOperatorType::LOGICAL_LIMIT || type == LogicalOperatorType::LOGICAL_TOP_N) {
+			return true;
+		}
+	}
+	return false;
+}
+
 NativeRuleDefinition CreateJoinOrientationRule() {
 	NativeRuleDefinition rule;
 	rule.name = "comparison_join_build_side";
@@ -1451,6 +1465,10 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 	rule.original_input_predicate = [](const Memo &memo, GroupExpressionId expression) {
 		const auto &join = memo.GetOperatorSnapshot(expression).GetOperator().Cast<LogicalComparisonJoin>();
 		if (join.join_type != JoinType::INNER) {
+			return true;
+		}
+		// A bounded input is opaque to join graph enumeration. Exchange the whole group.
+		if (HasBoundedJoinInput(memo, expression)) {
 			return true;
 		}
 		// Ordinary inner joins already compete through the join graph.
@@ -1500,11 +1518,13 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 		if (join.join_type != JoinType::INNER) {
 			return !context.GetStatistics().HasRecursiveCTE();
 		}
-		// Join enumeration covers base tables. A recurring reader must be on the indexed side.
-		if (!context.GetStatistics().HasRecursiveCTE() || !join.left_projection_map.empty() ||
-		    !join.right_projection_map.empty()) {
+		if (!join.left_projection_map.empty() || !join.right_projection_map.empty()) {
 			return false;
 		}
+		if (!context.GetStatistics().HasRecursiveCTE()) {
+			return HasBoundedJoinInput(memo, binding.expression);
+		}
+		// A recurring reader must be on the indexed side.
 		auto recurring = [&](GroupId group) {
 			auto id = memo.GetRepresentativeExpressionId(group);
 			const auto &op = memo.GetOperatorSnapshot(id).GetOperator();

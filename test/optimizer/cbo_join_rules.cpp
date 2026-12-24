@@ -657,6 +657,40 @@ TEST_CASE("CBO resumes empty join proofs without losing preserved rows", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO orients an inner join without crossing a derived limit", "[cbo][cbo_join_rules][cbo_derived_build]") {
+	const bool disabled = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
+	}
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con,
+	                           "SELECT * FROM (SELECT k,count(*) n FROM cbo_ja GROUP BY k "
+	                           "ORDER BY n DESC,k LIMIT 1) a JOIN cbo_jb b ON a.k=b.k");
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(source);
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
+	bool exchanged = false;
+	for (auto id : memo.GetLogicalGroupExpressions(memo.ResolveGroup(root))) {
+		auto &inputs = memo.GetChildGroups(id);
+		if (inputs.size() == 2 && inputs[0] == children[1] && inputs[1] == children[0]) {
+			exchanged = true;
+		}
+	}
+	CHECK(exchanged == !disabled);
+	con.Rollback();
+}
+
 TEST_CASE("CBO join generation preserves outer joins and respects disabled options", "[cbo][cbo_join_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
