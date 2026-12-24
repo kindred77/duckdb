@@ -435,30 +435,45 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 		budget.RecordMandatoryWork();
 		current = *current.get().children.front();
 	}
-	if (current.get().type != LogicalOperatorType::LOGICAL_LIMIT || current.get().children.size() != 1) {
-		return OrderedScanSearch::DEFAULT;
-	}
-	auto &limit = current.get().Cast<LogicalLimit>();
-	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
-	    (limit.offset_val.Type() != LimitNodeType::UNSET && limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
-		return OrderedScanSearch::DEFAULT;
-	}
-	const auto offset =
-	    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
-	auto &order = *limit.children.front();
-	const auto count = limit.limit_val.GetConstantValue();
-	const bool small =
-	    count <= STANDARD_VECTOR_SIZE && offset <= DEFAULT_ROW_GROUP_SIZE && count <= DEFAULT_ROW_GROUP_SIZE - offset;
-	if (order.type != LogicalOperatorType::LOGICAL_ORDER_BY || order.children.size() != 1) {
-		return OrderedScanSearch::DEFAULT;
-	}
-	current = *order.children.front();
-	while (PartitionedExecution::CanTraceInput(current.get().type, current.get().children.size())) {
-		budget.RecordMandatoryWork();
-		if (current.get().children.empty()) {
-			return small ? OrderedScanSearch::SMALL : OrderedScanSearch::STAGED;
+	const bool limited = current.get().type == LogicalOperatorType::LOGICAL_LIMIT;
+	bool small = false;
+	if (limited) {
+		auto &limit = current.get().Cast<LogicalLimit>();
+		if (limit.children.size() != 1 || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+		    (limit.offset_val.Type() != LimitNodeType::UNSET &&
+		     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
+			return OrderedScanSearch::DEFAULT;
 		}
-		current = *current.get().children.front();
+		const auto offset =
+		    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
+		const auto count = limit.limit_val.GetConstantValue();
+		small = count <= STANDARD_VECTOR_SIZE && offset <= DEFAULT_ROW_GROUP_SIZE &&
+		        count <= DEFAULT_ROW_GROUP_SIZE - offset;
+		current = *limit.children.front();
+	}
+	if (current.get().type != LogicalOperatorType::LOGICAL_ORDER_BY || current.get().children.size() != 1) {
+		return OrderedScanSearch::DEFAULT;
+	}
+	current = *current.get().children.front();
+	bool grouped = false;
+	bool filtered = false;
+	while (true) {
+		budget.RecordMandatoryWork();
+		auto &op = current.get();
+		if (!grouped && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
+		    !op.Cast<LogicalAggregate>().groups.empty()) {
+			grouped = true;
+		} else if (!PartitionedExecution::CanTraceInput(op.type, op.children.size())) {
+			break;
+		}
+		if (op.children.empty()) {
+			if (limited && !grouped) {
+				return small ? OrderedScanSearch::SMALL : OrderedScanSearch::STAGED;
+			}
+			return filtered ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
+		}
+		filtered |= op.type == LogicalOperatorType::LOGICAL_FILTER;
+		current = *op.children.front();
 	}
 	return OrderedScanSearch::DEFAULT;
 }

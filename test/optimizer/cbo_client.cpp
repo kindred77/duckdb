@@ -2095,8 +2095,19 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 	    con.Query("SET threads=1; CREATE TABLE ordered_keys AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
 	string sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT 5";
 	CostBasedOptimizerOptions options;
-	bool split = true;
 	bool topn = true;
+	bool split = true;
+	bool filtered = false;
+	SECTION("ordered filtered input") {
+		sql = "SELECT k FROM ordered_keys WHERE k < 1000 ORDER BY k";
+		filtered = true;
+		topn = false;
+	}
+	SECTION("ordered filtered groups") {
+		sql = "SELECT k, count(*) FROM ordered_keys WHERE k < 1000 GROUP BY k ORDER BY k LIMIT 10";
+		filtered = true;
+	}
+
 	SECTION("single vector") {
 		split = false;
 	}
@@ -2147,8 +2158,10 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		    });
 		CHECK(found_sort);
 		CHECK(found_topn == topn);
-		CHECK(found_split == split);
-		if (split && topn && !options.stages) {
+		if (!filtered) {
+			CHECK(found_split == split);
+		}
+		if (filtered || (split && topn && !options.stages)) {
 			const auto &stages = optimizer.GetInfo().stages;
 			REQUIRE(stages.size() >= 3);
 			CHECK(stages[1].had_plan);
