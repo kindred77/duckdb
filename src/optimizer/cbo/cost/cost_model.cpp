@@ -691,10 +691,14 @@ cbo::LocalCost cbo::JoinCostModel::Estimate(const LocalCostInput &input) const {
 	auto build_bytes = MultiplyCost(build.local_rows, build.width_bytes);
 	auto bytes = AddCost(build_bytes, MultiplyCost(probe.local_rows, probe.width_bytes));
 	auto rows = AddCost(build.local_rows, probe.local_rows);
-	if (operation == CostOperation::NESTED_LOOP_JOIN) {
-		rows = MultiplyCost(build.local_rows, probe.local_rows);
-		bytes = AddCost(bytes, MultiplyCost(build_bytes, probe.local_rows));
+	if (operation == CostOperation::HASH_JOIN) {
+		// Build materializes the tuples. Finalize visits them again to populate the hash index.
+		const auto cpu = AddCost(input.expression_work, AddCost(rows, input.output.local_rows));
+		return {AddCost(cpu, build.local_rows), bytes, build_bytes, MultiplyCost(2, build.local_rows),
+		        MultiplyCost(2, build_bytes)};
 	}
+	rows = MultiplyCost(build.local_rows, probe.local_rows);
+	bytes = AddCost(bytes, MultiplyCost(build_bytes, probe.local_rows));
 	return {AddCost(input.expression_work, AddCost(rows, input.output.local_rows)), bytes, 0, build.local_rows,
 	        build_bytes};
 }

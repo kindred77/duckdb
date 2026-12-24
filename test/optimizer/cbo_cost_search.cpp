@@ -562,6 +562,11 @@ TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][
 	auto large_build = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
 	REQUIRE(large_build.build_rows == 100);
 	REQUIRE(large_build.peak_memory_bytes == 800);
+	CHECK(large_build.cpu_work - small_build.cpu_work == 96);
+	CHECK(large_build.write_bytes == 800);
+	CHECK(small_build.write_bytes == 64);
+	CHECK(small_build.total < large_build.total);
+	CHECK(model.GetLowerBound(join, resources).total <= large_build.total);
 	CostInput aggregate;
 	aggregate.operation = CostOperation::HASH_AGGREGATE;
 	aggregate.inputs = {CostRows(100)};
