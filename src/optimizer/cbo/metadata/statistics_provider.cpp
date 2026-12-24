@@ -38,6 +38,7 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
@@ -2057,6 +2058,43 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	return true;
 }
 
+static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
+	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
+	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
+		return;
+	}
+	auto constant_result = [](const Expression &expr) {
+		if (!BoundCastExpression::IsCast(expr)) {
+			return expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT;
+		}
+		auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+		return child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && expr.IsFoldable();
+	};
+	// Count result arms without evaluating predicates or assuming that distinct arms return different values.
+	CardinalityValue bound(1);
+	for (auto &key : aggregate.groups) {
+		budget.RecordMandatoryWork();
+		if (key->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+			return;
+		}
+		auto &branch = key->Cast<BoundCaseExpression>();
+		if (!constant_result(branch.Else())) {
+			return;
+		}
+		for (auto &check : branch.CaseChecks()) {
+			budget.RecordMandatoryWork();
+			if (!constant_result(*check.then_expr)) {
+				return;
+			}
+		}
+		bound *= CardinalityValue(branch.CaseChecks().size() + 1);
+		if (bound >= relation.cardinality) {
+			return;
+		}
+	}
+	RelationStatisticsHelper::ApplyCardinality(relation, bound);
+}
+
 static vector<unique_ptr<BaseStatistics>>
 DeriveAggregateGroupMetadata(ClientContext &context, const LogicalAggregate &source, const NativeStatisticsView &input,
                              SearchBudget &budget, vector<bool> &group_key_nullable) {
@@ -2480,6 +2518,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		node->children.clear();
 		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context,
 		                                                             &result.grouping_set_rows, group_key_nullable);
+		if (relation) {
+			RefineCaseGroups(aggregate, *relation, budget);
+		}
 		for (auto &metadata : aggregate.group_stats) {
 			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
 		}

@@ -1213,6 +1213,27 @@ TEST_CASE("CBO layout-only rules keep their statistics service lazy",
 	CHECK(search.GetRuleTriggers().size() == 1);
 }
 
+TEST_CASE("CBO caps a grouping CASE only for constant results", "[cbo][cbo_statistics][cbo_case_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto rows = [&](const string &keys) {
+		Memo memo;
+		auto root =
+		    memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT count(*) FROM range(1000) t(i) GROUP BY " + keys));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		return provider.GetGroupStatistics(root).GetEstimatedRows();
+	};
+	const string key = "CASE WHEN i<10 THEN 'small' WHEN i<50 THEN 'medium' ELSE 'large' END";
+	CHECK(rows(key) == 3);
+	CHECK(rows("CASE WHEN i<10 THEN 'small' ELSE NULL END") <= 2);
+	CHECK(rows("CASE WHEN i<10 THEN 'small' ELSE i::VARCHAR END") > 2);
+	CHECK(rows(key + ", i") > 3);
+	CHECK(rows("GROUPING SETS ((" + key + "),())") > 3);
+	con.Rollback();
+}
+
 TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_statistics][cbo_group_key_bound]") {
 	const bool grouping_sets = GENERATE(false, true);
 	DuckDB db(nullptr);
