@@ -61,6 +61,7 @@ struct ScanStatisticsInput {
 	//! The caller owns the binding data used by statistics callbacks.
 	optional_ptr<const FunctionData> bind_data;
 	optional_ptr<TableCatalogEntry> table;
+	bool estimate_floating_range = false;
 };
 
 class RelationStatisticsHelper {

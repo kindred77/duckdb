@@ -1,7 +1,7 @@
 //===----------------------------------------------------------------------===//
 //                         DuckDB
 //
-// duckdb/optimizer/relation_statistics/integer_range.hpp
+// duckdb/optimizer/relation_statistics/numeric_range.hpp
 //
 //
 //===----------------------------------------------------------------------===//
@@ -15,7 +15,7 @@ namespace duckdb {
 class Expression;
 struct RelationStats;
 
-//! Estimate a single column-literal inequality with the same bounds as a pushed integer range.
-optional_idx EstimateIntegerRangeRows(const RelationStats &input, const Expression &predicate);
+//! Estimate a single column-literal inequality with the same bounds as a pushed numeric range.
+optional_idx EstimateNumericRangeRows(const RelationStats &input, const Expression &predicate);
 
 } // namespace duckdb

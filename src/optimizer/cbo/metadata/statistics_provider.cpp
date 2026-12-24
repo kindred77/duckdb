@@ -18,7 +18,7 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
-#include "duckdb/optimizer/relation_statistics/integer_range.hpp"
+#include "duckdb/optimizer/relation_statistics/numeric_range.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -2486,7 +2486,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			if (get.function.get_table_entry) {
 				scan_table = get.function.get_table_entry(bind_data.get());
 			}
-			ScanStatisticsInput input {get, snapshot.GetOutputBindings(), bind_data, scan_table};
+			ScanStatisticsInput input {get, snapshot.GetOutputBindings(), bind_data, scan_table, true};
 			relation = RelationStatisticsHelper::ExtractGetStats(input, context, source_stats, partition_rows);
 		} else {
 			relation = RelationStatisticsHelper::ExtractGetStats(node->Cast<LogicalGet>(), context, source_stats,
@@ -2543,7 +2543,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && !partition && node->expressions.size() == 1 &&
 	           memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(groups[0])).GetOperator().type ==
 	               LogicalOperatorType::LOGICAL_GET) {
-		auto rows = EstimateIntegerRangeRows(children[0].relation, *node->expressions.front());
+		auto rows = EstimateNumericRangeRows(children[0].relation, *node->expressions.front());
 		relation = RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], rows);
 	} else if (shape.type == LogicalOperatorType::LOGICAL_UNION || shape.type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	           shape.type == LogicalOperatorType::LOGICAL_INTERSECT) {

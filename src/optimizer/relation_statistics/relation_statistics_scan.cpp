@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
-#include "duckdb/optimizer/relation_statistics/integer_range.hpp"
+#include "duckdb/optimizer/relation_statistics/numeric_range.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -89,9 +89,9 @@ static CardinalityValue FilterFraction(CardinalityValue cardinality, double frac
 	return cardinality * CardinalityValue(MaxValue(0.0, MinValue(fraction, 1.0)));
 }
 
-class IntegerRangeEstimate {
+class NumericRangeEstimate {
 public:
-	explicit IntegerRangeEstimate(const BaseStatistics &statistics) : statistics(statistics) {
+	NumericRangeEstimate(const BaseStatistics &statistics, bool floating) : statistics(statistics), floating(floating) {
 	}
 
 	bool AddBound(ExpressionType comparison, const Value &constant) {
@@ -100,6 +100,24 @@ public:
 			return false;
 		}
 		switch (constant.type().id()) {
+		case LogicalTypeId::FLOAT:
+		case LogicalTypeId::DOUBLE: {
+			if (!floating) {
+				return false;
+			}
+			const auto min = NumericStats::Min(statistics).GetValue<double>();
+			const auto max = NumericStats::Max(statistics).GetValue<double>();
+			const auto value = constant.GetValue<double>();
+			if (!(min < value && value < max) || !std::isfinite(max - min)) {
+				return false;
+			}
+			// Interpolate only inside the domain. Rounding must never prove an empty range.
+			const bool below = comparison == ExpressionType::COMPARE_LESSTHAN ||
+			                   comparison == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+			continuous = MaxValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY,
+			                      (below ? value - min : max - value) / (max - min));
+			return true;
+		}
 		case LogicalTypeId::TINYINT:
 		case LogicalTypeId::SMALLINT:
 		case LogicalTypeId::INTEGER:
@@ -144,7 +162,7 @@ public:
 
 	optional<double> Fraction() const {
 		if (!has_bounds) {
-			return {};
+			return continuous;
 		}
 		auto matching = MaxValue(hugeint_t(0), upper - lower + 1);
 		return Hugeint::Cast<double>(matching) / Hugeint::Cast<double>(count);
@@ -152,6 +170,8 @@ public:
 
 private:
 	const BaseStatistics &statistics;
+	const bool floating;
+	optional<double> continuous;
 	hugeint_t lower;
 	hugeint_t upper;
 	hugeint_t count;
@@ -163,7 +183,7 @@ static CardinalityValue RangeCardinality(CardinalityValue rows, double fraction)
 	                     : FilterFraction(rows, MaxValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY, fraction));
 }
 
-optional_idx EstimateIntegerRangeRows(const RelationStats &input, const Expression &predicate) {
+optional_idx EstimateNumericRangeRows(const RelationStats &input, const Expression &predicate) {
 	auto type = predicate.GetExpressionType();
 	switch (type) {
 	case ExpressionType::COMPARE_LESSTHAN:
@@ -186,7 +206,7 @@ optional_idx EstimateIntegerRangeRows(const RelationStats &input, const Expressi
 	    !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
 		return {};
 	}
-	IntegerRangeEstimate range(*column->base_stats);
+	NumericRangeEstimate range(*column->base_stats, true);
 	if (!range.AddBound(key ? FlipComparisonExpression(type) : type,
 	                    args[1 - key]->Cast<BoundConstantExpression>().GetValue())) {
 		return {};
@@ -465,7 +485,7 @@ struct ParameterFilterContext {
 static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const BoundFunctionExpression &comparison,
                                              const RelationColumnStatsLookup &columns,
                                              const vector<ColumnBinding> &positional_bindings,
-                                             FilterPropagateResult pruning, optional_ptr<IntegerRangeEstimate> range,
+                                             FilterPropagateResult pruning, optional_ptr<NumericRangeEstimate> range,
                                              bool can_have_null,
                                              optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
@@ -563,7 +583,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
                                          const vector<ColumnBinding> &positional_bindings,
                                          optional_ptr<ClientContext> context = nullptr,
                                          optional_ptr<const BaseStatistics> scan_statistics = nullptr,
-                                         optional_ptr<IntegerRangeEstimate> range = nullptr,
+                                         optional_ptr<NumericRangeEstimate> range = nullptr,
                                          optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	if (ExpressionFilter::IsRootOptionalExpression(expr)) {
 		return {cardinality, true};
@@ -873,7 +893,10 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInpu
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
 		D_ASSERT(filter.column_indexes.size() <= 1);
 		auto &statistics = scan_statistics[entry.GetIndex().GetIndex()];
-		IntegerRangeEstimate range(statistics);
+		NumericRangeEstimate range(statistics, input.estimate_floating_range &&
+		                                           get.table_filters.ColumnFilterCount() == 1 &&
+		                                           !get.table_filters.HasMultiColumnFilters() &&
+		                                           BoundComparisonExpression::IsComparison(*filter.expr));
 		estimate.Combine(
 		    EstimateFilterRows(base_table_cardinality, *filter.expr, columns, bindings, context, statistics, range));
 		auto fraction = range.Fraction();
