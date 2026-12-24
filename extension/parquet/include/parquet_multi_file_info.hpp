@@ -115,6 +115,9 @@ class ParquetScanFunction {
 public:
 	//! The single-file parquet reader that the multi-file reader is built on
 	static TableFunction GetSingleFileFunction();
+	static optional<vector<PartitionStatistics>> GetBoundedPartitionStats(ClientContext &context,
+	                                                                      GetPartitionStatsInput &input, idx_t limit,
+	                                                                      const std::function<void()> &checkpoint);
 	//! How the single-file parquet reader is wrapped into the multi-file reader
 	static TableFunctionMultiFileSettings GetMultiFileSettings();
 	//! The named parameters that both of the above accept

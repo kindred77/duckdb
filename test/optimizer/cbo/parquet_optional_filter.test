@@ -1,0 +1,36 @@
+# name: test/optimizer/cbo/parquet_optional_filter.test
+# description: Optional IN scan hints save Parquet row groups while retaining the residual
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT CASE WHEN i%3=0 THEN NULL ELSE i END AS k, i%5 AS j FROM range(8192) t(i))
+TO '{TEST_DIR}/zones.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+query II
+EXPLAIN SELECT count(*) FROM read_parquet('{TEST_DIR}/zones.parquet') WHERE k IN (1, 3)
+----
+physical_plan	<REGEX>:(?s).*Expression: k IN.*optional:.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/zones.parquet') WHERE k IN (1, 3)
+----
+1
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/zones.parquet') WHERE j IN (1, 3)
+----
+3277
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/zones.parquet',
+    bound_schema={'j':'BIGINT','k':'BIGINT'}, hive_partitioning=false) WHERE j IN (1, 3)
+----
+3277

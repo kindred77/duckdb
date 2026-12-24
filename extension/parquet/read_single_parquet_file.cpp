@@ -1,5 +1,6 @@
 #include "duckdb/common/multi_file/multi_file_list.hpp"
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/common/multi_file/table_function_query_filter.hpp"
 #include "parquet_multi_file_info.hpp"
 #include "duckdb/common/enum_util.hpp"
 #include "parquet_reader.hpp"
@@ -529,6 +530,35 @@ static vector<PartitionStatistics> ReadSingleParquetFilePartitionStats(ClientCon
 	}
 	// the row groups carry the statistics of their columns, which lets e.g. min/max be answered from the metadata
 	parquet_data.GetMetadataReader(context).GetPartitionStats(result);
+	return result;
+}
+
+optional<vector<PartitionStatistics>>
+ParquetScanFunction::GetBoundedPartitionStats(ClientContext &context, GetPartitionStatsInput &input, idx_t limit,
+                                              const std::function<void()> &checkpoint) {
+	auto &bind = input.bind_data->Cast<MultiFileBindData>();
+	if (bind.file_options.union_by_name || bind.union_readers.size() != 1 ||
+	    bind.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
+		return nullopt;
+	}
+	auto &file = bind.union_readers[0]->Cast<TableFunctionUnionData>();
+	auto first = bind.file_list->GetFirstFile();
+	if (!file.bind_data || file.GetFileName() != first.path || TableFunctionQueryFilter::HasFilterQuery(first)) {
+		return nullopt;
+	}
+	auto &data = file.bind_data->Cast<ReadSingleParquetFileData>();
+	if (!data.metadata || !data.projection_expressions.empty() || !bind.HasIdentityMapping(data.columns)) {
+		return nullopt;
+	}
+	auto &reader = data.GetMetadataReader(context);
+	if (!reader.can_use_metadata_statistics || reader.NumRowGroups() > limit) {
+		return nullopt;
+	}
+	if (checkpoint) {
+		checkpoint();
+	}
+	vector<PartitionStatistics> result;
+	reader.GetPartitionStats(result);
 	return result;
 }
 

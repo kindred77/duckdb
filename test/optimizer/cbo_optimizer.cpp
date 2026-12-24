@@ -1508,6 +1508,8 @@ TEST_CASE("CBO prices optional disjunctions from skippable row groups without ch
 	};
 	check("i < 10 OR i >= 368630", true);
 	check("j < 2 OR j >= 8", false);
+	check("i IN (1, 368630)", true);
+	check("j IN (1, 8)", false);
 	REQUIRE_NO_FAIL(con.Query("UPDATE zones SET i=0 WHERE i=150000"));
 	check("i < 10 OR i >= 368630", false);
 }

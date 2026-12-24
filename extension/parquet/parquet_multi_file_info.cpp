@@ -301,6 +301,7 @@ TableFunction ParquetScanFunction::GetMultiFileFunction(Identifier name) {
 	result.supports_pushdown_extract = ParquetScanSupportPushdownExtract;
 	result.pushdown_expression = ParquetScanPushdownExpression;
 	result.get_partition_stats = ParquetMultiFileGetPartitionStats;
+	result.get_partition_stats_bounded = ParquetScanFunction::GetBoundedPartitionStats;
 	result.projection_expression_pushdown = ParquetScanFunction::ProjectionExpressionPushdown;
 	return result;
 }

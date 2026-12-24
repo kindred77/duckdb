@@ -46,8 +46,10 @@ idx_t SourceStatistics::NativeRowGroupWorkers(const LogicalGet &get) const {
 bool SourceStatistics::ReadPartitionStatistics(const LogicalGet &get, ProjectionIndex column, NativeCandidateWork &work,
                                                PartitionReadProgress &cursor, const std::function<void()> &validate) {
 	static constexpr idx_t MAX_ROW_GROUPS = 64;
+	static constexpr idx_t MAX_EXTERNAL_GROUPS = 1024;
+	const bool native = TableScanFunction::SupportsBindDataCopy(get.function);
 	if (!cursor.ranges) {
-		if (!cursor.count.IsValid()) {
+		if (native && !cursor.count.IsValid()) {
 			const auto &bind = get.bind_data->Cast<TableScanBindData>();
 			auto &storage = bind.table.Cast<DuckTableEntry>().GetStorage();
 			const auto count = storage.GetRowGroupCountWithoutLoading(context);
@@ -57,7 +59,7 @@ bool SourceStatistics::ReadPartitionStatistics(const LogicalGet &get, Projection
 			cursor.count = count;
 		}
 		// Prepay enumeration and column capture. No row group lease may cross a stage boundary.
-		const auto count = cursor.count.GetIndex();
+		const auto count = native ? cursor.count.GetIndex() : MAX_EXTERNAL_GROUPS;
 		while (cursor.paid < 2 * count) {
 			work.Step();
 			cursor.paid++;
@@ -66,7 +68,7 @@ bool SourceStatistics::ReadPartitionStatistics(const LogicalGet &get, Projection
 		                                                       [&]() { work.budget.CheckInterrupt(); });
 		work.budget.CheckInterrupt();
 		validate();
-		if (!cursor.ranges || cursor.ranges->size() != count) {
+		if (!cursor.ranges || cursor.ranges->size() < 2 || (native && cursor.ranges->size() != count)) {
 			return false;
 		}
 	}
@@ -125,17 +127,40 @@ struct ScanPruningProgress : PartitionReadProgress {
 	double skipped = 0;
 };
 
+bool SupportsScanPruningEstimate(const Expression &predicate) {
+	if (predicate.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		return ExpressionFilter::IsSmallNativeInFilter(predicate);
+	}
+	auto &terms = predicate.Cast<BoundConjunctionExpression>().GetChildren();
+	if (terms.size() > 16) {
+		return false;
+	}
+	for (auto &term : terms) {
+		if (!BoundComparisonExpression::IsComparison(*term)) {
+			return false;
+		}
+		auto &comparison = term->Cast<BoundFunctionExpression>();
+		if (BoundComparisonExpression::Left(comparison).GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    BoundComparisonExpression::Right(comparison).GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return false;
+		}
+	}
+	return true;
+}
+
 void PrepareOptionalScanWork(CostInput &cost, const LogicalGet &get, NativeCandidateWork &work,
                              unique_ptr<ScanPruningProgress> &progress, const RequestCostInputs &inputs) {
 	if (!inputs.sources.statistics_enabled || cost.topology.hosts != 1 || cost.output.has_unknown_rows ||
 	    get.table_filters.ColumnFilterCount() != 1 || get.table_filters.HasMultiColumnFilters() ||
-	    !get.function.get_partition_stats_bounded || !TableScanFunction::SupportsBindDataCopy(get.function) ||
-	    !get.bind_data || get.dynamic_filters || get.extra_info.sample_options) {
+	    !get.function.get_partition_stats_bounded || !get.bind_data || get.dynamic_filters ||
+	    get.extra_info.sample_options) {
 		return;
 	}
-	const auto &bind = get.bind_data->Cast<TableScanBindData>();
-	if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan) {
-		return;
+	if (TableScanFunction::SupportsBindDataCopy(get.function)) {
+		const auto &bind = get.bind_data->Cast<TableScanBindData>();
+		if (bind.is_index_scan || bind.is_create_index || bind.order_options || bind.partitions_to_scan) {
+			return;
+		}
 	}
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		if (!ExpressionFilter::IsOptionalFilter(entry.Filter())) {
@@ -143,22 +168,8 @@ void PrepareOptionalScanWork(CostInput &cost, const LogicalGet &get, NativeCandi
 		}
 		const auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "PrepareOptionalScanWork");
 		auto predicate = ExpressionFilter::GetOptionalFilterChild(*filter.expr);
-		if (!predicate || predicate->GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
+		if (!predicate || !SupportsScanPruningEstimate(*predicate)) {
 			return;
-		}
-		auto &terms = predicate->Cast<BoundConjunctionExpression>().GetChildren();
-		if (terms.size() > 16) {
-			return;
-		}
-		for (auto &term : terms) {
-			if (!BoundComparisonExpression::IsComparison(*term)) {
-				return;
-			}
-			auto &comparison = term->Cast<BoundFunctionExpression>();
-			if (BoundComparisonExpression::Left(comparison).GetExpressionClass() != ExpressionClass::BOUND_REF ||
-			    BoundComparisonExpression::Right(comparison).GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-				return;
-			}
 		}
 		if (!progress) {
 			progress = make_uniq<ScanPruningProgress>();
