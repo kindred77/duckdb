@@ -39,3 +39,17 @@ SELECT CASE WHEN i<10 THEN 'rare' ELSE 'common' END AS k, count(*) FROM bands GR
 ----
 common	122870
 rare	10
+
+statement ok
+CREATE TABLE mixed_bands AS SELECT (i%5)::SMALLINT AS n, i FROM bands
+
+query II
+EXPLAIN SELECT n, CASE WHEN i%2=0 THEN 'even' ELSE 'odd' END AS k, count(*) FROM mixed_bands GROUP BY ALL
+----
+physical_plan	<REGEX>:(?s).*decompress_string.*Hash Group By.*
+
+query III
+SELECT count(*), min(c), max(c) FROM
+(SELECT n, CASE WHEN i%2=0 THEN 'even' ELSE 'odd' END AS k, count(*) AS c FROM mixed_bands GROUP BY ALL) t
+----
+10	12288	12288

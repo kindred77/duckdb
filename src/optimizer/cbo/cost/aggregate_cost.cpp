@@ -728,6 +728,7 @@ struct AggregateEstimator {
 		idx_t nodes = 0;
 		idx_t vector_expressions = 0;
 		idx_t string_keys = 0;
+		idx_t case_extra_words = 0;
 		column_binding_map_t<idx_t> string_scans;
 		InputSlots input_slots;
 		idx_t scan = 0;
@@ -756,7 +757,15 @@ struct AggregateEstimator {
 			while (group < aggregate.groups.size()) {
 				work.Step();
 				auto &key = *aggregate.groups[group++];
-				string_keys += key.GetReturnType().InternalType() == PhysicalType::VARCHAR;
+				const auto type = key.GetReturnType().InternalType();
+				string_keys += type == PhysicalType::VARCHAR;
+				if (key.GetExpressionClass() == ExpressionClass::BOUND_CASE && !key.GetReturnType().IsNested()) {
+					// Mixed branches scatter a result vector. The scalar node already covers the first word.
+					const auto width = GetTypeIdSize(type);
+					if (width > sizeof(uint64_t)) {
+						case_extra_words += (width - 1) / sizeof(uint64_t);
+					}
+				}
 				Bind(key, false);
 			}
 			while (!pending.empty() || function < aggregate.expressions.size()) {
@@ -826,8 +835,8 @@ struct AggregateEstimator {
 		D_ASSERT(cursor.nodes + state_expressions <= scalar.node_count);
 		const auto scalar_expressions = scalar.node_count - cursor.nodes - state_expressions;
 		D_ASSERT(cursor.vector_expressions <= scalar_expressions);
-		const auto result =
-		    EstimateProjectionExpressionWork(input, double(scalar_expressions), double(cursor.vector_expressions));
+		const auto result = EstimateProjectionExpressionWork(
+		    input, double(scalar_expressions + cursor.case_extra_words), double(cursor.vector_expressions));
 		if (scalar.string_scan_inputs.empty()) {
 			return result;
 		}
