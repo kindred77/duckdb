@@ -1,0 +1,25 @@
+# name: test/optimizer/cbo/window_partition_memory.test
+# description: Hashed Window partitions can release blocks while sorting
+# group: [cbo]
+
+statement ok
+SET threads=1;
+
+statement ok
+SET debug_enable_cbo=true;
+
+statement ok
+SET memory_limit='96MB';
+
+query III
+SELECT k, b, count(*)
+FROM (
+    SELECT i % 2 AS k, ntile(2) OVER (PARTITION BY i % 2 ORDER BY i) AS b
+    FROM range(1000000) r(i)
+) t
+GROUP BY k, b ORDER BY k, b;
+----
+0	1	250000
+0	2	250000
+1	1	250000
+1	2	250000

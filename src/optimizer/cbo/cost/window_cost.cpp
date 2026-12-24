@@ -445,6 +445,8 @@ struct WindowEstimator {
 						grouping.has_variable_width = description.variable_grouping;
 						auto &packed = stage(CostOperation::MATERIALIZE, grouping);
 						packed.can_spill = true;
+						// HashedSort scans the partition collection with UNPIN_AFTER_DONE.
+						packed.can_spill_while_scanning = true;
 						packed.extra_cpu_work =
 						    2 * current.local_rows * std::ceil(current.width_bytes / double(sizeof(uint64_t)));
 						for (auto &key : order.Partitions()) {
