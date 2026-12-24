@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/set.hpp"
 #include "duckdb/optimizer/cbo/cost_model.hpp"
 #include "duckdb/optimizer/cbo/memo.hpp"
 #include "duckdb/optimizer/cbo/execution_mapping.hpp"
@@ -40,6 +41,7 @@ struct PhysicalPublication {
 	PhysicalOperatorId family;
 	idx_t generation = 0;
 	idx_t abi = 0;
+	optional<set<idx_t>> stages;
 	vector<LogicalOperatorType> pattern;
 	std::function<bool(const vector<reference<const LogicalOperator>> &)> supports;
 	vector<PublishedVersion> versions;
@@ -66,16 +68,22 @@ private:
 	std::function<shared_ptr<const PublishedOperator>(PublishedMatch)> instantiate;
 };
 
-//! A host publishes the complete approved set for a connection in one atomic replacement.
+class PublicationState;
+struct ExplorationPublication;
+
+//! The two independently approved sets are captured together at query start.
 class PublicationSnapshot {
 public:
 	static void Replace(ClientContext &context, vector<PhysicalPublication> approved);
 	static shared_ptr<const PublicationSnapshot> Capture(ClientContext &context);
-	explicit PublicationSnapshot(vector<PhysicalPublication> approved);
+
 	void Register(NativeRuleRegistry &registry) const;
 
 private:
-	const vector<PhysicalPublication> approved;
+	friend struct ExplorationPublication;
+	friend class PublicationState;
+	shared_ptr<const vector<PhysicalPublication>> physical;
+	shared_ptr<const vector<ExplorationPublication>> exploration;
 };
 
 class PublishedOperator : public TypedPhysicalOperator<PublishedOperator> {

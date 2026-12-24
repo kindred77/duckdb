@@ -796,6 +796,7 @@ struct MemoSearch::State {
 					throw InternalException("Inputs changed during CBO implementation");
 				}
 				provider_version = current;
+				cursor.stage = search.stage.value_or(0);
 				generated = search.implementations->AppendImplementationTemplates(expression, search.budget, cursor);
 				if (search.CurrentVersion() != version || search.implementations->GetVersion() != current) {
 					throw InternalException("Inputs changed during CBO implementation");
@@ -1066,6 +1067,9 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 	const auto count = state->rules ? state->rules->GetEnabledExplorationRules().size() : 0;
 	if (enabled.size() != count) {
 		throw InvalidInputException("CBO stage exploration mask belongs to a different rule registry");
+	}
+	for (idx_t i = 0; i < enabled.size(); i++) {
+		enabled[i] = enabled[i] && state->rules->registry.GetExplorationRule(RuleId(i)).AllowsStage(stage);
 	}
 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
 	const bool semantics_changed =

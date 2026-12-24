@@ -1823,6 +1823,7 @@ struct SearchEngine::State {
 							batch.candidates.push_back(std::move(*owner.prepared_seed));
 							owner.prepared_seed.reset();
 						} else {
+							preparation.stage = owner.key.stage.index;
 							batch = search.implementations.PrepareCandidate(
 							    physical, owner.key.required, owner.key.environment, search.budget, preparation);
 						}

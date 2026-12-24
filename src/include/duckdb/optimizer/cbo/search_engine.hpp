@@ -313,12 +313,14 @@ struct ImplementationTemplateBatch {
 
 //! Owned by one implementation job for a single logical expression and provider version.
 struct ImplementationTemplateCursor {
+	idx_t stage = 0;
 	vector<ImplementationTemplate> expressions;
 	idx_t next_input = 0;
 };
 
 //! A suspended request belongs to its scheduling job. Discarding the job cancels its private work.
 struct RequestCursor {
+	idx_t stage = 0;
 	bool Suspended() const {
 		return bool(progress);
 	}

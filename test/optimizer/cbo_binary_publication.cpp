@@ -6,6 +6,7 @@
 #include "duckdb/main/client_data.hpp"
 #include "duckdb/main/prepared_statement_data.hpp"
 #include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/exploration_publication.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/search_scheduler.hpp"
 #include "duckdb/parser/parser.hpp"
@@ -146,6 +147,88 @@ cbo::PhysicalPublication ProductSnapshot(const shared_ptr<ProductCatalog> &catal
 	return snapshot;
 }
 } // namespace
+
+TEST_CASE("CBO published candidates honor the stage during generation and reuse",
+          "[cbo][cbo_transform_publication][cbo_binary_publication]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	NativeRuleRegistry registry;
+	RegisterNativeImplementationRules(registry);
+	auto snapshot = ProductSnapshot(make_shared_ptr<ProductCatalog>(), 1, true);
+	snapshot.stages = set<idx_t> {5};
+	registry.RegisterPublication(std::move(snapshot));
+	registry.Freeze();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT a.i,b.j FROM range(100) a(i) CROSS JOIN range(2) b(j)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+	auto expression = memo.GetRepresentativeExpressionId(group);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics, registry);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(group, budget);
+	ImplementationTemplateCursor disabled;
+	REQUIRE(provider.AppendImplementationTemplates(expression, budget, disabled));
+	REQUIRE(disabled.expressions.size() == 1);
+	ImplementationTemplateCursor enabled;
+	enabled.stage = 5;
+	REQUIRE(provider.AppendImplementationTemplates(expression, budget, enabled));
+	REQUIRE(enabled.expressions.size() == 3);
+	auto &entry = enabled.expressions.at(1);
+	REQUIRE(entry.physical.op->TryCast<cbo::PublishedOperator>());
+	auto inserted = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(inserted);
+	RequestCursor request;
+	request.stage = 5;
+	REQUIRE(provider.PrepareCandidate(inserted->expression, required, {}, budget, request).candidates.size() == 1);
+	request.stage = 6;
+	REQUIRE(provider.PrepareCandidate(inserted->expression, required, {}, budget, request).candidates.empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO SQL exploration and implementation releases have independent lifetimes",
+          "[cbo][cbo_transform_publication][cbo_binary_publication]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	auto catalog = make_shared_ptr<ProductCatalog>();
+	const string sql = "SELECT a.i,b.j FROM range(100) a(i) CROSS JOIN range(2) b(j)";
+	auto visits = make_shared_ptr<idx_t>(0);
+	NativeRuleDefinition rule;
+	rule.name = "product";
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalCrossProduct::TYPE,
+	                                                  vector<MemoPattern>(2, MemoPattern::CreateGroupPattern()));
+	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+		return true;
+	};
+	rule.generate = [visits](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		++*visits;
+	};
+	auto review = [](const cbo::ExplorationPublication &entry) {
+		return entry.evidence == 99;
+	};
+	cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(catalog, 1, true)});
+	cbo::ExplorationPublication::Replace(*con.context, {{"binary_test", 1, 99, rule}}, review);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	REQUIRE(*visits > 0);
+	REQUIRE(catalog->bound == 1);
+	auto count = *visits;
+	cbo::PublicationSnapshot::Replace(*con.context, {});
+	REQUIRE_NO_FAIL(con.Query(sql));
+	REQUIRE(*visits > count);
+	REQUIRE(catalog->binds == 1);
+	count = *visits;
+	cbo::PublicationSnapshot::Replace(*con.context, {ProductSnapshot(catalog, 2, true)});
+	cbo::ExplorationPublication::Replace(*con.context, {}, review);
+	REQUIRE_NO_FAIL(con.Query(sql));
+	REQUIRE(*visits == count);
+	REQUIRE(catalog->bound == 2);
+}
 
 TEST_CASE("CBO SQL uses connection publications and preserves a prepared version after replacement",
           "[cbo][cbo_binary_publication][cbo_sql_publication]") {

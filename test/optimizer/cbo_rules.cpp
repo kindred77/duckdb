@@ -10,6 +10,7 @@
 #include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
+#include "duckdb/optimizer/cbo/exploration_publication.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -147,6 +148,76 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 	return rule;
 }
 } // namespace
+
+TEST_CASE("CBO approves exploration separately and freezes its stage and generation",
+          "[cbo][cbo_transform_publication]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection isolated(db);
+	using Snapshot = cbo::PublicationSnapshot;
+	using Approval = cbo::ExplorationPublication;
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto rule = RegistryConstantRule("fold", 3);
+	rule.stages = set<idx_t> {7};
+	auto rejected = make_shared_ptr<idx_t>(0);
+	rule.compatible = [rejected](optional<cbo::TransformId> source) {
+		if (source) {
+			++*rejected;
+			return false;
+		}
+		return true;
+	};
+	rule.promise = [](GroupExpressionId expression, NativeRuleContext &context) {
+		REQUIRE_FALSE(context.memo.GetExpressionOrigin(expression));
+		return true;
+	};
+	auto generate = rule.generate;
+	rule.generate = [calls, generate](const MemoBinding &binding, NativeRuleContext &context,
+	                                  NativeCandidateEmitter &sink) {
+		++*calls;
+		generate(binding, context, sink);
+	};
+	Approval entry {"example", 1, 17, rule};
+	auto approve = [](const Approval &candidate) {
+		return candidate.provider == "example" && candidate.evidence == 17;
+	};
+	Approval::Replace(*con.context, {entry}, approve);
+	auto first = Snapshot::Capture(*con.context);
+	REQUIRE(first);
+	REQUIRE_FALSE(Snapshot::Capture(*isolated.context));
+	auto bad = entry;
+	bad.evidence = 18;
+	REQUIRE_THROWS(Approval::Replace(*con.context, {bad}, approve));
+	REQUIRE_THROWS(Approval::Replace(*con.context, {entry, entry}, approve));
+	bad = entry;
+	bad.rule.id = cbo::TransformId::GET_TO_SCAN;
+	REQUIRE_THROWS(Approval::Replace(*con.context, {bad}, approve));
+	Snapshot::Replace(*con.context, {});
+	auto current = Snapshot::Capture(*con.context);
+	REQUIRE(current);
+	Approval::Replace(*con.context, {}, approve);
+	REQUIRE_FALSE(Snapshot::Capture(*con.context));
+
+	NativeRuleRegistry registry;
+	first->Register(registry);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(registry.GetRuleCount() == 1);
+	auto &jobs = search.GetMemoSearch();
+	for (idx_t stage : {idx_t(6), idx_t(7)}) {
+		jobs.Prepare(stage);
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleExploration(scheduler, root);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		REQUIRE((*calls > 0) == (stage == 7));
+		REQUIRE((*rejected > 0) == (stage == 7));
+		REQUIRE(memo.GetLogicalGroupExpressions(root).size() == (stage == 7 ? 2 : 1));
+	}
+}
 
 TEST_CASE("CBO rolls back an indirect cycle and publishes the next candidate", "[cbo][cbo_rules][cbo_optional_cycle]") {
 	const bool whole_plan = GENERATE(false, true);

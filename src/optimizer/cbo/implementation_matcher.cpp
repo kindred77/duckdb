@@ -46,8 +46,8 @@ vector<NativePhysicalImplementation> ImplementationMatcher::Implementations(Grou
 			continue;
 		}
 		auto kind = *rule.native;
-		if (rule.family == NativeFamily(kind) && rule.Matches(op, children.size()) &&
-		    MatchesInputs(rule, expression, work) &&
+		if (rule.family == NativeFamily(kind) && query.registry.Compatible(rule, query.memo, expression) &&
+		    rule.Matches(op, children.size()) && MatchesInputs(rule, expression, work) &&
 		    (!rule.eligible || rule.eligible(query.metadata, expression, work))) {
 			implementations.push_back(kind);
 		}
@@ -137,11 +137,12 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 			}
 		}
 		idx_t published = 0;
-		for (auto entry :
-		     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+		for (auto entry : query.registry.ImplementationCandidates(
+		         query.memo.GetOperatorSnapshot(expression).GetOperator().type, cursor.stage)) {
 			const auto &rule = entry.get();
-			if (!rule.publication || !rule.Matches(query.memo.GetOperatorSnapshot(expression).GetOperator(),
-			                                       query.memo.GetChildGroups(expression).size())) {
+			if (!rule.publication || !query.registry.Compatible(rule, query.memo, expression) ||
+			    !rule.Matches(query.memo.GetOperatorSnapshot(expression).GetOperator(),
+			                  query.memo.GetChildGroups(expression).size())) {
 				continue;
 			}
 			for (idx_t index = 0; index < rule.publication->versions.size(); index++) {

@@ -115,6 +115,7 @@ void NativeRuleRegistry::RegisterPublication(cbo::PhysicalPublication snapshot) 
 	snapshot.ValidateShape();
 	cbo::ImplementationRule rule;
 	rule.name = snapshot.provider + "." + snapshot.name;
+	rule.stages = snapshot.stages;
 	rule.family = snapshot.family;
 	const auto arity = snapshot.Inputs().size();
 	auto pattern = MemoPattern::CreateOperatorPattern(snapshot.pattern.back(),
@@ -262,6 +263,19 @@ idx_t NativeRuleRegistry::GetRuleCount() const {
 	return rules.size();
 }
 
+bool NativeRuleRegistry::Compatible(const cbo::TransformDefinition &rule, const Memo &memo,
+                                    GroupExpressionId expression) const {
+	if (!rule.compatible) {
+		return true;
+	}
+	auto origin = memo.GetExpressionOrigin(expression);
+	optional<cbo::TransformId> source;
+	if (origin) {
+		source = GetExplorationRule(origin->rule).id;
+	}
+	return InvokeNativeRuleCallback(memo, [&]() { return rule.compatible(source); });
+}
+
 RuleId NativeRuleRegistry::RegisterBuiltin(NativeRuleDefinition rule) {
 	rule.id = cbo::BuiltinTransform(rule.name, cbo::TransformKind::EXPLORE);
 	return RegisterRule(std::move(rule));
@@ -306,12 +320,13 @@ vector<RuleId> NativeRuleRegistry::ExplorationCandidates(LogicalOperatorType roo
 	return result;
 }
 
-vector<reference<const cbo::ImplementationRule>>
-NativeRuleRegistry::ImplementationCandidates(LogicalOperatorType root) const {
+vector<reference<const cbo::ImplementationRule>> NativeRuleRegistry::ImplementationCandidates(LogicalOperatorType root,
+                                                                                              idx_t stage) const {
 	vector<reference<const cbo::ImplementationRule>> result;
-	Candidates(root, implementation).Visit([&](cbo::TransformId id) {
-		result.emplace_back(implementations.at(slots.at(idx_t(id))));
-	});
+	auto candidates = Candidates(root, implementation);
+	auto allowed = stage_implementations.find(stage);
+	candidates.Intersect(allowed == stage_implementations.end() ? unrestricted : allowed->second);
+	candidates.Visit([&](cbo::TransformId id) { result.emplace_back(implementations.at(slots.at(idx_t(id)))); });
 	return result;
 }
 
@@ -344,7 +359,18 @@ void NativeRuleRegistry::Freeze() {
 		install(rules[i], i, exploration);
 	}
 	for (idx_t i = 0; i < implementations.size(); i++) {
+		const auto &rule = implementations[i];
 		install(implementations[i], i, implementation);
+		if (rule.stages) {
+			for (auto stage : *rule.stages) {
+				stage_implementations[stage].Include(*rule.id);
+			}
+		} else {
+			unrestricted.Include(*rule.id);
+		}
+	}
+	for (auto &stage : stage_implementations) {
+		stage.second.Union(unrestricted);
 	}
 	for (idx_t i = 0; i < implementations.size(); ++i) {
 		family_index.emplace(implementations[i].family.index, i);
@@ -902,7 +928,7 @@ bool NativeRuleSearch::RuleMatchesShape(LogicalOperatorType type, idx_t child_co
 
 bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id) const {
 	const auto &rule = registry.rules[rule_id.index];
-	return rule.pattern.CanMatchRoot(memo, expression) &&
+	return registry.Compatible(rule, memo, expression) && rule.pattern.CanMatchRoot(memo, expression) &&
 	       (!rule.original_input_predicate || rule.original_input_predicate(memo, expression)) &&
 	       (!rule.root_predicate || rule.root_predicate(memo.GetOperatorSnapshot(expression).GetOperator()));
 }
@@ -1075,7 +1101,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	D_ASSERT(!saved || saved->cursor);
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
-	if (!IsRuleEnabled(rule)) {
+	if (!rule.AllowsStage(stage) || !IsRuleEnabled(rule)) {
 		return NativeRuleResult::COMPLETED;
 	}
 	NativeRuleContext context(optimizer, memo, budget, *this);

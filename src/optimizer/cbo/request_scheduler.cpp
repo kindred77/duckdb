@@ -40,6 +40,11 @@ SearchCandidateBatch RequestScheduler::Prepare(GroupId group, GroupExpressionId 
 		optional<SearchCandidate> candidate;
 
 		if (physical && physical->op && physical->op->TryCast<cbo::PublishedOperator>()) {
+			const auto &published_op = *physical->op->TryCast<cbo::PublishedOperator>();
+			const auto &stages = published_op.snapshot->stages;
+			if (stages && !stages->count(cursor ? cursor->stage : 0)) {
+				return result;
+			}
 			InputLayout temporary;
 			candidate =
 			    published.PreparePublication(*physical, work, progress ? progress->request.slots : temporary, required);

@@ -95,6 +95,11 @@ struct TransformDefinition {
 	string name;
 	MemoPattern pattern;
 	optional<TransformId> id;
+	std::function<bool(optional<TransformId>)> compatible;
+	optional<set<idx_t>> stages;
+	bool AllowsStage(idx_t stage) const {
+		return !stages || stages->count(stage);
+	}
 };
 
 } // namespace cbo
@@ -164,11 +169,13 @@ public:
 	NativeRuleRegistry &operator=(const NativeRuleRegistry &) = delete;
 	NativeRuleRegistry(NativeRuleRegistry &&) = delete;
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
+	bool Compatible(const cbo::TransformDefinition &rule, const Memo &memo, GroupExpressionId expression) const;
 	RuleId RegisterBuiltin(NativeRuleDefinition rule);
 	void RegisterBuiltin(cbo::ImplementationRule rule);
 	cbo::TransformSet ExplorationStage(const vector<bool> &enabled) const;
 	vector<RuleId> ExplorationCandidates(LogicalOperatorType root, const cbo::TransformSet &stage) const;
-	vector<reference<const cbo::ImplementationRule>> ImplementationCandidates(LogicalOperatorType root) const;
+	vector<reference<const cbo::ImplementationRule>> ImplementationCandidates(LogicalOperatorType root,
+	                                                                          idx_t stage = 0) const;
 	RuleId RegisterRule(NativeRuleDefinition rule);
 	void RegisterImplementation(cbo::ImplementationRule rule);
 	bool CanImplement(const LogicalOperator &op) const;
@@ -188,6 +195,8 @@ private:
 	vector<idx_t> slots;
 	cbo::TransformSet exploration;
 	cbo::TransformSet implementation;
+	cbo::TransformSet unrestricted;
+	map<idx_t, cbo::TransformSet> stage_implementations;
 	cbo::TransformSet wildcard;
 	map<LogicalOperatorType, cbo::TransformSet> extensions;
 	vector<NativeRuleDefinition> rules;
