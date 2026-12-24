@@ -1,6 +1,6 @@
 #include "../engine/fixed_request.hpp"
 #include "order_cost.hpp"
-#include "duckdb/optimizer/cbo/base/native_type_width.hpp"
+#include "duckdb/common/sorting/sort_key.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "../metadata/source_statistics.hpp"
 #include "../base/source_properties.hpp"
@@ -54,10 +54,20 @@ void VisibleOrder::Derive(const RequestCostInputs &inputs, const NativeOperatorS
 }
 
 namespace {
+void EstimateEncodedKeys(const vector<BoundOrderByNode> &keys, NativeCandidateWork &work, SortCostProgress &cursor) {
+	while (cursor.next_key < keys.size()) {
+		const auto &type = keys[cursor.next_key].expression->GetReturnType();
+		const auto width = cursor.key_width.Run(type, cursor.variable_key, [&]() { work.Step(); });
+		// CreateSortKey prefixes each value with a validity byte.
+		cursor.encoded_bytes = NativeCandidateAdd(cursor.encoded_bytes, NativeCandidateAdd(1, width));
+		cursor.next_key++;
+	}
+}
+
 void PrepareSortCost(ClientContext &context, const vector<BoundOrderByNode> &orders,
                      const vector<PropertyColumn> &columns, NativeCandidateWork &work, SortCostProgress &cursor) {
 	D_ASSERT(!orders.empty());
-	if (!cursor.ready) {
+	if (!cursor.key_bytes) {
 		while (cursor.types.size() < columns.size()) {
 			work.Step();
 			cursor.types.push_back(columns[cursor.types.size()].type);
@@ -74,17 +84,26 @@ void PrepareSortCost(ClientContext &context, const vector<BoundOrderByNode> &ord
 		cursor.key_bytes = double(sort.GetKeyLayout().GetRowWidth());
 		cursor.payload_bytes = double(sort.GetPayloadLayout().GetRowWidth());
 		cursor.variable_state = !sort.GetKeyLayout().AllConstant() || !sort.GetPayloadLayout().AllConstant();
+		if (!sort.GetKeyLayout().AllConstant()) {
+			cursor.inline_capacity = SortKeyUtils::GetInlineCapacity(sort.GetKeyLayout().GetSortKeyType());
+		}
 		work.budget.CheckInterrupt();
-		cursor.ready = true;
-		cursor.resolver.reset();
-		cursor.orders.clear();
-		cursor.types.clear();
 	}
+	if (cursor.inline_capacity) {
+		EstimateEncodedKeys(orders, work, cursor);
+	}
+	cursor.ready = true;
+	cursor.resolver.reset();
+	cursor.orders.clear();
+	cursor.types.clear();
 }
 void ApplySortCost(ClientContext &context, const SortCostProgress &cursor, CostInput &cost) {
 	cost.can_spill = BufferManager::GetBufferManager(context).HasTemporaryDirectory();
 	cost.sort_key_bytes = cursor.key_bytes;
-	cost.sort_payload_bytes = cursor.payload_bytes;
+	// Heap-backed keys copy the entire encoding outside the packed comparison row.
+	const auto heap =
+	    cursor.inline_capacity && cursor.encoded_bytes > cursor.inline_capacity ? cursor.encoded_bytes : 0;
+	cost.sort_payload_bytes = NativeCandidateAdd(cursor.payload_bytes, heap);
 	cost.variable_state = cursor.variable_state;
 }
 
@@ -188,15 +207,9 @@ public:
 		const auto &op = inputs.memo.GetOperatorSnapshot(inputs.expression).GetOperator();
 		if (op.type == LogicalTopN::TYPE) {
 			const auto &keys = op.Cast<LogicalTopN>().orders;
-			while (next_key < keys.size()) {
-				const auto &type = keys[next_key].expression->GetReturnType();
-				const auto width = key_width.Run(type, variable_key, [&]() { inputs.work.Step(); });
-				// CreateSortKey prefixes each value with a validity byte.
-				key_bytes = NativeCandidateAdd(key_bytes, NativeCandidateAdd(1, width));
-				next_key++;
-			}
-			cost.sort_key_bytes = key_bytes;
-			cost.variable_state |= variable_key;
+			EstimateEncodedKeys(keys, inputs.work, progress);
+			cost.sort_key_bytes = progress.encoded_bytes;
+			cost.variable_state |= progress.variable_key;
 		} else if (progress.ready) {
 			ApplySortCost(inputs.context, progress, cost);
 		}
@@ -206,10 +219,6 @@ public:
 private:
 	VisibleOrder order_prefix;
 	SortCostProgress progress;
-	NativeTypeWidthWalk key_width;
-	idx_t next_key = 0;
-	double key_bytes = 0;
-	bool variable_key = false;
 };
 class TopKeyRequest final : public RequestCostTask {
 public:

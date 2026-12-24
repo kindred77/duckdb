@@ -3,6 +3,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/optimizer/cbo/cost/cost_preparation.hpp"
 #include "duckdb/execution/column_binding_resolver.hpp"
+#include "duckdb/optimizer/cbo/base/native_type_width.hpp"
 namespace duckdb {
 namespace cbo {
 struct SortCostProgress {
@@ -11,6 +12,11 @@ struct SortCostProgress {
 	vector<LogicalType> types;
 	unique_ptr<ColumnBindingResolver> resolver;
 	vector<BoundOrderByNode> orders;
+	NativeTypeWidthWalk key_width;
+	idx_t next_key = 0;
+	double encoded_bytes = 0;
+	bool variable_key = false;
+	idx_t inline_capacity = 0;
 	double key_bytes = 0;
 	double payload_bytes = 0;
 	bool variable_state = false;

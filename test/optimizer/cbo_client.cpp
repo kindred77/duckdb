@@ -2046,3 +2046,35 @@ TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_cli
 		});
 	}
 }
+
+TEST_CASE("CBO accounts for sort keys that outgrow inline storage", "[cbo][cbo_client][cbo_sort_heap]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys(s VARCHAR, i INTEGER, b BIGINT)"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto width = [&](const string &column) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT s," + column + " FROM keys ORDER BY s," + column);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			double bytes = 0;
+			optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
+				    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+					    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						    if (record->IsExecutable() && record->input.operation == CostOperation::SORT) {
+							    bytes = record->input.sort_key_bytes + record->input.sort_payload_bytes;
+						    }
+					    }
+				    }
+			    });
+			return bytes;
+		};
+		auto narrow = width("i");
+		REQUIRE(narrow > 0);
+		CHECK(width("b") > narrow);
+	});
+}
