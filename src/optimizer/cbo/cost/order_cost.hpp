@@ -7,6 +7,8 @@
 namespace duckdb {
 namespace cbo {
 struct SortCostProgress {
+	idx_t EncodingWork() const;
+
 	vector<ColumnBinding> bindings;
 	vector<idx_t> projections;
 	vector<LogicalType> types;

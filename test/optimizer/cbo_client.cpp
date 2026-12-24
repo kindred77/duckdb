@@ -2138,32 +2138,39 @@ TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_cli
 TEST_CASE("CBO accounts for sort keys that outgrow inline storage", "[cbo][cbo_client][cbo_sort_heap]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys(s VARCHAR, i INTEGER, b BIGINT)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys(s VARCHAR, i INTEGER, b BIGINT, j INTEGER)"));
+	REQUIRE_NO_FAIL(con.Query("INSERT INTO keys VALUES ('x',1,2,3)"));
 	con.context->RunFunctionInTransaction([&]() {
-		auto width = [&](const string &column) {
+		auto quote = [&](const string &keys) {
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT s," + column + " FROM keys ORDER BY s," + column);
+			parser.ParseQuery("SELECT " + keys + " FROM keys ORDER BY " + keys);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
 			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
 			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
-			double bytes = 0;
+			double bytes = 0, work = 0;
 			optimizer.OptimizePhysicalSelectionForTesting(
 			    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &) {
 				    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 					    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
 						    if (record->IsExecutable() && record->input.operation == CostOperation::SORT) {
+							    work = record->input.extra_cpu_work;
 							    bytes = record->input.sort_key_bytes + record->input.sort_payload_bytes;
 						    }
 					    }
 				    }
 			    });
-			return bytes;
+			return make_pair(bytes, work);
 		};
-		auto narrow = width("i");
+		auto narrow = quote("s,i").first;
 		REQUIRE(narrow > 0);
-		CHECK(width("b") > narrow);
+		CHECK(quote("s,b").first > narrow);
+		auto inlined = quote("i,j");
+		auto external = quote("i,b");
+		REQUIRE(inlined.first > 0);
+		CHECK(inlined.first == external.first);
+		CHECK(inlined.second < external.second);
 	});
 }
 

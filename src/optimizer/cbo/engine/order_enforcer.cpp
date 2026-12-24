@@ -21,7 +21,7 @@ optional<SearchCandidate> OrderEnforcer::Sort(GroupId group, const RequiredPrope
 		return nullopt;
 	}
 	PendingRecipe completion(std::move(*cursor.candidate), cursor.estimated_rows);
-	completion.expression_count = cursor.collation_functions;
+	completion.expression_count = cursor.collation_functions + cursor.cost.EncodingWork();
 	completion.program = cbo::FreezeParameters<false>(cursor.keys);
 	return builder.CompleteCandidate(std::move(completion), NativePhysicalImplementation::ORDER, required, environment,
 	                                 work, resume ? &resume->completion : nullptr, resume ? &resume->walk : nullptr);

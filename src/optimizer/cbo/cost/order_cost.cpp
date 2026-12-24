@@ -53,6 +53,15 @@ void VisibleOrder::Derive(const RequestCostInputs &inputs, const NativeOperatorS
 	properties.order = order;
 }
 
+idx_t SortCostProgress::EncodingWork() const {
+	// Fixed keys pass through a temporary BLOB before packing into sort rows.
+	if (inline_capacity || variable_key || encoded_bytes <= string_t::INLINE_LENGTH) {
+		return 0;
+	}
+	// Write and gather the external words once per input row.
+	return 2 * ExactNumericCast<idx_t>(std::ceil(encoded_bytes / sizeof(uint64_t)));
+}
+
 namespace {
 void EstimateEncodedKeys(const vector<BoundOrderByNode> &keys, NativeCandidateWork &work, SortCostProgress &cursor) {
 	while (cursor.next_key < keys.size()) {
@@ -89,7 +98,7 @@ void PrepareSortCost(ClientContext &context, const vector<BoundOrderByNode> &ord
 		}
 		work.budget.CheckInterrupt();
 	}
-	if (cursor.inline_capacity) {
+	if (cursor.inline_capacity || cursor.key_bytes > string_t::INLINE_LENGTH) {
 		EstimateEncodedKeys(orders, work, cursor);
 	}
 	cursor.ready = true;
@@ -169,6 +178,9 @@ private:
 };
 class OrderRequest final : public RequestCostTask {
 public:
+	explicit OrderRequest(idx_t nodes) : nodes(nodes) {
+	}
+	shared_ptr<const CostProgram> Bind() const override;
 	bool Derive(const RequestCostInputs &inputs, const MemoSlotMapping &, DerivedProperties &properties) override {
 		const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
 		const auto &op = snapshot.GetOperator();
@@ -217,6 +229,7 @@ public:
 	}
 
 private:
+	const idx_t nodes;
 	VisibleOrder order_prefix;
 	SortCostProgress progress;
 };
@@ -261,7 +274,7 @@ public:
 		if (filter) {
 			return make_uniq<TopKeyRequest>(nodes);
 		}
-		return make_uniq<OrderRequest>();
+		return make_uniq<OrderRequest>(nodes);
 	}
 	unique_ptr<CostPreparationTask> Start() const override {
 		if (memory) {
@@ -275,6 +288,14 @@ private:
 	const bool filter;
 	shared_ptr<const NativeTopKeyMemory> memory;
 };
+shared_ptr<const CostProgram> OrderRequest::Bind() const {
+	auto work = progress.ready ? progress.EncodingWork() : 0;
+	if (!work) {
+		return nullptr;
+	}
+	return make_shared_ptr<const OrderProgram>(nodes + work, false);
+}
+
 shared_ptr<const CostProgram> TopKeyRequest::Bind() const {
 	return make_shared_ptr<const OrderProgram>(nodes, true, top_key);
 }
@@ -361,6 +382,8 @@ bool OrderEnforcement::Prepare(ClientContext &context, const Memo &memo, NativeS
 		}
 		PrepareSortCost(context, *keys, columns, work, cost);
 		ApplySortCost(context, cost, result.cost);
+		result.cost.extra_cpu_work =
+		    NativeCandidateAdd(result.cost.extra_cpu_work, cost.EncodingWork() * result.cost.output.local_rows);
 		result.cost.topology = environment.topology;
 	}
 
