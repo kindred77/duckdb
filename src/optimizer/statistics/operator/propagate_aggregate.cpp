@@ -326,7 +326,8 @@ void CapGroupedAggregateCardinalityByKeyDomain(LogicalAggregate &aggr, optional_
 } // namespace
 
 static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
-                                     vector<PartitionStatistics> &partition_stats) {
+                                     vector<PartitionStatistics> &partition_stats,
+                                     const std::function<void()> &checkpoint) {
 	vector<PartitionFilterStatistics> filters;
 	bool can_skip_evaluation = true;
 	get.table_filters.VisitFilters([&](const TableFilter &table_filter, array_ptr<const ProjectionIndex> columns) {
@@ -345,6 +346,9 @@ static bool PruneAggregatePartitions(LogicalGet &get, ClientContext &context,
 	}
 	vector<PartitionStatistics> retained;
 	for (auto &partition : partition_stats) {
+		if (checkpoint) {
+			checkpoint();
+		}
 		auto group = partition.partition_row_group;
 		if (!group || group->HasPendingWrites()) {
 			return false;
@@ -488,7 +492,7 @@ void TryFoldPartitionAggregates(ClientContext &context, unique_ptr<LogicalOperat
 
 	vector<LogicalType> types;
 	vector<unique_ptr<Expression>> agg_results;
-	if (!PruneAggregatePartitions(get, context, partition_stats)) {
+	if (!PruneAggregatePartitions(get, context, partition_stats, checkpoint)) {
 		return;
 	}
 

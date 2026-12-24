@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/late_materialization.hpp"
 #include "duckdb/optimizer/partition_aggregate.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/function/scalar/string_cost.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
@@ -312,7 +313,8 @@ struct PartitionAggregateGeneration {
 				return false;
 			}
 			for (auto &expr : input.get().expressions) {
-				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+				    expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
 					return false;
 				}
 			}
@@ -323,13 +325,20 @@ struct PartitionAggregateGeneration {
 		}
 		auto &get = input.get().Cast<LogicalGet>();
 		if (!get.function.get_partition_stats_bounded || !get.bind_data || get.bind_data->SupportStatementCache() ||
-		    get.table_filters.HasFilters() || get.dynamic_filters || get.extra_info.sample_options ||
-		    get.has_pushed_projection || get.at_clause) {
+		    get.table_filters.HasMultiColumnFilters() || get.table_filters.ColumnFilterCount() > 1 ||
+		    get.dynamic_filters || get.extra_info.sample_options || get.has_pushed_projection || get.at_clause) {
 			return false;
+		}
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "FoldPartitions");
+			if (filter.expr->HasParameter() || filter.expr->IsVolatile() || filter.expr->CanThrow() ||
+			    ExpressionFilter::IsOptionalExpression(*filter.expr)) {
+				return false;
+			}
 		}
 		// Prepay the complete source walk and each reduction before borrowing row group metadata.
 		static constexpr idx_t MAX_PARTITIONS = 1024;
-		while (paid < MAX_PARTITIONS * (1 + plan->expressions.size())) {
+		while (paid < MAX_PARTITIONS * (1 + get.table_filters.ColumnFilterCount() + plan->expressions.size())) {
 			checkpoint();
 			paid++;
 		}
