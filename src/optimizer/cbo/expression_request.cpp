@@ -58,7 +58,7 @@ optional<SearchCandidate> ExpressionRequest::Build(GroupExpressionId expression,
 		if (!rule || !available(*rule)) {
 			return nullopt;
 		}
-		seed = rule->Apply(query.memo, expression);
+		seed = rule->Select(query.memo, expression, requested_family);
 	} else {
 		auto rule = query.registry.FindImplementation(query.memo.GetPhysicalExpression(physical).implementation);
 		if (!rule || !available(*rule)) {

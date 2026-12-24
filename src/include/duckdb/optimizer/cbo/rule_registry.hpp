@@ -168,13 +168,23 @@ namespace cbo {
 struct CostMetadata;
 struct PhysicalPublication;
 
+struct ImplementationResult {
+	optional<ImplementationTemplate> value;
+	bool more = false;
+};
+
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
 struct ImplementationRule : TransformDefinition {
 	optional<NativePhysicalImplementation> native;
 	PhysicalOperatorId family;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;
 	std::function<bool(const Memo &, const MemoBinding &)> legal_binding;
-	std::function<ImplementationTemplate(const Memo &, const MemoBinding &)> generate;
+	vector<PhysicalOperatorId> additional_families;
+	std::function<ImplementationResult(const Memo &, const MemoBinding &, idx_t)> generate;
+	bool Produces(PhysicalOperatorId id) const {
+		return family == id ||
+		       std::find(additional_families.begin(), additional_families.end(), id) != additional_families.end();
+	}
 
 	shared_ptr<const PhysicalPublication> publication;
 
@@ -191,8 +201,8 @@ struct ImplementationRule : TransformDefinition {
 	std::function<bool(const LogicalOperator &, idx_t)> standalone;
 
 	bool Matches(const LogicalOperator &op, idx_t arity) const;
-	ImplementationTemplate Apply(const Memo &memo, const MemoBinding &binding) const;
-	ImplementationTemplate Apply(const Memo &memo, GroupExpressionId expression) const;
+	ImplementationResult Next(const Memo &memo, const MemoBinding &binding, idx_t position) const;
+	ImplementationTemplate Select(const Memo &memo, GroupExpressionId expression, PhysicalOperatorId requested) const;
 };
 
 } // namespace cbo

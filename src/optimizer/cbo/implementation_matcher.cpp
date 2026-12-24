@@ -67,7 +67,7 @@ struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::St
 	optional<MemoBinding> binding;
 	BindingSummary summary;
 	idx_t outputs = 0;
-	idx_t next_version = 0;
+	idx_t next_result = 0;
 	optional<PublishedMatch> match;
 	bool eligible = false;
 	bool checked = false;
@@ -159,27 +159,34 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
 			progress.checked = true;
 		}
 		if (!rule.publication) {
-			work.Step();
-			auto result = rule.Apply(query.memo, *progress.binding);
-			result.physical.implementation_version = progress.version;
-			cursor.expressions.push_back(std::move(result));
-			++progress.outputs;
+			for (;;) {
+				work.Step();
+				auto result = rule.Next(query.memo, *progress.binding, progress.next_result);
+				if (result.value) {
+					cursor.CheckCapacity();
+					result.value->physical.implementation_version = progress.version;
+					cursor.expressions.push_back(std::move(*result.value));
+					++progress.outputs;
+				}
+				++progress.next_result;
+				if (!result.more) {
+					break;
+				}
+			}
 		} else {
 			const auto &versions = rule.publication->versions;
-			for (; progress.next_version < versions.size(); ++progress.next_version) {
-				auto index = progress.next_version;
+			for (; progress.next_result < versions.size(); ++progress.next_result) {
+				auto index = progress.next_result;
 				work.Step();
 				if (!versions[index].model) {
 					continue;
 				}
-				if (cursor.expressions.size() >= 100000) {
-					throw InvalidInputException("CBO implementation template limit exceeded");
-				}
+				cursor.CheckCapacity();
 				auto &match = *progress.match;
 				match.version_index = index;
 				auto op = rule.publication->Instantiate(match);
-				if (!op || op->snapshot != rule.publication || &op->version != &versions[index] ||
-				    op->path != match.path) {
+				if (!op || op->family != rule.family || !op->CostModel() || op->EnforcedOrder() ||
+				    op->snapshot != rule.publication || &op->version != &versions[index] || op->path != match.path) {
 					throw InternalException("Publication changed its selected snapshot, binding or version");
 				}
 				ImplementationTemplate result;
@@ -196,7 +203,7 @@ bool ImplementationMatcher::AppendBindings(const ImplementationRule &rule, Trave
 		const bool more = rule.binding_policy.Finish(progress.summary, *progress.binding, true, progress.outputs);
 		progress.outputs = 0;
 		progress.match = nullopt;
-		progress.next_version = 0;
+		progress.next_result = 0;
 		progress.binding = nullopt;
 		if (!more || !traverse) {
 			return true;
@@ -236,6 +243,11 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 			progress.bindings.reset();
 			progress.summary = {};
 			progress.eligible = false;
+			if (cursor.one_rule && progress.next_rule + 1 < candidates.size() && !cursor.expressions.empty()) {
+				++progress.next_rule;
+				cursor.more_rules = true;
+				return true;
+			}
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
 		return false;

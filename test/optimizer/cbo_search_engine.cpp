@@ -3049,6 +3049,78 @@ TEST_CASE("CBO resumes an interrupted implementation factory before publishing t
 	CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
 }
 
+TEST_CASE("CBO implementation jobs release each rule and count duplicates across batches",
+          "[cbo][cbo_implementation_jobs][cbo_rule_batches]") {
+	enum class Mode { NORMAL, LIMIT, MEMORY, CANCEL };
+	const auto mode = GENERATE(Mode::NORMAL, Mode::LIMIT, Mode::MEMORY, Mode::CANCEL);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 2000000);
+	struct Provider : FrameworkProvider {
+		Provider(const Memo &memo, Mode mode) : FrameworkProvider(memo), mode(mode) {
+		}
+		Mode mode;
+		idx_t calls = 0;
+		bool AppendImplementationTemplates(GroupExpressionId source, SearchBudget &work,
+		                                   ImplementationTemplateCursor &cursor) override {
+			REQUIRE(cursor.one_rule);
+			REQUIRE(cursor.expressions.empty());
+			CHECK(cursor.expressions.capacity() == 0);
+			++calls;
+			const auto count = mode == Mode::LIMIT ? ImplementationTemplate::MAX_TEMPLATES : 1;
+			if (calls == 2) {
+				CHECK(cursor.released == count);
+				CHECK(memo.GetGroupExpressions(memo.GetExpressionGroup(source)).size() == 2);
+				if (mode == Mode::MEMORY) {
+					throw OutOfMemoryException("test rule memory failure");
+				}
+				if (mode == Mode::CANCEL) {
+					throw InterruptException();
+				}
+			}
+			PhysicalExpressionDescriptor physical;
+			physical.origin = source;
+			physical.implementation = PhysicalOperatorId(calls);
+			physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
+			physical.implementation_version = version;
+			for (idx_t i = 0; i < (calls == 1 ? count : 1); ++i) {
+				cursor.CheckCapacity();
+				REQUIRE(work.TryConsumeWork(SearchWork::GENERATE));
+				cursor.expressions.push_back({physical, {}});
+			}
+			cursor.more_rules = calls == 1;
+			return true;
+		}
+	} provider(memo, mode);
+	MemoSearch jobs(memo, budget, nullptr, &provider);
+	jobs.Prepare();
+	SearchScheduler scheduler(budget, 1000);
+	jobs.ScheduleImplementation(scheduler, root);
+	if (mode == Mode::NORMAL) {
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		CHECK(jobs.GetState(root) == MemoState::IMPLEMENTED);
+		CHECK(memo.GetGroupExpressions(root).size() == 3);
+	} else {
+		if (mode == Mode::LIMIT) {
+			REQUIRE_THROWS_WITH(scheduler.ExecuteTasks(), Catch::Contains("implementation template limit exceeded"));
+			CHECK(budget.GetConsumedWork(SearchWork::GENERATE) == 100000);
+		} else if (mode == Mode::MEMORY) {
+			REQUIRE_THROWS_MATCHES(
+			    scheduler.ExecuteTasks(), std::exception,
+			    ExceptionMatches(ExceptionType::OUT_OF_MEMORY, Catch::Contains("test rule memory failure")));
+		} else {
+			REQUIRE_THROWS_MATCHES(scheduler.ExecuteTasks(), std::exception,
+			                       ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("")));
+		}
+		CHECK(jobs.GetState(root) != MemoState::IMPLEMENTED);
+		CHECK(memo.GetGroupExpressions(root).size() == 2);
+	}
+	CHECK(provider.calls == 2);
+}
+
 TEST_CASE("CBO native template cursor enumerates aggregate implementations one at a time",
           "[cbo][cbo_implementation_jobs][cbo_implementation_resume]") {
 	DuckDB db(nullptr);

@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/optimizer/cbo/native_implementation.hpp"
@@ -2641,7 +2642,7 @@ TEST_CASE("CBO variadic patterns preserve fixed ends and independently bind repe
 
 TEST_CASE("CBO physical rules receive concrete bindings once across work slices",
           "[cbo][cbo_binding_cursor][cbo_physical_bindings]") {
-	const idx_t stop = GENERATE(0, 1, 2);
+	const idx_t stop = GENERATE(0, 1, 2, 3, 4);
 	const bool sliced = GENERATE(false, true);
 	CAPTURE(stop, sliced);
 	DuckDB db(nullptr);
@@ -2672,11 +2673,28 @@ TEST_CASE("CBO physical rules receive concrete bindings once across work slices"
 		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalCrossProduct::TYPE, {projection, projection});
 		rule.legal_binding = [&](const Memo &, const MemoBinding &binding) {
 			visits.emplace_back(binding.children.at(0).expression, binding.children.at(1).expression);
-			return visits.size() != 1;
+			return stop >= 3 || visits.size() != 1;
 		};
-		rule.generate = [&, build = rule.generate](const Memo &owner, const MemoBinding &binding) {
+		if (stop == 3) {
+			for (idx_t i = 0; i < 12; ++i) {
+				rule.additional_families.emplace_back(2000 + i);
+			}
+		}
+		rule.generate = [&, build = rule.generate](const Memo &owner, const MemoBinding &binding, idx_t position) {
 			generated.emplace_back(binding.children.at(0).expression, binding.children.at(1).expression);
-			return build(owner, binding);
+			if (stop == 4 && visits.size() == 1) {
+				return cbo::ImplementationResult {};
+			}
+			auto item = build(owner, binding, position);
+			if (stop == 3) {
+				REQUIRE(position < 3);
+				const auto id = 2000 + 2 * (visits.size() - 1) + (position == 1 ? 1 : 0);
+				item.value->physical.op = make_shared_ptr<cbo::PhysicalCrossProduct>(
+				    PhysicalOperatorId(id), owner.GetLogicalExpressionIdentity(source),
+				    owner.GetOperatorSnapshotOwner(source));
+				item.more = position < 2;
+			}
+			return item;
 		};
 		rule.binding_policy.apply_once = stop == 1;
 		if (stop == 2) {
@@ -2684,6 +2702,13 @@ TEST_CASE("CBO physical rules receive concrete bindings once across work slices"
 				CHECK(summary.visited == summary.applications + 1);
 				CHECK(summary.results == summary.applications);
 				return summary.results < 2;
+			};
+		}
+		if (stop == 4) {
+			rule.binding_policy.continue_after_output = [](const MemoBinding &, const cbo::BindingSummary &summary) {
+				CHECK(summary.applications == 2);
+				CHECK(summary.results == 1);
+				return false;
 			};
 		}
 		registry.RegisterImplementation(std::move(rule));
@@ -2702,13 +2727,30 @@ TEST_CASE("CBO physical rules receive concrete bindings once across work slices"
 	REQUIRE(done);
 	vector<pair<GroupExpressionId, GroupExpressionId>> expected {{left, right}, {left, r2}, {left, r3},
 	                                                             {l2, right},   {l2, r2},   {l2, r3}};
-	if (stop) {
+	if (stop == 4) {
+		expected.resize(2);
+	} else if (stop && stop < 3) {
 		expected.resize(stop + 1);
 	}
 	CHECK(visits == expected);
-	expected.erase(expected.begin());
-	CHECK(generated == expected);
-	CHECK(cursor.expressions.size() == expected.size());
+	if (stop == 3) {
+		REQUIRE(cursor.expressions.size() == 18);
+		REQUIRE(generated.size() == 18);
+		for (idx_t i = 0; i < 18; ++i) {
+			CHECK(generated[i] == expected[i / 3]);
+			auto &entry = cursor.expressions[i];
+			CHECK(entry.physical.implementation.index == 2000 + 2 * (i / 3) + (i % 3 == 1 ? 1 : 0));
+			REQUIRE(memo.InsertPhysicalExpression(entry.physical, entry.children));
+		}
+		CHECK(memo.GetGroupExpressions(root).size() == 13);
+	} else if (stop == 4) {
+		CHECK(generated == expected);
+		CHECK(cursor.expressions.size() == 1);
+	} else {
+		expected.erase(expected.begin());
+		CHECK(generated == expected);
+		CHECK(cursor.expressions.size() == expected.size());
+	}
 	con.Rollback();
 }
 

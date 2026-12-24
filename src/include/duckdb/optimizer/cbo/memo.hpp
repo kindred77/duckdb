@@ -53,6 +53,7 @@ struct PhysicalExpressionDescriptor {
 };
 
 struct ImplementationTemplate {
+	static constexpr idx_t MAX_TEMPLATES = 100000;
 	PhysicalExpressionDescriptor physical;
 	vector<GroupId> children;
 };

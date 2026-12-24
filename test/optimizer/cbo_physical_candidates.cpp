@@ -367,7 +367,7 @@ TEST_CASE("CBO implementation rules freeze independently of exploration and emit
 	idx_t matches = 0;
 	for (const auto &rule : registry.Implementations()) {
 		if (rule.family == alternative.physical.implementation) {
-			REQUIRE_THROWS(rule.Apply(memo, child));
+			REQUIRE_THROWS(rule.Select(memo, child, rule.family));
 			matches++;
 		}
 	}
@@ -419,8 +419,8 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 		REQUIRE(NativeImplementation(descriptor.op->family) == family);
 		shared_ptr<const cbo::PhysicalOperator> duplicate;
 		for (const auto &rule : DefaultImplementationRules().Implementations()) {
-			if (rule.family == descriptor.implementation) {
-				duplicate = rule.Apply(memo, descriptor.origin).physical.op;
+			if (rule.Produces(descriptor.implementation)) {
+				duplicate = rule.Select(memo, descriptor.origin, descriptor.implementation).physical.op;
 				break;
 			}
 		}

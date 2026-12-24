@@ -83,7 +83,8 @@ bool cbo::ImplementationRule::Matches(const LogicalOperator &op, idx_t arity) co
 	return pattern.CanMatchRoot(op.type, arity) && legal(op, arity);
 }
 
-ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExpressionId expression) const {
+ImplementationTemplate cbo::ImplementationRule::Select(const Memo &memo, GroupExpressionId expression,
+                                                       PhysicalOperatorId requested) const {
 	if (!Matches(memo.GetOperatorSnapshot(expression).GetOperator(), memo.GetChildGroups(expression).size())) {
 		throw InvalidInputException("Implementation rule %s does not match the source expression", name);
 	}
@@ -93,19 +94,43 @@ ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, GroupExp
 	if (pattern.RequiresTraversal() || legal_binding) {
 		throw InternalException("Implementation requires a concrete binding");
 	}
-	return Apply(memo, MemoBinding::BindGroupLeaves(memo, expression));
+	auto binding = MemoBinding::BindGroupLeaves(memo, expression);
+	for (idx_t position = 0; position < ImplementationTemplate::MAX_TEMPLATES; ++position) {
+		auto output = Next(memo, binding, position);
+		if (output.value && output.value->physical.implementation == requested) {
+			return std::move(*output.value);
+		}
+		if (!output.more) {
+			break;
+		}
+	}
+	throw InternalException("Physical transform did not emit the requested family");
 }
 
-ImplementationTemplate cbo::ImplementationRule::Apply(const Memo &memo, const MemoBinding &binding) const {
-	const auto expression = binding.expression;
-	auto result = generate(memo, binding);
-	auto &descriptor = result.physical;
-	if (!descriptor.op || descriptor.op->family != family || !descriptor.op->CostModel() ||
-	    !descriptor.op->AcceptsArity(result.children.size()) || descriptor.enforcer) {
+cbo::ImplementationResult cbo::ImplementationRule::Next(const Memo &memo, const MemoBinding &binding,
+                                                        idx_t position) const {
+	if (!generate || binding.memo_version != memo.GetVersion()) {
+		throw InternalException("Invalid or stale physical transform binding");
+	}
+	auto result = generate(memo, binding, position);
+	if (!result.value) {
+		if (result.more) {
+			throw InternalException("Empty physical transform result cannot request continuation");
+		}
+		return result;
+	}
+	auto &entry = *result.value;
+	auto &descriptor = entry.physical;
+	if (!descriptor.op || !Produces(descriptor.op->family) || !descriptor.op->CostModel() ||
+	    !descriptor.op->AcceptsArity(entry.children.size()) || descriptor.enforcer || descriptor.op->EnforcedOrder() ||
+	    (descriptor.origin.IsValid() && descriptor.origin != binding.expression) ||
+	    (descriptor.implementation.IsValid() && descriptor.implementation != descriptor.op->family) ||
+	    descriptor.implementation_version || descriptor.memo_version ||
+	    (descriptor.op->RequiresOriginalInputs() && entry.children != memo.GetChildGroups(binding.expression))) {
 		throw InternalException("Invalid physical alternative from implementation rule %s", name);
 	}
-	descriptor.origin = expression;
-	descriptor.implementation = family;
+	descriptor.origin = binding.expression;
+	descriptor.implementation = descriptor.op->family;
 	return result;
 }
 
@@ -203,8 +228,16 @@ void NativeRuleRegistry::RegisterImplementation(cbo::ImplementationRule rule) {
 			}
 		}
 	}
+	unordered_set<idx_t> declared {rule.family.index};
+	for (auto id : rule.additional_families) {
+		if (rule.publication || !id.IsValid() || !declared.insert(id.index).second) {
+			throw InvalidInputException("Invalid physical transform family declaration");
+		}
+	}
 	for (const auto &existing : implementations) {
-		if (existing.name == rule.name || existing.family == rule.family) {
+		if (existing.name == rule.name || existing.Produces(rule.family) ||
+		    std::any_of(rule.additional_families.begin(), rule.additional_families.end(),
+		                [&](PhysicalOperatorId id) { return existing.Produces(id); })) {
 			throw InvalidInputException("Duplicate physical implementation rule %s", rule.name);
 		}
 	}
@@ -386,6 +419,9 @@ void NativeRuleRegistry::Freeze() {
 	}
 	for (idx_t i = 0; i < implementations.size(); ++i) {
 		family_index.emplace(implementations[i].family.index, i);
+		for (auto id : implementations[i].additional_families) {
+			family_index.emplace(id.index, i);
+		}
 	}
 	frozen = true;
 }

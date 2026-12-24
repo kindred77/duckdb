@@ -314,6 +314,20 @@ struct ImplementationTemplateBatch {
 
 //! Owned by one implementation job for a single logical expression and provider version.
 struct ImplementationTemplateCursor {
+	//! Memo jobs consume and release each completed rule. Inspection callers collect the full sequence.
+	bool one_rule = false;
+	bool more_rules = false;
+	idx_t released = 0;
+	void CheckCapacity() const {
+		if (expressions.size() >= ImplementationTemplate::MAX_TEMPLATES - released) {
+			throw InvalidInputException("CBO implementation template limit exceeded");
+		}
+	}
+	void ReleaseRule() {
+		released += expressions.size();
+		vector<ImplementationTemplate>().swap(expressions);
+		more_rules = false;
+	}
 	idx_t stage = 0;
 	vector<ImplementationTemplate> expressions;
 	idx_t next_input = 0;

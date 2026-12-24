@@ -790,40 +790,50 @@ struct MemoSearch::State {
 			if (version != search.CurrentVersion() || !search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
-			if (!generated) {
-				const auto current = search.implementations->GetVersion();
-				if (provider_version && *provider_version != current) {
-					throw InternalException("Inputs changed during CBO implementation");
-				}
-				provider_version = current;
-				cursor.stage = search.stage.value_or(0);
-				generated = search.implementations->AppendImplementationTemplates(expression, search.budget, cursor);
-				if (search.CurrentVersion() != version || search.implementations->GetVersion() != current) {
-					throw InternalException("Inputs changed during CBO implementation");
-				}
-				if (cursor.expressions.size() > 100000) {
-					throw InvalidInputException("CBO implementation template limit exceeded");
-				}
+			cursor.one_rule = true;
+			for (;;) {
 				if (!generated) {
-					if (!search.budget.IsExhausted()) {
-						throw InternalException("Incomplete implementation templates without exhausted budget");
+					const auto current = search.implementations->GetVersion();
+					if (provider_version && *provider_version != current) {
+						throw InternalException("Inputs changed during CBO implementation");
 					}
-					return SearchJobResult::YIELD;
+					provider_version = current;
+					cursor.stage = search.stage.value_or(0);
+					generated =
+					    search.implementations->AppendImplementationTemplates(expression, search.budget, cursor);
+					if (search.CurrentVersion() != version || search.implementations->GetVersion() != current) {
+						throw InternalException("Inputs changed during CBO implementation");
+					}
+					if (cursor.expressions.size() > ImplementationTemplate::MAX_TEMPLATES - cursor.released) {
+						throw InvalidInputException("CBO implementation template limit exceeded");
+					}
+					if (!generated) {
+						if (!search.budget.IsExhausted()) {
+							throw InternalException("Incomplete implementation templates without exhausted budget");
+						}
+						return SearchJobResult::YIELD;
+					}
 				}
+				while (next < cursor.expressions.size()) {
+					auto &entry = cursor.expressions[next];
+					if (entry.physical.origin != expression || entry.physical.enforcer ||
+					    entry.physical.implementation_version != search.implementations->GetVersion()) {
+						throw InternalException("Invalid CBO implementation template");
+					}
+					auto inserted = insertion.Insert(search.memo, search.budget, entry.physical, entry.children);
+					if (!inserted) {
+						return SearchJobResult::YIELD;
+					}
+					next++;
+				}
+				const bool more = cursor.more_rules;
+				cursor.ReleaseRule();
+				if (!more) {
+					return SearchJobResult::COMPLETED;
+				}
+				generated = false;
+				next = 0;
 			}
-			while (next < cursor.expressions.size()) {
-				auto &entry = cursor.expressions[next];
-				if (entry.physical.origin != expression || entry.physical.enforcer ||
-				    entry.physical.implementation_version != search.implementations->GetVersion()) {
-					throw InternalException("Invalid CBO implementation template");
-				}
-				auto inserted = insertion.Insert(search.memo, search.budget, entry.physical, entry.children);
-				if (!inserted) {
-					return SearchJobResult::YIELD;
-				}
-				next++;
-			}
-			return SearchJobResult::COMPLETED;
 		}
 
 	private:

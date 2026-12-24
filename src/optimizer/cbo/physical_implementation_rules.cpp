@@ -91,13 +91,14 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 			return check ? !check(op, count) : NativeAdmission::IsSupported(op, implementation, count);
 		};
 	}
-	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding) {
+	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding,
+	                                       idx_t) -> cbo::ImplementationResult {
 		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		result.physical.op = make_shared_ptr<OP>(family, memo.GetLogicalExpressionIdentity(expression),
 		                                         memo.GetOperatorSnapshotOwner(expression));
 		result.children = memo.GetChildGroups(expression);
-		return result;
+		return {std::move(result), false};
 	};
 	registry.RegisterBuiltin(std::move(rule));
 }
@@ -229,16 +230,14 @@ void RegisterSet(NativeRuleRegistry &registry, string name, NativePhysicalImplem
 	    [reject](const LogicalOperator &op, idx_t count) { return !reject(op, count); }, PhysicalOperatorId(), reject);
 }
 
-static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool ordered) {
+static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed) {
 	cbo::ImplementationRule rule;
 	rule.name = pushed ? "SampleToScan" : "SampleToOperator";
-	if (ordered) {
-		rule.name += "Ordered";
-	}
 	const auto implementation =
 	    pushed ? NativePhysicalImplementation::SAMPLE_SCAN : NativePhysicalImplementation::SAMPLE;
 	rule.native = implementation;
-	rule.family = ordered ? OrderedSampleFamily(implementation) : NativeFamily(implementation);
+	rule.family = NativeFamily(implementation);
+	rule.additional_families.push_back(OrderedSampleFamily(implementation));
 	rule.reject = [pushed](const LogicalOperator &op, idx_t count) -> const char * {
 		if (op.type != LogicalSample::TYPE || count != 1) {
 			return "Native physical implementation does not match logical operator";
@@ -257,18 +256,19 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 	rule.legal = [reject = rule.reject](const LogicalOperator &op, idx_t count) {
 		return !reject(op, count);
 	};
-	if (!ordered) {
-		rule.standalone = rule.legal;
-	}
+	rule.standalone = rule.legal;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalSample::TYPE, {MemoPattern::CreateGroupPattern()});
-	rule.generate = [family = rule.family, pushed, ordered](const Memo &memo, const MemoBinding &binding) {
+	rule.generate = [implementation, pushed](const Memo &memo, const MemoBinding &binding,
+	                                         idx_t position) -> cbo::ImplementationResult {
+		const bool ordered = position == 1;
+		const auto family = ordered ? OrderedSampleFamily(implementation) : NativeFamily(implementation);
 		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		result.physical.op =
 		    make_shared_ptr<cbo::PhysicalSample>(family, memo.GetLogicalExpressionIdentity(expression),
 		                                         memo.GetOperatorSnapshotOwner(expression), pushed, ordered);
 		result.children = memo.GetChildGroups(expression);
-		return result;
+		return {std::move(result), !ordered};
 	};
 	registry.RegisterBuiltin(std::move(rule));
 }
@@ -303,7 +303,8 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		return (!arity && (op.type == LogicalColumnDataGet::TYPE || op.type == LogicalCTERef::TYPE)) ||
 		       (arity == 1 && op.type == LogicalExpressionGet::TYPE && op.Cast<LogicalExpressionGet>().IsFoldable());
 	};
-	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding) {
+	rule.generate = [family = rule.family](const Memo &memo, const MemoBinding &binding,
+	                                       idx_t) -> cbo::ImplementationResult {
 		const auto expression = binding.expression;
 		ImplementationTemplate result;
 		auto identity = memo.GetLogicalExpressionIdentity(expression);
@@ -322,7 +323,7 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 			throw InternalException("Invalid column data scan source");
 		}
 		result.children = memo.GetChildGroups(expression);
-		return result;
+		return {std::move(result), false};
 	};
 	registry.RegisterBuiltin(std::move(rule));
 }
@@ -416,8 +417,7 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	                                                             NativePhysicalImplementation::STREAMING_LIMIT, 1);
 	RegisterColumnDataRule(registry);
 	for (bool pushed : {true, false}) {
-		RegisterSampleRule(registry, pushed, false);
-		RegisterSampleRule(registry, pushed, true);
+		RegisterSampleRule(registry, pushed);
 	}
 	RegisterShapeRule<cbo::PhysicalWindow, LogicalWindow>(registry, "WindowToWindow",
 	                                                      NativePhysicalImplementation::WINDOW, 1);

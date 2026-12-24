@@ -136,9 +136,9 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	    "LimitToStreamingLimit",
 	    "ColumnDataToScan",
 	    "SampleToScan",
-	    "SampleToScanOrdered",
+	    nullptr,
 	    "SampleToOperator",
-	    "SampleToOperatorOrdered",
+	    nullptr,
 	    "WindowToWindow",
 	    "GetToTableInOut",
 	    "PivotToPivot",
@@ -151,7 +151,7 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	const auto begin = kind == TransformKind::EXPLORE ? 0 : boundary;
 	const auto end = kind == TransformKind::EXPLORE ? boundary : idx_t(TransformId::BUILTIN_COUNT);
 	for (idx_t i = begin; i < end; i++) {
-		if (name == names[i]) {
+		if (names[i] && name == names[i]) {
 			return TransformId(i);
 		}
 	}
@@ -235,9 +235,7 @@ TransformSet LogicalCandidates(LogicalOperatorType root) {
 		break;
 	case LogicalOperatorType::LOGICAL_SAMPLE:
 		result.Include(TransformId::SAMPLE_TO_SCAN);
-		result.Include(TransformId::SAMPLE_TO_SCAN_ORDERED);
 		result.Include(TransformId::SAMPLE_TO_OPERATOR);
-		result.Include(TransformId::SAMPLE_TO_OPERATOR_ORDERED);
 		break;
 	case LogicalOperatorType::LOGICAL_PIVOT:
 		result.Include(TransformId::PIVOT_TO_PIVOT);

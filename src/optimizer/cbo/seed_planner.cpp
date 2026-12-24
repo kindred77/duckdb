@@ -148,8 +148,13 @@ vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const Requ
 		for (auto entry :
 		     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
 			const auto &rule = entry.get();
-			if (!rule.publication && rule.family != primary && *rule.native == implementation) {
-				append(rule.family);
+			if (!rule.publication && *rule.native == implementation) {
+				if (rule.family != primary) {
+					append(rule.family);
+				}
+				for (auto id : rule.additional_families) {
+					append(id);
+				}
 			}
 		}
 		append(primary);
