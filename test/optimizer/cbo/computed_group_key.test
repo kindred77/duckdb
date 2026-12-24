@@ -15,7 +15,7 @@ query II
 EXPLAIN SELECT CASE WHEN i%3=0 THEN 'é' WHEN i%3=1 THEN '' ELSE NULL END AS k, flag, count(*)
 FROM bands GROUP BY ALL
 ----
-physical_plan	<REGEX>:(?s).*decompress_string.*Hash Group By.*compress_string.*
+physical_plan	<REGEX>:(?s).*decompress_string.*Hash Group By.*
 
 query TII
 SELECT CASE WHEN i%3=0 THEN 'é' WHEN i%3=1 THEN '' ELSE NULL END AS k, flag, count(*)
@@ -27,3 +27,15 @@ NULL	1	20480
 (empty)	1	20480
 é	0	20480
 é	1	20480
+
+# Constant branches should not require a second pass over the input to encode the result.
+query II
+EXPLAIN SELECT CASE WHEN i%3=0 THEN 'é' WHEN i%3=1 THEN '' ELSE NULL END AS k, flag, count(*) FROM bands GROUP BY ALL
+----
+physical_plan	<!REGEX>:(?s).*Hash Group By.*compress_string.*
+
+query TI
+SELECT CASE WHEN i<10 THEN 'rare' ELSE 'common' END AS k, count(*) FROM bands GROUP BY ALL ORDER BY k
+----
+common	122870
+rare	10

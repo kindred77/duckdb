@@ -2,6 +2,11 @@
 #include "duckdb/optimizer/cbo/xforms/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
+#include "duckdb/function/scalar/compressed_materialization_utils.hpp"
+#include "duckdb/execution/expression_executor.hpp"
+#include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -24,6 +29,39 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 	return legal;
 }
 
+// A single outer encoder defines the representation for all branches, including NULL.
+void EncodeCaseConstants(ClientContext &context, unique_ptr<Expression> &key) {
+	if (key->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !CMUtils::CompressesInput(*key)) {
+		return;
+	}
+	auto &encoder = key->Cast<BoundFunctionExpression>();
+	auto &args = encoder.GetChildrenMutable();
+	if (args.size() != 1 || args[0]->GetExpressionClass() != ExpressionClass::BOUND_CASE ||
+	    args[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
+		return;
+	}
+	auto &branch = args[0]->Cast<BoundCaseExpression>();
+	if (branch.CaseChecks().size() > 16 || branch.Else().GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return;
+	}
+	for (auto &check : branch.CaseChecks()) {
+		if (check.then_expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return;
+		}
+	}
+	auto result = std::move(args[0]);
+	auto encode = [&](unique_ptr<Expression> &value) {
+		args[0] = std::move(value);
+		value = make_uniq<BoundConstantExpression>(ExpressionExecutor::EvaluateScalar(context, encoder));
+	};
+	for (auto &check : branch.CaseChecksMutable()) {
+		encode(check.then_expr);
+	}
+	encode(branch.ElseMutable());
+	result->SetReturnType(encoder.GetReturnType());
+	key = std::move(result);
+}
+
 struct CompressionGeneration {
 	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
@@ -38,6 +76,7 @@ struct CompressionGeneration {
 	bool prepared = false;
 	optional<CompressedMaterialization::Progress> projection;
 	bool compressed = false;
+	idx_t encoded = 0;
 	optional<NativeCandidatePlan> candidate;
 	vector<idx_t> output_mapping;
 
@@ -164,6 +203,16 @@ struct CompressionGeneration {
 				plan->ResolveOperatorTypes();
 				output_mapping = fragment->GetOutputMapping();
 				compressed = true;
+			}
+			if (plan->type == LogicalOperatorType::LOGICAL_PROJECTION &&
+			    plan->children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				auto &keys = plan->children[0]->Cast<LogicalAggregate>().groups;
+				for (; encoded < keys.size(); encoded++) {
+					if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+						return;
+					}
+					EncodeCaseConstants(context.optimizer.context, keys[encoded]);
+				}
 			}
 			candidate = fragment->ResumeCandidateCapture();
 			if (!candidate) {
