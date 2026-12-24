@@ -34,7 +34,7 @@ def snapshot(root, pid=None):
         load=os.getloadavg(),
         free=shutil.disk_usage(root).free,
     )
-    sample.update(counters(Path("/proc/meminfo"), {"MemAvailable"}))
+    sample.update(counters(Path("/proc/meminfo"), {"MemAvailable", "SwapFree"}))
     sample.update(counters(Path("/proc/vmstat"), {"pswpin", "pswpout"}))
     if pid:
         try:
@@ -88,7 +88,7 @@ def run(root, command, schedule, log, idle=60, direct=False):
             hot = None
             previous = first
             before = 0
-            last_swap = None
+            swap_samples = 0
             while proc.poll() is None:
                 try:
                     proc.wait(timeout=1)
@@ -100,6 +100,7 @@ def run(root, command, schedule, log, idle=60, direct=False):
                 hot = (hot or now) if max(sample["temps"].values()) >= 90000 else None
                 current = output.stat().st_size
                 pages = sum(sample[k] - previous[k] for k in ("pswpin", "pswpout"))
+                swap_samples = swap_samples + 1 if pages else 0
                 if direct and pages:
                     # Conservatively invalidate every pair overlapping this sampling interval.
                     print(
@@ -107,9 +108,12 @@ def run(root, command, schedule, log, idle=60, direct=False):
                         file=log,
                         flush=True,
                     )
-                    if pages > 16 or (last_swap is not None and now - last_swap < 5):
+                    if (
+                        swap_samples >= 3
+                        or pages * os.sysconf("SC_PAGE_SIZE") >= 128 * 1024**2
+                        or sample["SwapFree"] < 1024**2
+                    ):
                         raise RuntimeError("Sustained host swap activity")
-                    last_swap = now
                 check(sample, first, now - hot if hot else 0, isolate_host_swap=direct)
                 previous, before = sample, offset
                 if current != size:

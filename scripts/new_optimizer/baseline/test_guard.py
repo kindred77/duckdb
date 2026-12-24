@@ -53,3 +53,8 @@ class GuardTest(unittest.TestCase):
                         idle=0,
                     )
             self.assertIn('"exit": -9', log.getvalue())
+
+    def test_direct_only_isolates_host_activity(self):
+        guard.check(dict(self.base, pswpout=6), self.base, 0, isolate_host_swap=True)
+        with self.assertRaises(RuntimeError):
+            guard.check(dict(self.base, VmSwap=1), self.base, 0, isolate_host_swap=True)
