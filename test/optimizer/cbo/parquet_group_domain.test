@@ -1,0 +1,50 @@
+# name: test/optimizer/cbo/parquet_group_domain.test
+# description: Complete Parquet chunk counts bound the estimated grouping domain
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT i, (i%2)::VARCHAR AS k FROM range(8192) r(i))
+TO '{TEST_DIR}/domain.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+# Four overlapping two-value domains give an upper estimate of eight.
+query II
+EXPLAIN SELECT k,count(*) FROM read_parquet('{TEST_DIR}/domain.parquet') GROUP BY k
+----
+physical_plan	<REGEX>:(?s).*~8 rows.*
+
+query TI
+SELECT k,count(*) FROM read_parquet('{TEST_DIR}/domain.parquet') GROUP BY k ORDER BY k
+----
+0	4096
+1	4096
+
+# A mapped output at the same ordinal cannot inherit the stored column's dictionary.
+query II
+EXPLAIN SELECT k,count(*) FROM read_parquet('{TEST_DIR}/domain.parquet',
+    bound_schema={'i':'BIGINT','k':'BIGINT'}, hive_partitioning=false) GROUP BY k
+----
+physical_plan	<!REGEX>:(?s).*~8 rows.*
+
+# A non-dictionary column must not inherit the neighboring bound.
+query II
+EXPLAIN SELECT i,count(*) FROM read_parquet('{TEST_DIR}/domain.parquet') GROUP BY i
+----
+physical_plan	<!REGEX>:(?s).*~8 rows.*
+
+statement ok
+COPY (SELECT CASE WHEN i%3=0 THEN NULL ELSE (i%2)::VARCHAR END AS k FROM range(8192) r(i))
+TO '{TEST_DIR}/nullable.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+# NULL contributes at most one additional group across the entire file.
+query II
+EXPLAIN SELECT k,count(*) FROM read_parquet('{TEST_DIR}/nullable.parquet') GROUP BY k
+----
+physical_plan	<REGEX>:(?s).*~9 rows.*

@@ -838,6 +838,29 @@ unique_ptr<NodeStatistics> TableFunctionMultiFileWrapper::GetCardinality(ClientC
 //===--------------------------------------------------------------------===//
 using TableFunctionMultiFileFunction = MultiFileFunction<TableFunctionMultiFileWrapper>;
 
+optional_idx TableFunctionMultiFileWrapper::DistinctUpperBound(ClientContext &context,
+                                                               const BaseTableFunction &function,
+                                                               const FunctionData &data, idx_t index,
+                                                               const std::function<void()> &checkpoint) {
+	if (!SupportsBindDataCopy(function, data)) {
+		return optional_idx();
+	}
+	auto &bind = data.Cast<MultiFileBindData>();
+	auto &wrapper = static_cast<const TableFunctionMultiFileWrapper &>(*bind.interface);
+	auto estimate = wrapper.settings.distinct_upper_bound;
+	if (!estimate || bind.file_options.union_by_name || bind.union_readers.size() != 1 ||
+	    bind.file_list->GetExpandResult() != FileExpandResult::SINGLE_FILE) {
+		return optional_idx();
+	}
+	auto &file = bind.union_readers[0]->Cast<TableFunctionUnionData>();
+	if (!file.bind_data || file.GetFileName() != bind.file_list->GetFirstFile().path || index >= file.names.size() ||
+	    index >= file.types.size() ||
+	    !bind.MatchesPhysicalColumn(index, Identifier(file.names[index]), file.types[index])) {
+		return optional_idx();
+	}
+	return estimate(context, *file.bind_data, index, checkpoint);
+}
+
 bool TableFunctionMultiFileWrapper::SupportsBindDataCopy(const BaseTableFunction &function,
                                                          const FunctionData &bind_data) {
 	if (function.function != TableFunctionMultiFileFunction::MultiFileScan || function.get_multi_file_reader) {

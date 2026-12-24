@@ -182,6 +182,9 @@ struct TableFunctionMultiFileData : public TableFunctionData {
 	}
 };
 
+using file_distinct_upper_bound_t = optional_idx (*)(ClientContext &, const FunctionData &, idx_t,
+                                                     const std::function<void()> &);
+
 //! Settings of a multi-file wrapper - how the wrapped single-file function is exposed as a multi-file function
 struct TableFunctionMultiFileSettings {
 	//! The wrapped reader supports independent bind-data copies for logical planning.
@@ -207,6 +210,8 @@ struct TableFunctionMultiFileSettings {
 	table_function_get_scan_affinity_t get_scan_affinity = nullptr;
 	table_function_prepare_read_ahead_t prepare_read_ahead = nullptr;
 	table_function_combine_schema_t combine_schema = nullptr;
+	//! An upper estimate of a physical column's distinct values, including a possible NULL group.
+	file_distinct_upper_bound_t distinct_upper_bound = nullptr;
 	table_function_get_file_columns_t get_file_columns = nullptr;
 	//! Whether one local state may be used to scan several files in turn - the scan then keeps the state it created
 	//! rather than making a new one per file, so that what the function learns while reading a file (like the order
@@ -403,6 +408,9 @@ public:
 	//! scan over several files have not been opened at this point, so their row groups are unknown
 	static vector<PartitionStatistics> GetPartitionStats(ClientContext &context, GetPartitionStatsInput &input);
 
+	static optional_idx DistinctUpperBound(ClientContext &context, const BaseTableFunction &function,
+	                                       const FunctionData &data, idx_t index,
+	                                       const std::function<void()> &checkpoint);
 	static bool SupportsBindDataCopy(const BaseTableFunction &function, const FunctionData &bind_data);
 
 	//! Only present to satisfy MultiFileFunction - the wrapper builds its interface from the function info instead

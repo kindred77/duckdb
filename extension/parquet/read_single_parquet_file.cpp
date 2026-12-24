@@ -437,6 +437,57 @@ static vector<column_t> ReadSingleParquetFileRowIdColumns(ClientContext &context
 	return {MultiFileReader::COLUMN_IDENTIFIER_FILE_ROW_NUMBER};
 }
 
+static optional_idx ParquetDistinctUpperBound(ClientContext &context, const FunctionData &data, idx_t index,
+                                              const std::function<void()> &checkpoint) {
+	auto &file = data.Cast<ReadSingleParquetFileData>();
+	if (!file.metadata || file.projection_expressions.count(index)) {
+		return optional_idx();
+	}
+	auto &reader = file.GetMetadataReader(context);
+	if (!reader.can_use_metadata_statistics || index >= reader.root_schema->children.size()) {
+		return optional_idx();
+	}
+	auto &column = reader.root_schema->children[index];
+	if (column.schema_type != ParquetColumnSchemaType::COLUMN || column.max_repeat || column.type.IsNested()) {
+		return optional_idx();
+	}
+	auto &metadata = *reader.GetFileMetadata();
+	// Bound the extra footer walk per projected column, without sampling a prefix.
+	static constexpr idx_t MAX_DOMAIN_ROW_GROUPS = 4096;
+	if (metadata.num_rows <= 0 || metadata.row_groups.size() > MAX_DOMAIN_ROW_GROUPS) {
+		return optional_idx();
+	}
+	auto remaining = metadata.num_rows;
+	idx_t upper = 0;
+	bool nullable = false;
+	for (auto &group : metadata.row_groups) {
+		checkpoint();
+		if (column.column_index >= group.columns.size() || group.num_rows < 0 || group.num_rows > remaining) {
+			return optional_idx();
+		}
+		remaining -= group.num_rows;
+		auto &chunk = group.columns[column.column_index];
+		auto &stats = chunk.meta_data.statistics;
+		if (!chunk.__isset.meta_data || !chunk.meta_data.__isset.statistics || !stats.__isset.distinct_count ||
+		    chunk.meta_data.num_values != group.num_rows) {
+			return optional_idx();
+		}
+		const auto nulls = stats.__isset.null_count ? stats.null_count : 0;
+		const auto count = stats.distinct_count;
+		if (nulls < 0 || nulls > group.num_rows || count < 0 || count > group.num_rows - nulls ||
+		    (!count && group.num_rows != nulls)) {
+			return optional_idx();
+		}
+		upper += idx_t(count);
+		nullable |= !stats.__isset.null_count || nulls > 0;
+	}
+	// Dictionaries can overlap. This sum does not prove global coverage or uniqueness.
+	if (remaining || upper >= idx_t(metadata.num_rows)) {
+		return optional_idx();
+	}
+	return upper + idx_t(nullable);
+}
+
 //! The statistics of a column of this file, read from its metadata
 static unique_ptr<BaseStatistics> ReadSingleParquetFileStatistics(ClientContext &context,
                                                                   TableFunctionGetStatisticsInput &input) {
@@ -602,6 +653,7 @@ TableFunctionMultiFileSettings ParquetScanFunction::GetMultiFileSettings() {
 	settings.schedule_io = ReadSingleParquetFileScheduleIO;
 	settings.get_scan_affinity = ReadSingleParquetFileGetScanAffinity;
 	settings.prepare_read_ahead = ReadSingleParquetFilePrepareReadAhead;
+	settings.distinct_upper_bound = ParquetDistinctUpperBound;
 	settings.get_file_columns = ReadSingleParquetFileColumns;
 	// the order the filters are best applied in is learned while reading, and carries over to the next file
 	settings.reuses_local_state = true;

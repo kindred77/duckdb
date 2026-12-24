@@ -1,3 +1,4 @@
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
@@ -2451,6 +2452,23 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		} else {
 			relation = RelationStatisticsHelper::ExtractGetStats(node->Cast<LogicalGet>(), context, source_stats,
 			                                                     partition_rows);
+		}
+		if (bind_data && !get.GetColumnIds().empty()) {
+			for (auto &column : relation->columns) {
+				auto &domain = column.current_domain;
+				if (column.binding.table_index != get.table_index || domain.IsObserved()) {
+					continue;
+				}
+				auto &id = get.GetColumnIndex(column.binding);
+				if (!id.HasPrimaryIndex() || id.HasChildren() || IsVirtualColumn(id.GetPrimaryIndex())) {
+					continue;
+				}
+				auto upper = TableFunctionMultiFileWrapper::DistinctUpperBound(
+				    context, get.function, *bind_data, id.GetPrimaryIndex(), [&]() { budget.RecordMandatoryWork(); });
+				if (upper.IsValid() && domain.distinct_count > upper.GetIndex()) {
+					domain = DistinctCount(upper.GetIndex(), DistinctCountSource::COMBINED);
+				}
+			}
 		}
 		result.source = known_rows ? StatisticsSource::NATIVE_SOURCE : StatisticsSource::UNKNOWN;
 	} else if (shape.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
