@@ -8,8 +8,11 @@ SET threads=1;
 statement ok
 SET debug_enable_cbo=true;
 
+# At 80MB the aggregate also needs external partitions while the Window retains memory.
+foreach mb 96 80
+
 statement ok
-SET memory_limit='96MB';
+SET memory_limit='${mb}MB';
 
 query III
 SELECT k, b, count(*)
@@ -23,3 +26,5 @@ GROUP BY k, b ORDER BY k, b;
 0	2	250000
 1	1	250000
 1	2	250000
+
+endloop

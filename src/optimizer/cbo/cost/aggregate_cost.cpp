@@ -363,7 +363,22 @@ struct AggregateEstimator {
 			                                        double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
 			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			const bool force_export = force_external && state.export_plan;
-			const bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
+			auto source_bits = sink_bits;
+			bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
+			if (peak > budget) {
+				source_bits = memory.ExternalRadixBits(0, false);
+			} else if (selected_input && state.kind == AggregateStateMemoryKind::FIXED &&
+			           buffer_manager.HasTemporaryDirectory()) {
+				// Only the non-evictable input competes with this sink for its reservation.
+				const auto &child = selected_input->cost;
+				const auto retained = child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes;
+				const auto available = MaxValue(0.0, budget - retained);
+				if (peak > available) {
+					source_bits =
+					    MaxValue(sink_bits, memory.ExternalRadixBits(LossyNumericCast<idx_t>(available), true));
+					external_rows = true;
+				}
+			}
 			optional<double> sink_copies;
 			// Export at the end of a worker's sink moves the partial rows it has already formed.
 			// Under pressure the sink can abandon its table repeatedly, adding copies within a worker.
@@ -407,7 +422,6 @@ struct AggregateEstimator {
 					    state_work.startup_finalize_states.value_or(state_work.finalize_states), first_finalize);
 				}
 			}
-			const auto source_bits = peak > budget ? memory.ExternalRadixBits(0, false) : sink_bits;
 			const auto partitions = double(uint64_t(1) << source_bits);
 			const auto partition_rows = std::ceil(materialized / partitions);
 			const auto source_workers = MinValue(double(threads), partitions);
