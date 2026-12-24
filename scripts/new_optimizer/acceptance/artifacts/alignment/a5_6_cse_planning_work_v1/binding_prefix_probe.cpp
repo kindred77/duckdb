@@ -1,6 +1,6 @@
 #include "duckdb.hpp"
-#include "duckdb/optimizer/cbo/statistics_provider.hpp"
-#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+#include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/search/search_scheduler.hpp"
 #include "duckdb/storage/statistics/base_statistics.hpp"
 
 #include "duckdb/planner/expression/bound_constant_expression.hpp"

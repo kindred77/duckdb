@@ -1,76 +1,13 @@
-add_library_unity(
-  duckdb_optimizer_cbo
-  OBJECT
-  memo.cpp
-  native_operator_view.cpp
-  memo_expression_handle.cpp
-  native_candidate_plan.cpp
-  native_rule_adapter.cpp
-  native_rule_fragment.cpp
-  native_rules.cpp
-  native_join_rules.cpp
-  native_topn_rules.cpp
-  native_scan_rules.cpp
-  native_filter_rules.cpp
-  native_filter_properties.cpp
-  native_compression_rules.cpp
-  native_partition_rules.cpp
-  properties.cpp
-  statistics_provider.cpp
-  cost_model.cpp
-  join_rules.cpp
-  join_cost.cpp
-  memo_search.cpp
-  search_engine.cpp
-  native_implementation.cpp
-  physical_implementation_rules.cpp
-  search_snapshot.cpp
-  recipe_catalog.cpp
-  implementation_matcher.cpp
-  input_requirements.cpp
-  selected_cost.cpp
-  recipe_builder.cpp
-  order_enforcer.cpp
-  published_request.cpp
-  request_properties.cpp
-  expression_request.cpp
-  seed_planner.cpp
-  request_scheduler.cpp
-  selected_sources.cpp
-  physical_search_session.cpp
-  physical_plan_seal.cpp
-  access_cost.cpp
-  pipeline_execution.cpp
-  input_cost.cpp
-  pipeline_cost.cpp
-  projection_cost.cpp
-  filter_cost.cpp
-  access_execution.cpp
-  cost_metadata.cpp
-  column_data_cost.cpp
-  unique_keys.cpp
-  window_cost.cpp
-  source_requests.cpp
-  statement_execution.cpp
-  recursive_probe.cpp
-  scope_cost.cpp
-  scope_execution.cpp
-  cte_requests.cpp
-  sample_cost.cpp
-  aggregate_cost.cpp
-  order_cost.cpp
-  order_execution.cpp
-  aggregate_execution.cpp
-  set_execution.cpp
-  join_execution.cpp
-  hash_join_execution.cpp
-  publication_snapshot.cpp
-  published_execution.cpp
-  native_plan_selection.cpp
-  cost_based_optimizer.cpp
-  transform.cpp
-  rule_registry.cpp
-  search_scheduler.cpp)
+add_subdirectory(base)
+add_subdirectory(cost)
+add_subdirectory(engine)
+add_subdirectory(metadata)
+add_subdirectory(operators)
+add_subdirectory(optimizer)
+add_subdirectory(search)
+add_subdirectory(translate)
+add_subdirectory(xforms)
+
 set(ALL_OBJECT_FILES
-    ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer_cbo>
+    ${ALL_OBJECT_FILES}
     PARENT_SCOPE)

@@ -19,7 +19,7 @@
 | 两个相同 GROUP BY 接 UNION ALL | 一份生产者、两次读取 | 两次扫描聚合 | E4 |
 
 - 对照本地 GPORCA `af834b118` 的 `CExpressionPreprocessor`、`CExpressionUtils::PexprDedupChildren`、`CExpressionFactorizer`、`CGroupExpression::Matches` 和 `CMemo`。沿用规范化、约束推导、按输入顺序敏感性匹配、标量性质共享的职责。DuckDB 保留绑定树和向量执行，Memo 命中本身不抵扣执行工作。实施时复核实际参考版本及差异。
-- 复用 [DuckDB CSE](../../../src/optimizer/cse_optimizer.cpp)、[子计划查找](../../../src/optimizer/common_subplan_optimizer.cpp)、[聚合槽](../../../src/include/duckdb/execution/aggregate_plan.hpp)、[窗口去重](../../../src/execution/physical_plan/plan_window.cpp)和 [Memo 布局](../../../src/optimizer/cbo/memo.cpp)。[规则库存](../reference/rule_inventory.md) 38、41 缺 CBO 接入。原生 visitor 会直接改变树，须拆出只读分析和局部应用供两条路径消费。
+- 复用 [DuckDB CSE](../../../src/optimizer/cse_optimizer.cpp)、[子计划查找](../../../src/optimizer/common_subplan_optimizer.cpp)、[聚合槽](../../../src/include/duckdb/execution/aggregate_plan.hpp)、[窗口去重](../../../src/execution/physical_plan/plan_window.cpp)和 [Memo 布局](../../../src/optimizer/cbo/search/memo.cpp)。[规则库存](../reference/rule_inventory.md) 38、41 缺 CBO 接入。原生 visitor 会直接改变树，须拆出只读分析和局部应用供两条路径消费。
 - 参考 [Spark 条件分支分析](https://github.com/apache/spark/blob/master/sql/catalyst/src/main/scala/org/apache/spark/sql/catalyst/expressions/EquivalentExpressions.scala)和 [StarRocks 公共列与输出列分离](https://github.com/StarRocks/starrocks/blob/main/fe/fe-core/src/main/java/com/starrocks/sql/optimizer/operator/Projection.java)。仅借鉴语义和布局，来源及修改随切片登记。
 
 ## 共同合同与收敛
@@ -61,7 +61,7 @@ SELECT a, sum(b) FROM t GROUP BY a;
 冻结的投影及聚合现在可通过 `MemoExpressionHandle::AnalyzeCommonSubExpressions` 使用原生只读计数。结果按代表表达式的先序路径排序，拥有同一类的出现路径和输入列绑定，路径数就是引用次数。路径属于分析时的同一冻结算子，不能跨布局变更使用。分析先检查可见表达式深度，对树访问、哈希和比较计入生成预算。局部额度停止时丢弃尚未返回的结果，随后可用同一原始输入重试。分析会拒绝未验证的抛错、相关引用、参数、有副作用的表达式及隐藏的 lambda 函数体。回归验证了投影和聚合、预算停止后重试、只读性以及按深度拒绝。Linux RelWithDebInfo 重建 11 个目标，139 项定向及相邻测试通过，零失败和跳过。候选生成仍需按实际保留的父项扣减子项引用，并验证聚合过滤、列重绑和定价。
 
 - [x] 在 `test/optimizer/cbo_memo.cpp`、`cbo_rules.cpp` 验证同域绑定副本相等，换槽、同名异表、不同 bind data、collation、参数作用域、相关深度及哈希碰撞均不能误合并。对 `random()`、`nextval`、不被求值的错误分支、TRY、CASE、COALESCE、AND/OR、lambda、聚合 FILTER 分别验证求值次数或错误行为。
-- [x] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
+- [x] 在 `optimizer/cse_optimizer.cpp` 及其头文件提取可复用的单算子分析，消费 `const LogicalOperator &`、输入布局和 checkpoint，返回按原表达式出现位置组织的等价类、依赖、可用域与引用次数。由 `optimizer/cbo/operators/native_operator_view.cpp` 提供绑定与性质。保留原生 visitor，禁止缓存悬空表达式地址。以反例零错误共享、只读分析不改变输入、重复分析结果一致关闭。
 
 #### 绑定常量的表示差异
 
@@ -1202,12 +1202,12 @@ ChangedInputs 沿原始边统计仍有未替换分支的根输入数，同一根
 
 ### E7　跨算子计算位置
 
-- [x] 在 `test/optimizer/cbo_rules.cpp`、`cbo_cost_search.cpp` 先对相邻 Filter 与 Projection 重复的安全标量比较过滤前共享和过滤后重算，覆盖高低选择率、全过滤、异常和 NULL。复用 `ProjectionPlacementOptimizer` 的依赖与数据宽度分析，以及 `optimizer/cbo/native_filter_rules.cpp` 已有列生命周期和布局，按固定子选择计入临时列和行数。
+- [x] 在 `test/optimizer/cbo_rules.cpp`、`cbo_cost_search.cpp` 先对相邻 Filter 与 Projection 重复的安全标量比较过滤前共享和过滤后重算，覆盖高低选择率、全过滤、异常和 NULL。复用 `ProjectionPlacementOptimizer` 的依赖与数据宽度分析，以及 `optimizer/cbo/xforms/native_filter_rules.cpp` 已有列生命周期和布局，按固定子选择计入临时列和行数。
 - [x] 首批只开放可证明输入行对应和求值域的相邻边。Join 放大、外连接补 NULL、Aggregate 换域、LIMIT、相关、Exchange 逐项作越界反例。Join 与 Aggregate 只在同一侧输入域另有实测收益及独立证明后扩展。错序或异常计数变化立即拒绝。
 
 ### E8　标量 Memo 深化
 
-- [x] 在 `test/optimizer/cbo_memo.cpp`、`cbo_search_engine.cpp` 度量重复标量匹配、性质派生、Memo 内存和规划 CPU。先用 E1 身份共享同域只读性质。若仍有独立标量替代搜索需求，在 `optimizer/cbo/memo.cpp` 比较独立 Scalar Group 与轻量表示。
+- [x] 在 `test/optimizer/cbo_memo.cpp`、`cbo_search_engine.cpp` 度量重复标量匹配、性质派生、Memo 内存和规划 CPU。先用 E1 身份共享同域只读性质。若仍有独立标量替代搜索需求，在 `optimizer/cbo/search/memo.cpp` 比较独立 Scalar Group 与轻量表示。
 - [x] 小空间穷举比较候选、胜者与代价。归并、版本失效、回滚、阶段重试和取消无漏解或陈旧命中，搜索工作和峰值有界。无独立搜索收益时保留轻量表示并归档证据。
 
 [实测与停止依据](#e8-冻结标量身份与搜索边界)

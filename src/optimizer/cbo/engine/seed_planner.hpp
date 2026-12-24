@@ -1,0 +1,22 @@
+#pragma once
+#include "../xforms/implementation_matcher.hpp"
+#include "order_enforcer.hpp"
+#include "expression_request.hpp"
+
+namespace duckdb {
+namespace cbo {
+
+struct SeedPlanner {
+	SearchSnapshot &query;
+	InputRequirements &inputs;
+	ImplementationMatcher &rules;
+	ExpressionRequest &expressions;
+	OrderEnforcer &enforcer;
+	vector<SearchCandidate> SourceSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                             const SearchEnvironment &environment, NativeCandidateWork &work);
+	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
+	                                          const SearchEnvironment &environment, SearchBudget &budget);
+};
+
+} // namespace cbo
+} // namespace duckdb

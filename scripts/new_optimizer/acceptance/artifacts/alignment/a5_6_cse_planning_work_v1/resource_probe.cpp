@@ -1,6 +1,6 @@
 #include "duckdb.hpp"
-#include "duckdb/optimizer/cbo/native_rules.hpp"
-#include "duckdb/optimizer/cbo/memo_search.hpp"
+#include "duckdb/optimizer/cbo/xforms/native_rules.hpp"
+#include "duckdb/optimizer/cbo/search/memo_search.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/parser/parser.hpp"

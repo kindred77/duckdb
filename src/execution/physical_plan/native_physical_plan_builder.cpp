@@ -1,9 +1,9 @@
 #include "duckdb/execution/native_physical_plan_builder.hpp"
-#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/engine/native_plan_selection.hpp"
 #include "duckdb/main/query_profiler.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/execution/native_plan_helpers.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "duckdb/optimizer/cbo/translate/execution_mapping.hpp"
 #include "duckdb/main/client_context.hpp"
 namespace duckdb {
 unique_ptr<PhysicalPlan> NativePhysicalPlanBuilder::Finish(PhysicalPlanGenerator &generator, PhysicalOperator &root,

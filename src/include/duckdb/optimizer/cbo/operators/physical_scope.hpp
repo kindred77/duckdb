@@ -2,7 +2,7 @@
 
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_join.hpp"
-#include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/optimizer/cbo/engine/search_engine.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"

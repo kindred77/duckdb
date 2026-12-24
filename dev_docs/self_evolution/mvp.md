@@ -121,9 +121,9 @@ flowchart LR
 ### 规划与构建
 
 - 在优化开始前捕获功能设置、能力代次、适用描述、策略版本与校准参数。维护阶段不得在搜索中途注入新候选。按稳定描述查找并固定可用资源，搜索阶段不 JIT、不建执行器、不借用客户数据。
-- 同一 Filter 内的内核报价沿用[过滤成本任务](../../src/optimizer/cbo/filter_cost.cpp)。需要改变物理形态的融合算子通过 [PhysicalPublication](../../src/include/duckdb/optimizer/cbo/operators/published.hpp) 注册，声明输入角色、语义覆盖、属性、版本、成本证据和构造合同。保留 FILTER、STAGED_FILTER 和合法下推。
-- 宿主将审核通过的全集交给 [PublicationSnapshot](../../src/optimizer/cbo/publication_snapshot.cpp)。连接更换快照后，新规划可见新版本。已有查询持有原快照，已绑定的计划持有执行租约。沿用 CBO 的搜索期限、预算和恢复机制。保持顺序、输出绑定、基数、选择率与原 Filter 一致。
-- [提取](../../src/optimizer/cbo/native_plan_selection.cpp)沿实际胜者锁定语义与输入。独立算子走[发布映射](../../src/optimizer/cbo/published_execution.cpp)，封口检查版本和布局，构造只消费冻结参数。版本不可用时拒绝，不在翻译期间改选。
+- 同一 Filter 内的内核报价沿用[过滤成本任务](../../src/optimizer/cbo/cost/filter_cost.cpp)。需要改变物理形态的融合算子通过 [PhysicalPublication](../../src/include/duckdb/optimizer/cbo/operators/published.hpp) 注册，声明输入角色、语义覆盖、属性、版本、成本证据和构造合同。保留 FILTER、STAGED_FILTER 和合法下推。
+- 宿主将审核通过的全集交给 [PublicationSnapshot](../../src/optimizer/cbo/xforms/publication_snapshot.cpp)。连接更换快照后，新规划可见新版本。已有查询持有原快照，已绑定的计划持有执行租约。沿用 CBO 的搜索期限、预算和恢复机制。保持顺序、输出绑定、基数、选择率与原 Filter 一致。
+- [提取](../../src/optimizer/cbo/engine/native_plan_selection.cpp)沿实际胜者锁定语义与输入。独立算子走[发布映射](../../src/optimizer/cbo/translate/published_execution.cpp)，封口检查版本和布局，构造只消费冻结参数。版本不可用时拒绝，不在翻译期间改选。
 - 复用现有 PhysicalFilter，在局部 FilterState 持有可选融合状态。普通路径保留 [AdaptiveFilter](../../src/execution/adaptive_filter.cpp) 的谓词顺序调整。融合版固定操作顺序，只竞争已批准的入口。不能让两个采样机制在同一批同时调整策略。
 - 归档只保存稳定描述、设置、能力和版本。缺精确产物时拒绝精确重放。准备语句复用同一物理计划时仍绑定原租约，重新规划时才能见到新版本。EXPLAIN 展示策略与成本，实际采样结果只在执行画像中展示。
 
@@ -132,7 +132,7 @@ flowchart LR
 | 决策 | 核算内容 |
 |---|---|
 | 是否生成、保留 | 预计复用次数 × 每次相对原生净节省，扣除生成、对照验证、保留及维护成本。先估算收益上界，实测后复核。缺可信复用证据时不自动准入 |
-| 当前查询是否采用 | 在现有[成本模型](../../src/optimizer/cbo/cost_model.cpp)的同一单位计入初始化、块数、适配检查、合格行的拷贝和内核、其余行的原生计算、选择输出、采样和误选风险。计入并发局部状态放大。已付编译成本只入维护账 |
+| 当前查询是否采用 | 在现有[成本模型](../../src/optimizer/cbo/cost/cost_model.cpp)的同一单位计入初始化、块数、适配检查、合格行的拷贝和内核、其余行的原生计算、选择输出、采样和误选风险。计入并发局部状态放大。已付编译成本只入维护账 |
 | 已选双版本如何执行 | 只比较可比批的入口耗时，按输入行归一。公共适配和结果输出单独计量，计入查询总成本。记录不采样的固定版对照和实际选型损失 |
 
 使用本机同构工作负载标定，估计值与观测值分列。缺少可信校准时收集证据，禁止给融合版硬编码折扣。成本竞争失败与功能不支持分别诊断。

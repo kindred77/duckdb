@@ -1,11 +1,33 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-23。
+- 更新：2026-12-24。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](alignment/a0_a4/a4_audit.md)及[修复](alignment/a0_a4/a4_review.md)，阶段策略见 [A5.5 逐项审计](alignment/a5/stages/audit.md)。历史[量词 MARK 集成纪元](alignment/a5/cte_and_correlation/quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭。新增 [A5.6 表达式与子计划共享](plans/a5_6_expression_sharing.md)、全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](reference/migration_map.md)、[历史实施方案](history/implementation_plan.md)、[S5/S6 产品待办](plans/s5_s6.md)。
 
-[物理算子五阶段进度](#物理算子架构改造) · [执行顺序](#当前剩余事项的统一执行顺序) · [实施方案](plans/README.md) · [工作包证据](alignment/records/work_packages.md) · [阶段验收](alignment/records/milestones.md) · [对齐资料索引](alignment/README.md)
+[源码目录](#cbo-源码目录) · [物理算子五阶段进度](#物理算子架构改造) · [执行顺序](#当前剩余事项的统一执行顺序) · [实施方案](plans/README.md) · [工作包证据](alignment/records/work_packages.md) · [阶段验收](alignment/records/milestones.md) · [对齐资料索引](alignment/README.md)
+
+## CBO 源码目录
+
+2026-12-24。对照本地 GPORCA `af834b1187d` 的 libgpopt/src 和 include/gpopt，按所有权组织[实现](../../src/optimizer/cbo)和[公开头](../../src/include/duckdb/optimizer/cbo)。以 DuckDB 的 snake_case、模块 CMake 和显式源清单为准。每个子目录独立编译，模块内部的辅助头与实现放在一起。根目录负责汇总构建目标。
+
+| 模块 | 职责 | 入口 |
+| --- | --- | --- |
+| [optimizer](../../src/optimizer/cbo/optimizer) | DuckDB 优化入口、接管范围、查询生命周期 | [CostBasedOptimizer](../../src/optimizer/cbo/optimizer/cost_based_optimizer.cpp) |
+| [engine](../../src/optimizer/cbo/engine) | 搜索驱动、子请求、种子、胜者提取 | [SearchEngine](../../src/optimizer/cbo/engine/search_engine.cpp) |
+| [search](../../src/optimizer/cbo/search) | Memo、等价组、搜索任务、调度与恢复 | [Memo](../../src/optimizer/cbo/search/memo.cpp) |
+| [xforms](../../src/optimizer/cbo/xforms) | 探索与实现规则、绑定、候选生成及发布快照 | [规则注册](../../src/optimizer/cbo/xforms/rule_registry.cpp) |
+| [operators](../../src/include/duckdb/optimizer/cbo/operators) | 逻辑快照、物理算子族、物理表达式及计划 | [算子合同](../../src/include/duckdb/optimizer/cbo/operators/physical_operator.hpp) |
+| [base](../../src/optimizer/cbo/base) | 属性、唯一键及通用表达式辅助逻辑 | [属性](../../src/optimizer/cbo/base/properties.cpp) |
+| [metadata](../../src/optimizer/cbo/metadata) | 统计提供者、数据源统计及成本输入元数据 | [统计](../../src/optimizer/cbo/metadata/statistics_provider.cpp) |
+| [cost](../../src/optimizer/cbo/cost) | 成本模型、分算子计价与成本证据 | [成本模型](../../src/optimizer/cbo/cost/cost_model.cpp) |
+| [translate](../../src/optimizer/cbo/translate) | 已选计划封口、绑定校验和到 DuckDB 执行算子的映射 | [执行映射](../../src/include/duckdb/optimizer/cbo/translate/execution_mapping.hpp) |
+
+新增算子按职责分别放置定义、实现变换、成本和执行映射。SelfEvol 通过 [xforms 发布快照](../../src/optimizer/cbo/xforms/publication_snapshot.cpp)接入，沿用 [operators 发布算子](../../src/include/duckdb/optimizer/cbo/operators/published.hpp)和 [translate 发布映射](../../src/optimizer/cbo/translate/published_execution.cpp)。DuckDB 侧的 [Translator 入口](../../src/include/duckdb/execution/cbo_plan_translator.hpp)保留在执行层。
+
+本次只整理代码位置、依赖及构建边界，不改变算法、搜索阶段、成本或发布协议。验收要求为 70 个实现文件各编译一次，全部头文件和文档引用可解析，旧平铺路径不再用于构建，回归通过。全部 CBO 编译单元及外部调用方的头路径改变，影响超过域内 10%，前一轮二进制无法验证新链接边界。串行重建后分别跑完整 [cbo]、[selfevol] 和 RocksDB staged/lookup 定向测试，不跑 sanitizer。
+
+验收通过。相对于 `0082193ae4f`，140 个文件迁移，C++ 正文保持一致。9 个模块各有独立的 `duckdb_optimizer_cbo_<模块名>` 构建目标。核对 CMake 清单、生成的合并编译单元与 Ninja 依赖，70 个实现各出现一次，79 个头全部纳入。S6 审计脚本改为递归收集源文件和公开、私有头文件。Linux RelWithDebInfo 单 worker，CBO 1405 项、SelfEvol 39 项、RocksDB staged/lookup 11 项通过，零跳过。RocksDB 沿用 P5 的只读诊断库。
 
 ## 1. 决策与适用范围
 

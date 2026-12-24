@@ -1,10 +1,10 @@
 #pragma once
-#include "duckdb/optimizer/cbo/operators/access_cost.hpp"
-#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
+#include "duckdb/optimizer/cbo/cost/access_cost.hpp"
+#include "duckdb/optimizer/cbo/translate/access_mapping.hpp"
 
-#include "duckdb/optimizer/cbo/cost_model.hpp"
-#include "duckdb/optimizer/cbo/native_operator_view.hpp"
-#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/operators/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"

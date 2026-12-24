@@ -39,7 +39,7 @@
 
 ## 登记改造及验收边界
 
-直接登记改造前，[Memo](../../../../../src/optimizer/cbo/memo.cpp)的 `InsertEquivalentPlan` 和 `InsertEquivalentExpression` 都先走普通表达式登记，再合并结果组与目标组。对全新结果，合并保存所有组的回滚状态，确认求值出现、相关域、输出及依赖约束，然后调用 `RebuildExpressionIndex` 重建索引。CSE 增加一层计算投影，因此三个正例各新增两个组，一组承载共享计算，另一组是随后被合并的候选根。全局索引重建发生在候选比较之前，落选的短串也承担这项工作。该过程的函数耗时需要独立观测，表内预算计数覆盖的工作更广。
+直接登记改造前，[Memo](../../../../../src/optimizer/cbo/search/memo.cpp)的 `InsertEquivalentPlan` 和 `InsertEquivalentExpression` 都先走普通表达式登记，再合并结果组与目标组。对全新结果，合并保存所有组的回滚状态，确认求值出现、相关域、输出及依赖约束，然后调用 `RebuildExpressionIndex` 重建索引。CSE 增加一层计算投影，因此三个正例各新增两个组，一组承载共享计算，另一组是随后被合并的候选根。全局索引重建发生在候选比较之前，落选的短串也承担这项工作。该过程的函数耗时需要独立观测，表内预算计数覆盖的工作更广。
 
 本地 GPORCA 参考 `af834b1187d219fbdaffe86ffe7f35c1d03c6a23` 中，`CEngine::PgroupInsert` 对中间节点递归登记并复用绑定叶，随后把规则的目标组交给 `CMemo::PgroupInsert`。新根表达式直接登记到目标组，已存在的匹配交由原有归并流程处理。对应的通用改造落在 Memo 登记层，由 CSE 和其他等价规则共用。
 

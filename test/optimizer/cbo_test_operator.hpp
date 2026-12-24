@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 
 namespace duckdb {
 

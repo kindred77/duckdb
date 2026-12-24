@@ -1,0 +1,23 @@
+add_library_unity(
+  duckdb_optimizer_cbo_engine
+  OBJECT
+  cte_requests.cpp
+  expression_request.cpp
+  input_requirements.cpp
+  native_plan_selection.cpp
+  order_enforcer.cpp
+  physical_search_session.cpp
+  published_request.cpp
+  recipe_builder.cpp
+  recipe_catalog.cpp
+  recursive_probe.cpp
+  request_properties.cpp
+  request_scheduler.cpp
+  search_engine.cpp
+  search_snapshot.cpp
+  seed_planner.cpp
+  selected_sources.cpp
+  source_requests.cpp)
+set(ALL_OBJECT_FILES
+    ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer_cbo_engine>
+    PARENT_SCOPE)

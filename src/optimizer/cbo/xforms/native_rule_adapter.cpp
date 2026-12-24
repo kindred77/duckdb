@@ -1,0 +1,1539 @@
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
+#include "duckdb/optimizer/expression_heuristics.hpp"
+#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/optimizer/column_origin.hpp"
+#include "duckdb/planner/operator/logical_cteref.hpp"
+#include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/optimizer/topn_window_elimination.hpp"
+#include "duckdb/optimizer/window_fusion.hpp"
+#include "duckdb/optimizer/scalar_fn_pushdown.hpp"
+#include "duckdb/optimizer/type_pushdown.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/optimizer/row_group_pruner.hpp"
+#include "duckdb/optimizer/unnest_rewriter.hpp"
+#include "duckdb/optimizer/remove_duplicate_groups.hpp"
+#include "duckdb/optimizer/remove_redundant_order_keys.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
+#include "duckdb/optimizer/join_elimination.hpp"
+#include "duckdb/optimizer/remove_redundant_distinct.hpp"
+#include "duckdb/optimizer/join_simplification.hpp"
+#include "duckdb/optimizer/projection_pullup.hpp"
+#include "duckdb/optimizer/common_subplan_optimizer.hpp"
+#include "duckdb/optimizer/cte_join_filter_pusher.hpp"
+#include "duckdb/planner/operator/logical_materialized_cte.hpp"
+#include "duckdb/optimizer/regex_range_filter.hpp"
+#include "duckdb/optimizer/mark_join_simplifier.hpp"
+#include "duckdb/optimizer/cbo/xforms/implementation_offers.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
+#include "duckdb/optimizer/remove_unused_columns.hpp"
+#include "duckdb/optimizer/filter_pushdown.hpp"
+#include "duckdb/optimizer/filter_statistics.hpp"
+#include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/optimizer/cbo/xforms/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/xforms/native_rule_callback.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/constant_or_null_simplification.hpp"
+#include "duckdb/optimizer/constant_propagation.hpp"
+#include "duckdb/optimizer/remove_redundant_order.hpp"
+#include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
+#include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_set_operation.hpp"
+#include "duckdb/planner/operator/logical_dummy_scan.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/logical_plan_cardinality.hpp"
+#include "duckdb/planner/operator/logical_secure_view.hpp"
+#include "duckdb/main/settings.hpp"
+
+namespace duckdb {
+
+namespace {
+bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
+	if (budget.GetRemainingWork() < nodes) {
+		return false;
+	}
+	for (idx_t i = 0; i < nodes; i++) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {
+	if (op.type != LogicalOperatorType::LOGICAL_FILTER || op.children.size() != 1) {
+		return nullptr;
+	}
+	reference<LogicalOperator> child = *op.children.front();
+	while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION && child.get().children.size() == 1) {
+		budget.CheckInterrupt();
+		child = *child.get().children.front();
+	}
+	return child.get();
+}
+
+// Join ordering normally publishes the filtered cardinality before TopN window elimination.
+void EstimateWindowFilters(ClientContext &context, LogicalOperator &root, SearchBudget &budget) {
+	vector<reference<LogicalOperator>> pending {root};
+	RelationStatsExtractor extractor(context);
+	while (!pending.empty()) {
+		budget.CheckInterrupt();
+		auto &op = pending.back().get();
+		pending.pop_back();
+		for (auto &child : op.children) {
+			pending.emplace_back(*child);
+		}
+		if (op.has_estimated_cardinality || op.expressions.size() != 1) {
+			continue;
+		}
+		auto window = InputBelowFilter(op, budget);
+		if (!window || window->type != LogicalOperatorType::LOGICAL_WINDOW || window->children.size() != 1 ||
+		    window->expressions.size() != 1 || window->children.front()->type != LogicalOperatorType::LOGICAL_GET ||
+		    !window->children.front()->Cast<LogicalGet>().GetTable() ||
+		    !window->expressions.front()->Cast<BoundWindowExpression>().Partitions().empty()) {
+			continue;
+		}
+		if (auto stats = extractor.Extract(op)) {
+			op.SetEstimatedCardinality(stats->GetCardinalityForPlan());
+		}
+	}
+}
+
+bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, SearchBudget &budget) {
+	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.children.size() != 1) {
+		return false;
+	}
+	const auto &filter = *op.children[0];
+	if (filter.type != LogicalOperatorType::LOGICAL_FILTER || filter.children.size() != 1 ||
+	    filter.children[0]->type != LogicalOperatorType::LOGICAL_GET || !filter.children[0]->children.empty()) {
+		return false;
+	}
+	const auto &get = filter.children[0]->Cast<LogicalGet>();
+	if (!get.function.projection_expression_pushdown ||
+	    (!get.function.statistics && !get.function.statistics_extended)) {
+		return false;
+	}
+	for (auto &expr : op.expressions) {
+		budget.CheckInterrupt();
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			continue;
+		}
+		const auto &children = expr->Cast<BoundFunctionExpression>().GetChildren();
+		if (children.size() == 1 && children[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    !optimizer.OptimizerDisabled(BoundCastExpression::IsCast(*expr) ? OptimizerType::TYPE_PUSHDOWN
+		                                                                    : OptimizerType::SCALAR_FN_PUSHDOWN)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
+	const bool prepare_aggregates = !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) ||
+	                                !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	const bool reorder = !optimizer.OptimizerDisabled(OptimizerType::REORDER_FILTER) && budget.GetRemainingWork();
+	if (!prepare_aggregates && !prepare_values && !reorder) {
+		return;
+	}
+	ExpressionHeuristics heuristics(optimizer);
+	vector<pair<reference<LogicalOperator>, idx_t>> pending {{root, 0}};
+	idx_t nodes = 0;
+	bool changed = false;
+	while (!pending.empty()) {
+		auto entry = pending.back();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("CBO operator input preparation traversal limit exceeded");
+		}
+		auto &op = entry.first.get();
+		if (reorder && ReserveInputPass(budget, 1)) {
+			heuristics.ReorderLocal(op);
+		}
+		if (prepare_aggregates && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			auto &aggregate = op.Cast<LogicalAggregate>();
+			bool volatile_inputs = false;
+			for (auto &group : aggregate.groups) {
+				volatile_inputs |= group->IsVolatile();
+			}
+			for (auto &expr : aggregate.expressions) {
+				ExpressionIterator::EnumerateChildren(
+				    *expr, [&](const Expression &child) { volatile_inputs |= child.IsVolatile(); });
+			}
+			if (volatile_inputs) {
+				if (op.children.size() != 1) {
+					throw InternalException("Native aggregate input preparation requires one child");
+				}
+				AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggregate, op.children[0]);
+				changed = true;
+			}
+		} else if (prepare_values && op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
+			auto &values = op.Cast<LogicalExpressionGet>();
+			if (values.children.size() == 1 && values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+			    values.IsFoldable() &&
+			    PlanReturnsExactlyOneRow(*values.children[0], [&]() { budget.RecordMandatoryWork(); })) {
+				// Scalar rewriting can remove a reference to a subquery in an unreachable branch.
+				values.children[0] = make_uniq<LogicalDummyScan>(optimizer.binder.GenerateTableIndex());
+				changed = true;
+			}
+		}
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second + 1);
+		}
+	}
+	if (changed) {
+		root.ResolveOperatorTypes();
+	}
+}
+
+// A MARK consumer only needs its keys until aggregate reuse introduces a payload reader.
+void PreserveAggregateInputs(LogicalOperator &root, RemoveUnusedColumns &unused, SearchBudget &budget) {
+	unordered_map<TableIndex, reference<LogicalOperator>> producers;
+	vector<reference<LogicalOperator>> pending {root};
+	while (!pending.empty()) {
+		if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+			return;
+		}
+		auto &op = pending.back().get();
+		pending.pop_back();
+		for (auto &child : op.children) {
+			pending.emplace_back(*child);
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			producers.emplace(op.Cast<LogicalMaterializedCTE>().table_index, *op.children[0]);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.expressions.empty() ||
+		    !op.Cast<LogicalAggregate>().IgnoresDuplicates() || op.children.size() != 1) {
+			continue;
+		}
+		reference<LogicalOperator> input = *op.children[0];
+		while (input.get().children.size() == 1) {
+			budget.CheckInterrupt();
+			input = *input.get().children[0];
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    input.get().Cast<LogicalComparisonJoin>().join_type != JoinType::MARK) {
+			continue;
+		}
+		reference<LogicalOperator> domain = *input.get().children[1];
+		while (domain.get().children.size() == 1) {
+			budget.CheckInterrupt();
+			domain = *domain.get().children[0];
+		}
+		if (domain.get().type != LogicalOperatorType::LOGICAL_CTE_REF) {
+			continue;
+		}
+		auto &ref = domain.get().Cast<LogicalCTERef>();
+		auto producer = producers.find(ref.cte_index);
+		if (producer == producers.end() || ref.correlated_columns || ref.is_recurring) {
+			continue;
+		}
+		for (auto &expr : op.expressions) {
+			ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+			    *expr, [&](const BoundColumnRefExpression &column) {
+				    auto source = ColumnOriginHelper::GetTableColumnOrigin(*op.children[0], column, true);
+				    if (!source) {
+					    return;
+				    }
+				    for (idx_t i = 0; i < ref.chunk_types.size(); i++) {
+					    if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+						    return;
+					    }
+					    auto output = ColumnOriginHelper::GetTableColumnOrigin(producer->second.get(), i, true);
+					    if (output && ColumnOriginHelper::SameOrigin(*source, *output)) {
+						    unused.PreserveCTEColumn(ref.cte_index, ColumnBinding(ref.table_index, ProjectionIndex(i)));
+						    return;
+					    }
+				    }
+			    });
+		}
+	}
+}
+
+// A FILTER would disqualify the original CASE argument from one-sided partial aggregation.
+bool DeferJoinAggregate(const LogicalAggregate &aggregate) {
+	if (aggregate.groups.empty() || aggregate.preserve_input_order || aggregate.children.size() != 1) {
+		return false;
+	}
+	auto &input = *aggregate.children[0];
+	return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && input.children.size() == 2 &&
+	       input.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
+	       input.children[1]->type == LogicalOperatorType::LOGICAL_GET;
+}
+} // namespace
+
+unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
+                                                              SearchBudget &budget,
+                                                              optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
+	budget.CheckInterrupt();
+	if (!plan) {
+		throw InternalException("CBO scalar preparation requires a logical plan");
+	}
+	if (!Settings::Get<EnableOptimizerSetting>(optimizer.context)) {
+		return plan;
+	}
+	vector<pair<reference<LogicalOperator>, idx_t>> pending;
+	pending.emplace_back(*plan, 0);
+	idx_t nodes = 0;
+	bool prepare_values = false;
+	bool has_constant_source = false;
+	bool has_mark = false;
+	bool has_regex = false;
+	bool has_domain_dependency = false;
+	bool has_volatile_join_filter = false;
+	bool has_pullup_input = false;
+	bool has_materialized_cte = false;
+	bool has_outer_join = false;
+	bool has_single_join = false;
+	bool has_single_filter = false;
+	bool has_group_only = false;
+	bool has_multiple_groups = false;
+	reference_set_t<TableCatalogEntry> grouped_inputs;
+	bool repeated_group_input = false;
+	bool has_correlation_input = false;
+	bool has_unnest_input = false;
+	bool has_nested_projection = false;
+	bool has_conditional_aggregate = false;
+	bool has_order_keys = false;
+	bool has_limit = false;
+	bool needs_output_pruning = false;
+	bool has_window_filter = false;
+	bool has_unnest_filter = false;
+	bool has_reader_pushdown = false;
+	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	bool needs_statistics = false;
+	vector<reference<LogicalSecureView>> views;
+	while (!pending.empty()) {
+		auto entry = pending.back();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		if (entry.second >= 1000 || ++nodes > 100000) {
+			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
+		}
+		auto &op = entry.first.get();
+		has_materialized_cte |= op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		has_correlation_input |= op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
+		                         op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
+		                    (op.type == LogicalOperatorType::LOGICAL_GET && !op.children.empty());
+		has_nested_projection |= entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+		if (op.type == LogicalOperatorType::LOGICAL_GET &&
+		    op.Cast<LogicalGet>().function.projection_expression_pushdown) {
+			has_reader_pushdown = true;
+		}
+		if (!has_volatile_join_filter && op.type == LogicalOperatorType::LOGICAL_FILTER && op.children.size() == 1 &&
+		    op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			const auto type = op.children.front()->Cast<LogicalComparisonJoin>().join_type;
+			if (type == JoinType::SEMI || type == JoinType::ANTI) {
+				for (auto &expr : op.expressions) {
+					has_volatile_join_filter |= expr->IsVolatile();
+				}
+			}
+		}
+		if (auto input = InputBelowFilter(op, budget)) {
+			has_single_filter |= input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+			                     input->Cast<LogicalComparisonJoin>().join_type == JoinType::SINGLE;
+			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
+			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
+		}
+		if (entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
+			const auto input_type = op.children.front()->type;
+			needs_output_pruning |=
+			    input_type == LogicalOperatorType::LOGICAL_WINDOW || input_type == LogicalOperatorType::LOGICAL_UNNEST;
+			for (auto &expr : op.expressions) {
+				if (expr->GetReturnType().id() == LogicalTypeId::STRUCT) {
+					needs_output_pruning = true;
+					break;
+				}
+			}
+		}
+		has_limit |= op.type == LogicalOperatorType::LOGICAL_LIMIT;
+		has_order_keys |=
+		    op.type == LogicalOperatorType::LOGICAL_ORDER_BY || op.type == LogicalOperatorType::LOGICAL_WINDOW;
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			if (!repeated_group_input && !op.Cast<LogicalAggregate>().groups.empty() && op.children.size() == 1) {
+				reference<LogicalOperator> input = *op.children.front();
+				while (input.get().children.size() == 1 &&
+				       (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+				        input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
+					budget.CheckInterrupt();
+					input = *input.get().children.front();
+				}
+				if (input.get().type == LogicalOperatorType::LOGICAL_GET) {
+					auto table = input.get().Cast<LogicalGet>().GetTable();
+					if (table) {
+						repeated_group_input = !grouped_inputs.insert(*table).second;
+					}
+				}
+			}
+			has_group_only |= op.expressions.empty();
+			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
+			for (auto &expression : op.expressions) {
+				auto &aggregate = expression->Cast<BoundAggregateExpression>();
+				needs_output_pruning |= op.expressions.size() > 1 && aggregate.GetOrderBys() != nullptr;
+				auto &args = aggregate.GetChildren();
+				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
+				}
+			}
+		}
+		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			auto &cte = op.Cast<LogicalMaterializedCTE>();
+			has_domain_dependency |= cte.filter_dependency != nullptr;
+			needs_output_pruning |= cte.column_count > 1;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto type = op.Cast<LogicalComparisonJoin>().join_type;
+			has_single_join |= type == JoinType::SINGLE;
+			has_outer_join |= type == JoinType::LEFT || type == JoinType::RIGHT || type == JoinType::OUTER;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT || op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			for (auto &child : op.children) {
+				has_pullup_input |= child->type == LogicalOperatorType::LOGICAL_PROJECTION;
+			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_SECURE_VIEW) {
+			views.emplace_back(op.Cast<LogicalSecureView>());
+		} else if (!needs_statistics && views.empty() && op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			for (auto &expr : op.expressions) {
+				if (!expr->IsVolatile()) {
+					continue;
+				}
+				// Volatile projections can depend on bind data populated by statistics propagation.
+				ExpressionIterator::EnumerateExpression(expr, [&](Expression &child) {
+					if (child.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+						return;
+					}
+					auto &fn = child.Cast<BoundFunctionExpression>();
+					budget.CheckInterrupt();
+					if (fn.Function().GetStability() == FunctionStability::VOLATILE &&
+					    fn.Function().HasStatisticsCallback()) {
+						needs_statistics = true;
+					}
+				});
+			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK && op.children.size() == 2 &&
+		    op.children[1]->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			has_mark = true;
+		}
+		if (entry.second && (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                     op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET)) {
+			has_constant_source = true;
+		}
+		prepare_values =
+		    prepare_values || (op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET && op.children.size() == 1 &&
+		                       op.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN);
+		for (auto &child : op.children) {
+			pending.emplace_back(*child, entry.second + 1);
+		}
+	}
+	LogicalSecureView::AnalyzeStatistics(*plan);
+	for (auto &entry : views) {
+		auto &view = entry.get();
+		if (!view.propagate_statistics && !view.has_estimated_cardinality) {
+			budget.RecordMandatoryWork();
+			view.SetEstimatedCardinality(view.EstimateCardinality(optimizer.context));
+		}
+	}
+	if (has_mark && !optimizer.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER)) {
+		// Expose singleton comparisons to scalar folding without converting filtering joins.
+		budget.RecordMandatoryWork();
+		MarkJoinSimplifier simplifier(optimizer);
+		simplifier.OptimizeConstantInput(plan);
+		budget.CheckInterrupt();
+	}
+	const bool rewrite_expressions = !optimizer.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER);
+	if (rewrite_expressions) {
+		optimizer.rewriter.VisitOperator(*plan);
+	}
+	if (has_constant_source && !optimizer.OptimizerDisabled(OptimizerType::CONSTANT_PROPAGATION)) {
+		budget.RecordMandatoryWork();
+		ConstantPropagation propagation(optimizer.context);
+		propagation.Optimize(*plan);
+		budget.CheckInterrupt();
+	}
+	if (rewrite_expressions) {
+		ConstantOrNullSimplification simplifier(optimizer.context);
+		plan = simplifier.Optimize(std::move(plan));
+	}
+	// The binder's row/domain proof is valid only before Memo copies and rebinds consumers.
+	if (has_domain_dependency && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, 2 * nodes)) {
+		plan = FilterPushdown::RewriteAndRestrictCTEs(optimizer, std::move(plan),
+		                                              FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+		budget.CheckInterrupt();
+		has_volatile_join_filter = false;
+		CTEJoinFilterPusher pusher(optimizer);
+		pusher.Optimize(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_regex && !optimizer.OptimizerDisabled(OptimizerType::REGEX_RANGE)) {
+		budget.RecordMandatoryWork();
+		RegexRangeFilter ranges(optimizer.context);
+		plan = ranges.Rewrite(std::move(plan));
+		budget.CheckInterrupt();
+	}
+	// Left-side predicates can guard a throwing lateral UNNEST input, even with no exploration budget.
+	// Volatile predicates also need their evaluation domain fixed before Memo reorders filtering joins.
+	if ((!views.empty() || has_volatile_join_filter || has_unnest_filter) &&
+	    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+		budget.RecordMandatoryWork();
+		FilterPushdown pushdown(optimizer, views.empty() ? FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS
+		                                                 : FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS);
+		plan = pushdown.Rewrite(std::move(plan));
+	}
+	// Table identity is only a cheap prefilter. Protect bindings on matching aggregate paths.
+	unordered_set<TableIndex> preserved;
+	if (repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN) &&
+	    !plan->CTEContainsDML() && budget.GetRemainingWork() >= nodes) {
+		preserved = CommonSubplanOptimizer::SharedAggregateBindings(
+		    optimizer.context, plan, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
+	}
+	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS, &preserved);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		JoinSimplification simplify(optimizer.context, JoinSimplificationPhase::AFTER_FILTER_PUSHDOWN);
+		simplify.Optimize(plan);
+		if (simplify.ExposedFilterInput() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+		    ReserveInputPass(budget, nodes)) {
+			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+			plan = pushdown.Rewrite(std::move(plan));
+		}
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_group_only && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_DISTINCT) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		RemoveRedundantDistinct distinct;
+		distinct.VisitOperator(plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	const bool eliminate_joins = (has_outer_join || has_single_join) &&
+	                             !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
+	                             !plan->CTEContainsDML();
+	if (eliminate_joins && ReserveInputPass(budget, nodes)) {
+		// A filter can be the last reader of a scalar subquery. Uniqueness is still checked by join elimination.
+		if (has_single_filter && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
+		    ReserveInputPass(budget, nodes)) {
+			FilterStatisticsOptimizer statistics(optimizer);
+			statistics.Optimize(plan);
+			budget.CheckInterrupt();
+		}
+		JoinElimination elimination;
+		plan = elimination.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
+	if (has_conditional_aggregate &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		AggregateFunctionRewriter rewriter(optimizer);
+		auto defer =
+		    optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) ? nullptr : DeferJoinAggregate;
+		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	bool removed_keys = false;
+	if (has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER_KEYS) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		RemoveRedundantOrderKeys keys;
+		removed_keys = keys.Optimize(*plan);
+		budget.CheckInterrupt();
+	}
+	if (has_correlation_input && has_unnest_input && !optimizer.OptimizerDisabled(OptimizerType::UNNEST_REWRITER) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		UnnestRewriter unnest(optimizer.context);
+		plan = unnest.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
+	const bool normalize = cbo::PruneInputs(optimizer.context, true);
+	if (normalize && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER)) {
+		budget.RecordMandatoryWork();
+		AggregateFunctionRewriter rewriter(optimizer);
+		rewriter.Optimize(plan);
+	}
+	const bool window_filter = has_window_filter && !plan->CTEContainsDML();
+	const bool eliminate_window = window_filter &&
+	                              !optimizer.OptimizerDisabled(OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
+	                              ReserveInputPass(budget, nodes);
+	const bool fuse_window =
+	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
+	const bool prune_join = eliminate_joins && has_nested_projection;
+	// Resolve column demand across consumers before optional search freezes their layouts.
+	const bool prune_outputs = needs_output_pruning && !plan->CTEContainsDML();
+	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
+	    (prune_outputs || eliminate_window || removed_keys || !views.empty() || cbo::PruneInputs(optimizer.context) ||
+	     (prune_join && ReserveInputPass(budget, nodes)))) {
+		auto prune = [&]() {
+			RemoveUnusedColumns unused(
+			    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
+			if (has_materialized_cte && has_mark && !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_REUSE) &&
+			    !optimizer.OptimizerDisabled(OptimizerType::MARK_JOIN_SIMPLIFIER) &&
+			    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+				PreserveAggregateInputs(*plan, unused, budget);
+			}
+			unused.VisitOperator(plan);
+		};
+		prune();
+		// Pruning can drop the last reference to an inner column. Only a removed join exposes more unused keys.
+		if (prune_join && ReserveInputPass(budget, nodes)) {
+			JoinElimination elimination;
+			plan = elimination.Optimize(std::move(plan));
+			if (elimination.RemovedJoin()) {
+				prune();
+			}
+		}
+		// Pruning alone can change a UNION ALL layout before the prepared input check.
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
+	    ReserveInputPass(budget, nodes)) {
+		RemoveDuplicateGroups groups(optimizer);
+		groups.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) &&
+	    ReserveInputPass(budget, nodes)) {
+		EstimateWindowFilters(optimizer.context, *plan, budget);
+	}
+	const bool analyze_columns = eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) &&
+	                             ReserveInputPass(budget, nodes);
+	if (analyze_columns) {
+		ColumnLifetimeAnalyzer lifetime(optimizer, *plan, true);
+		lifetime.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
+	bool prune_payload = false;
+	// A redundant filter can be the last reference to the reader's original column.
+	const bool propagate =
+	    copy_owner || normalize || needs_statistics || !views.empty() || eliminate_window || fuse_window;
+	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
+	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
+	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
+		budget.RecordMandatoryWork();
+		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
+		auto &root = copy_owner ? *copy_owner : plan;
+		if (copy_owner) {
+			D_ASSERT(root->type == LogicalOperatorType::LOGICAL_COPY_TO_FILE && root->children.size() == 1 &&
+			         !root->children[0]);
+			root->children[0] = std::move(plan);
+		}
+		StatisticsPropagator propagator(optimizer, root);
+		propagator.PropagateStatistics(root);
+		if (copy_owner) {
+			plan = std::move(root->children[0]);
+		}
+		prune_payload = propagator.HasRemovedExpressions();
+		if (eliminate_window || fuse_window) {
+			window_stats = propagator.GetStatisticsMap();
+		}
+	}
+	budget.CheckInterrupt();
+	// Elimination can change bindings across siblings. Finish it before freezing the remaining window limits.
+	if (eliminate_window) {
+		TopNWindowElimination elimination(optimizer.context, optimizer, &window_stats);
+		plan = elimination.Optimize(std::move(plan));
+		prune_payload |= elimination.UsedLateMaterialization();
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (fuse_window) {
+		WindowFusion fusion(optimizer.context, &window_stats);
+		plan = fusion.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (prune_payload && !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
+		ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
+		RemoveUnusedColumns unused(
+		    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
+		unused.VisitOperator(plan);
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	}
+	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
+		RemoveRedundantOrder remove_redundant_order;
+		remove_redundant_order.Optimize(plan);
+	}
+	budget.CheckInterrupt();
+	// Freeze the adjusted offset together with the scan order before either enters the Memo.
+	if (has_limit && has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::ROW_GROUP_PRUNER) &&
+	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+		RowGroupPruner pruner(optimizer.context);
+		plan = pruner.Optimize(std::move(plan));
+		budget.CheckInterrupt();
+	}
+	// Resolve conflicting uses across the whole plan before freezing reader types and bind data.
+	if (has_reader_pushdown && !plan->CTEContainsDML()) {
+		if (!optimizer.OptimizerDisabled(OptimizerType::TYPE_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			TypePushdown casts(optimizer.context);
+			plan = casts.Optimize(std::move(plan));
+			budget.CheckInterrupt();
+		}
+		if (!optimizer.OptimizerDisabled(OptimizerType::SCALAR_FN_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+			ScalarFnPushdown functions(optimizer.context);
+			plan = functions.Optimize(std::move(plan), true);
+			budget.CheckInterrupt();
+		}
+	}
+	return plan;
+}
+
+bool MemoPattern::IsFullySpecified() const {
+	vector<reference<const MemoPattern>> pending {*this};
+	while (!pending.empty()) {
+		auto &current = pending.back().get();
+		pending.pop_back();
+		if (current.group_leaf || current.shared_aggregate || current.projection_order ||
+		    current.projection_aggregate || current.aggregate_input || current.column_lifetime ||
+		    current.filter_local) {
+			return false;
+		}
+		for (auto &child : current.children) {
+			pending.push_back(child);
+		}
+	}
+	return true;
+}
+
+bool MemoPattern::MatchesSharedJoin(const LogicalOperator &op, idx_t child_count) {
+	if (child_count != 2) {
+		return false;
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		const auto &join = op.Cast<LogicalComparisonJoin>();
+		if (!join.duplicate_eliminated_columns.empty() || !join.mark_types.empty()) {
+			return false;
+		}
+		if (join.join_type == JoinType::MARK) {
+			// Sharing preserves the entire predicate, including every key of a row comparison.
+			return join.mark_index.IsValid() && !join.delim_flipped && !join.conditions.empty();
+		}
+	} else if (op.type != LogicalOperatorType::LOGICAL_ANY_JOIN) {
+		return op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
+	}
+	switch (op.Cast<LogicalJoin>().join_type) {
+	case JoinType::INNER:
+	case JoinType::LEFT:
+	case JoinType::RIGHT:
+	case JoinType::OUTER:
+	case JoinType::SEMI:
+	case JoinType::ANTI:
+		return true;
+	default:
+		return false;
+	}
+}
+
+bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expression) {
+	const auto &op = memo.GetOperatorSnapshot(expression).GetOperator();
+	const auto &inputs = memo.GetChildGroups(expression);
+	if (MatchesSetOperation(op.type, inputs.size())) {
+		const auto &set = op.Cast<LogicalSetOperation>();
+		return set.setop_all && !set.correlated_column_count;
+	}
+	if (!MatchesSharedJoin(op, inputs.size())) {
+		return false;
+	}
+	for (auto input : inputs) {
+		if (!memo.IsOriginalSharingInput(input)) {
+			return false;
+		}
+	}
+	return true;
+}
+
+bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	// An auxiliary scan is covered only by its complete certified root. Bind that group as a unit.
+	if (!group_leaf && memo.GetAuxiliarySource(expression).IsValid()) {
+		return false;
+	}
+	if (shared_aggregate) {
+		return MatchesSharedRoot(memo, expression);
+	}
+	return CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                    memo.GetChildGroups(expression).size());
+}
+
+bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const {
+	if (group_leaf) {
+		return true;
+	}
+	if (aggregate_input) {
+		return true;
+	}
+	if (shared_aggregate) {
+		return MatchesSetOperation(operator_type, child_count) ||
+		       (child_count == 2 && (operator_type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT ||
+		                             operator_type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
+		                             operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
+	}
+	if (join_region) {
+		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
+		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
+	}
+	if (fixed_key) {
+		return (operator_type == LogicalOperatorType::LOGICAL_DUMMY_SCAN && !child_count) ||
+		       (child_count == 1 && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                             operator_type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		                             operator_type == LogicalOperatorType::LOGICAL_EXPRESSION_GET));
+	}
+	if (empty_input) {
+		if (operator_type == LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			return !child_count;
+		}
+		return child_count == 1 && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                            operator_type == LogicalOperatorType::LOGICAL_FILTER ||
+		                            operator_type == LogicalOperatorType::LOGICAL_LIMIT ||
+		                            operator_type == LogicalOperatorType::LOGICAL_ORDER_BY ||
+		                            operator_type == LogicalOperatorType::LOGICAL_TOP_N);
+	}
+	if (partition_input) {
+		return PartitionedExecution::CanTraceInput(operator_type, child_count);
+	}
+	if (delim_region && operator_type == LogicalOperatorType::LOGICAL_DELIM_GET) {
+		return !child_count;
+	}
+	if (filter_region || column_lifetime || filter_local || delim_region) {
+		switch (operator_type) {
+		case LogicalOperatorType::LOGICAL_GET:
+		case LogicalOperatorType::LOGICAL_DUMMY_SCAN:
+		case LogicalOperatorType::LOGICAL_EMPTY_RESULT:
+			return !child_count;
+		case LogicalOperatorType::LOGICAL_PROJECTION:
+		case LogicalOperatorType::LOGICAL_FILTER:
+		case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+			return child_count == 1;
+		case LogicalOperatorType::LOGICAL_CROSS_PRODUCT:
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		case LogicalOperatorType::LOGICAL_EXCEPT:
+		case LogicalOperatorType::LOGICAL_INTERSECT:
+			return child_count == 2;
+		case LogicalOperatorType::LOGICAL_UNION:
+			return child_count >= 2;
+		default:
+			return false;
+		}
+	}
+	if (projection_order || projection_aggregate) {
+		return child_count == 1 &&
+		       (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		        (aggregate_output_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) ||
+		        operator_type == (projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
+		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
+	}
+	if (projected_join && operator_type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		return child_count == 1;
+	}
+	if (operator_type != type) {
+		return false;
+	}
+	if (repetition) {
+		return child_count >= repetition->minimum_arity &&
+		       (!repetition->maximum_arity.IsValid() || child_count <= repetition->maximum_arity.GetIndex());
+	}
+	return child_count == children.size();
+}
+
+bool MemoPattern::MatchesSetOperation(LogicalOperatorType type, idx_t child_count) {
+	if (type == LogicalOperatorType::LOGICAL_UNION) {
+		return child_count >= 2;
+	}
+	return child_count == 2 &&
+	       (type == LogicalOperatorType::LOGICAL_EXCEPT || type == LogicalOperatorType::LOGICAL_INTERSECT);
+}
+
+MemoPattern MemoPattern::CreateSharedAggregatePattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.shared_aggregate = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateJoinRegionPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.join_region = true;
+	result.type = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateGroupPattern() {
+	return MemoPattern();
+}
+
+MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children) {
+	auto result = CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, std::move(children));
+	result.projected_join = true;
+	result.opaque_inputs = false;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateProjectionOrderPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.projection_order = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateFilterRegionPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.filter_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateDelimRegionPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.delim_region = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateFixedKeyPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.fixed_key = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateEmptyInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.empty_input = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreatePartitionInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.partition_input = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateFilterLocalPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.filter_local = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateColumnLifetimePattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.column_lifetime = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateAggregateInputPattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.aggregate_input = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateProjectionAggregatePattern() {
+	MemoPattern result;
+	result.group_leaf = false;
+	result.projection_aggregate = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateAggregateOutputPattern() {
+	auto result = CreateProjectionAggregatePattern();
+	result.aggregate_output_filters = true;
+	return result;
+}
+
+MemoPattern MemoPattern::CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children) {
+	if (type == LogicalOperatorType::LOGICAL_INVALID) {
+		throw InvalidInputException("Native rule node pattern requires a logical type");
+	}
+	MemoPattern result;
+	result.group_leaf = false;
+	result.type = type;
+	result.opaque_inputs =
+	    std::all_of(children.begin(), children.end(), [](const MemoPattern &child) { return child.group_leaf; });
+	result.children = std::move(children);
+	return result;
+}
+
+MemoPattern MemoPattern::CreateVariadicPattern(LogicalOperatorType type, vector<MemoPattern> children,
+                                               idx_t repeated_slot, idx_t minimum_arity, optional_idx maximum_arity) {
+	if (repeated_slot >= children.size() || minimum_arity < children.size() - 1 ||
+	    (maximum_arity.IsValid() && maximum_arity.GetIndex() < minimum_arity)) {
+		throw InvalidInputException("Invalid variadic transform pattern");
+	}
+	auto result = CreateOperatorPattern(type, std::move(children));
+	result.repetition = Repetition {repeated_slot, minimum_arity, maximum_arity};
+	return result;
+}
+
+const MemoPattern &MemoPattern::Child(idx_t slot, idx_t arity) const {
+	if (!repetition || slot < repetition->slot) {
+		return children.at(slot);
+	}
+	const auto remaining = arity - slot;
+	const auto suffix = children.size() - repetition->slot - 1;
+	return children.at(remaining <= suffix ? children.size() - remaining : repetition->slot);
+}
+
+MemoBinding MemoBinding::BindGroupLeaves(const Memo &memo, GroupExpressionId expression) {
+	MemoBinding binding;
+	binding.expression = expression;
+	binding.group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+	binding.memo_version = memo.GetVersion();
+	const auto &inputs = memo.GetChildGroups(expression);
+	binding.children.resize(inputs.size());
+	for (idx_t i = 0; i < inputs.size(); ++i) {
+		binding.children[i].group = inputs[i];
+		binding.children[i].memo_version = binding.memo_version;
+	}
+	return binding;
+}
+
+struct NativeBindingCursor::State {
+	struct Frame {
+		Frame(GroupId group, const MemoPattern &pattern, optional_ptr<const Frame> parent = nullptr)
+		    : group(group), pattern(pattern), depth(parent ? parent->depth + 1 : 0), parent(parent) {
+		}
+		GroupId group;
+		reference<const MemoPattern> pattern;
+		idx_t depth;
+		optional_ptr<const Frame> parent;
+		bool started = false;
+		bool initialized = false;
+		bool opaque_emitted = false;
+		bool current = false;
+		idx_t next = 0;
+		GroupExpressionId candidate;
+		idx_t next_read_child = 0;
+		optional_idx resume_child;
+		bool enumerate_members = false;
+		GroupExpressionId expression;
+		optional_ptr<const MemoPattern> child_pattern;
+		vector<unique_ptr<Frame>> children;
+	};
+
+	struct OutputFrame {
+		reference<const Frame> input;
+		reference<MemoBinding> output;
+		bool initialized = false;
+	};
+
+	State(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget, idx_t maximum_depth,
+	      ReadCallback on_read)
+	    : memo(memo), budget(budget), version(memo.GetVersion()), revision(memo.GetRevision()),
+	      maximum_depth(maximum_depth), pattern(std::move(pattern)), on_read(std::move(on_read)) {
+		if (!maximum_depth) {
+			throw InvalidInputException("Native rule matching depth limit must be positive");
+		}
+		memo.ResolveGroup(group);
+		join_child.allow_scan = true;
+		root = make_uniq<Frame>(group, this->pattern);
+	}
+
+	const Memo &memo;
+	SearchBudget &budget;
+	idx_t version;
+	idx_t revision;
+	idx_t maximum_depth;
+	MemoPattern pattern;
+	MemoPattern join_child = MemoPattern::CreateJoinRegionPattern();
+	const MemoPattern group_leaf = MemoPattern::CreateGroupPattern();
+	ReadCallback on_read;
+	unique_ptr<Frame> root;
+	bool exhausted = false;
+	bool failed = false;
+	//! Retain a selected frame until its binding has been published.
+	bool pending_binding = false;
+	MemoBinding output;
+	vector<OutputFrame> output_frames;
+
+	bool mandatory = false;
+
+	bool Step() {
+		if (!mandatory) {
+			return budget.TryConsumeWork(SearchWork::MATCH);
+		}
+		budget.RecordMandatoryWork();
+		return true;
+	}
+	bool Stopped() const {
+		return !mandatory && budget.IsExhausted();
+	}
+	bool ReadGroup(GroupId group, bool members) {
+		D_ASSERT(on_read);
+		if (budget.DeadlineReached()) {
+			return false;
+		}
+		return InvokeNativeRuleCallback(memo, [&]() {
+			on_read(group, members);
+			return !Stopped();
+		});
+	}
+
+	bool Match(Frame &frame, GroupExpressionId expression) {
+		const auto &children = memo.GetChildGroups(expression);
+		if (on_read) {
+			for (; frame.next_read_child < children.size(); frame.next_read_child++) {
+				if (!ReadGroup(children[frame.next_read_child], false)) {
+					return false;
+				}
+			}
+		}
+		if (memo.ContainsCircularDependencies(expression)) {
+			return false;
+		}
+		const auto &pattern = frame.pattern.get();
+		auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
+		// A CTE reader can only participate as an opaque input, never as a copied scan.
+		const bool reader = pattern.filter_local && frame.depth >= 2 && type == LogicalOperatorType::LOGICAL_CTE_REF &&
+		                    children.empty() && !memo.GetAuxiliarySource(expression).IsValid();
+		if (!reader && !pattern.CanMatchRoot(memo, expression)) {
+			return false;
+		}
+		if (pattern.filter_local && frame.depth >= 2 && type != LogicalOperatorType::LOGICAL_FILTER &&
+		    type != LogicalOperatorType::LOGICAL_GET && type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
+		    type != LogicalOperatorType::LOGICAL_EMPTY_RESULT) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			frame.expression = GroupExpressionId();
+			return true;
+		}
+		if (pattern.column_lifetime && frame.depth &&
+		    (type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		     type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		     type == LogicalOperatorType::LOGICAL_UNION || type == LogicalOperatorType::LOGICAL_EXCEPT ||
+		     type == LogicalOperatorType::LOGICAL_INTERSECT)) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			frame.expression = GroupExpressionId();
+			return true;
+		}
+		// Recursive children share the cursor's pattern. Only the match state belongs to each frame.
+		if (pattern.shared_aggregate) {
+			frame.child_pattern = group_leaf;
+		} else if (pattern.join_region) {
+			frame.child_pattern = join_child;
+		} else if (pattern.delim_region || pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
+		           pattern.fixed_key || pattern.empty_input || pattern.partition_input) {
+			frame.child_pattern = pattern;
+		} else if (pattern.projected_join && type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			if (memo.GetOperatorSnapshot(expression).RequiresSeparateEvaluation()) {
+				return false;
+			}
+			frame.child_pattern = pattern;
+		} else if (pattern.projection_order || pattern.projection_aggregate) {
+			const bool recurse = type == LogicalOperatorType::LOGICAL_PROJECTION ||
+			                     (pattern.aggregate_output_filters && type == LogicalOperatorType::LOGICAL_FILTER);
+			frame.child_pattern = recurse ? pattern : group_leaf;
+		} else if (pattern.aggregate_input) {
+			const auto &snapshot = memo.GetOperatorSnapshot(expression);
+			if (children.size() == 1 && !snapshot.RequiresSeparateEvaluation() &&
+			    (type == LogicalOperatorType::LOGICAL_PROJECTION || type == LogicalOperatorType::LOGICAL_FILTER ||
+			     type == LogicalOperatorType::LOGICAL_ORDER_BY)) {
+				frame.child_pattern = pattern;
+			} else if (type != LogicalOperatorType::LOGICAL_GET || !children.empty()) {
+				frame.expression = GroupExpressionId();
+				return true;
+			}
+		}
+		frame.expression = expression;
+		return true;
+	}
+
+	bool AdvanceChildren(Frame &frame, idx_t index) {
+		frame.resume_child = optional_idx();
+		if (!frame.expression.IsValid()) {
+			return true;
+		}
+		const auto &groups = memo.GetChildGroups(frame.expression);
+		for (;;) {
+			if (index == groups.size()) {
+				return true;
+			}
+			if (frame.children.size() == index) {
+				const auto &child =
+				    frame.child_pattern ? *frame.child_pattern : frame.pattern.get().Child(index, groups.size());
+				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame));
+			}
+			if (Advance(*frame.children[index])) {
+				frame.children.resize(++index);
+				continue;
+			}
+			if (Stopped()) {
+				frame.resume_child = optional_idx(index);
+				return false;
+			}
+			frame.children.resize(index);
+			if (!index) {
+				return false;
+			}
+			index--;
+		}
+	}
+
+	bool Advance(Frame &frame) {
+		if (frame.depth >= maximum_depth) {
+			throw InvalidInputException("CBO native rule matching depth limit exceeded");
+		}
+		if (!frame.initialized) {
+			if (!frame.started) {
+				const auto owner = memo.ResolveGroup(frame.group);
+				if (!frame.pattern.get().group_leaf) {
+					for (auto ancestor = frame.parent; ancestor; ancestor = ancestor->parent) {
+						if (memo.ResolveGroup(ancestor->group) == owner) {
+							return false;
+						}
+					}
+				}
+				if (!Step()) {
+					return false;
+				}
+				frame.started = true;
+			}
+			const bool read_members = !frame.pattern.get().group_leaf && !frame.candidate.IsValid();
+			if (on_read && !ReadGroup(frame.group, read_members)) {
+				return false;
+			}
+			frame.initialized = true;
+			frame.enumerate_members = read_members;
+		}
+		if (frame.pattern.get().group_leaf) {
+			if (frame.opaque_emitted) {
+				return false;
+			}
+			frame.opaque_emitted = true;
+			return true;
+		}
+		if (frame.current || frame.resume_child.IsValid()) {
+			frame.current = false;
+			if (!frame.children.empty()) {
+				const auto child =
+				    frame.resume_child.IsValid() ? frame.resume_child.GetIndex() : frame.children.size() - 1;
+				if (AdvanceChildren(frame, child)) {
+					frame.current = true;
+					return true;
+				}
+			}
+			if (Stopped()) {
+				return false;
+			}
+		}
+		while (frame.candidate.IsValid() || frame.enumerate_members) {
+			if (!frame.candidate.IsValid()) {
+				auto member = memo.NextLogicalGroupExpression(
+				    frame.group, frame.next, budget, mandatory ? nullopt : optional<SearchWork>(SearchWork::MATCH));
+				if (!member) {
+					return false;
+				}
+				frame.candidate = *member;
+				frame.children.clear();
+				frame.child_pattern = nullptr;
+				frame.next_read_child = 0;
+			}
+			const bool matched = Match(frame, frame.candidate);
+			if (!matched && Stopped()) {
+				return false;
+			}
+			frame.candidate = GroupExpressionId();
+			if (matched && AdvanceChildren(frame, 0)) {
+				frame.current = true;
+				return true;
+			}
+			if (Stopped()) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	bool BuildBinding() {
+		if (output_frames.empty()) {
+			output_frames.push_back({*root, output});
+		}
+		while (!output_frames.empty()) {
+			auto &frame = output_frames.back();
+			const auto &input = frame.input.get();
+			auto &binding = frame.output.get();
+			if (!frame.initialized) {
+				if (!Step()) {
+					return false;
+				}
+				binding.group = input.group;
+				binding.memo_version = version;
+				binding.expression = input.expression;
+				frame.initialized = true;
+			}
+			const auto next = binding.children.size();
+			if (next == input.children.size()) {
+				output_frames.pop_back();
+				continue;
+			}
+			// The parent does not append another child while this output frame is active.
+			auto &child = binding.children.emplace_back();
+			output_frames.push_back({*input.children[next], child});
+		}
+		return true;
+	}
+};
+
+NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupId group, MemoPattern pattern, SearchBudget &budget,
+                                         idx_t maximum_depth, ReadCallback on_read)
+    : state(make_uniq<State>(memo, group, std::move(pattern), budget, maximum_depth, std::move(on_read))) {
+}
+
+NativeBindingCursor::NativeBindingCursor(const Memo &memo, GroupExpressionId expression, MemoPattern pattern,
+                                         SearchBudget &budget, idx_t maximum_depth, ReadCallback on_read,
+                                         bool mandatory)
+    : NativeBindingCursor(memo, memo.GetExpressionGroup(expression), std::move(pattern), budget, maximum_depth,
+                          std::move(on_read)) {
+	if (!memo.IsLogicalExpression(expression) || state->pattern.group_leaf) {
+		throw InvalidInputException("Expression binding requires a logical operator root");
+	}
+	state->mandatory = mandatory;
+	state->root->group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
+	// A scheduled expression enters matching directly, without enumerating its group.
+	state->root->candidate = expression;
+}
+
+NativeBindingCursor::~NativeBindingCursor() = default;
+
+MemoBindingResult NativeBindingCursor::Next(MemoBinding &binding) {
+	if (state->failed) {
+		throw InternalException("Cannot resume a failed native binding cursor");
+	}
+	try {
+		if (state->memo.GetVersion() != state->version || state->memo.GetRevision() != state->revision) {
+			throw InternalException("Memo changed during native rule matching");
+		}
+		// Finishing the previous binding can leave no more charged work before exhaustion.
+		if (!state->mandatory && state->budget.DeadlineReached()) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
+		if (state->exhausted) {
+			return MemoBindingResult::EXHAUSTED;
+		}
+		if (state->Stopped()) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
+		if (!state->pending_binding) {
+			if (!state->Advance(*state->root)) {
+				if (state->Stopped()) {
+					return MemoBindingResult::BUDGET_EXHAUSTED;
+				}
+				state->exhausted = true;
+				return MemoBindingResult::EXHAUSTED;
+			}
+			state->pending_binding = true;
+		}
+		if (!state->BuildBinding()) {
+			return MemoBindingResult::BUDGET_EXHAUSTED;
+		}
+		binding = std::move(state->output);
+		state->output = MemoBinding();
+		state->pending_binding = false;
+		return MemoBindingResult::MATCHED;
+	} catch (...) {
+		state->failed = true;
+		throw;
+	}
+}
+
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, NativeBindingCursor &cursor,
+                                                     SearchBudget &budget, optional<MemoBinding> &binding,
+                                                     const std::function<bool(const MemoBinding &)> &emit) {
+	if (!emit) {
+		throw InternalException("Native rule matching requires a callback");
+	}
+	for (;;) {
+		if (!binding) {
+			MemoBinding next;
+			auto result = cursor.Next(next);
+			if (result != MemoBindingResult::MATCHED) {
+				return result == MemoBindingResult::EXHAUSTED ? MemoMatchResult::COMPLETED
+				                                              : MemoMatchResult::BUDGET_EXHAUSTED;
+			}
+			binding = std::move(next);
+		}
+		const bool proceed = InvokeNativeRuleCallback(memo, [&]() { return emit(*binding); });
+		budget.CheckInterrupt();
+		if (budget.IsExhausted()) {
+			return MemoMatchResult::BUDGET_EXHAUSTED;
+		}
+		binding = nullopt;
+		if (!proceed) {
+			return MemoMatchResult::STOPPED;
+		}
+	}
+}
+
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupId group, const MemoPattern &pattern,
+                                                     SearchBudget &budget,
+                                                     const std::function<bool(const MemoBinding &)> &emit,
+                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
+	NativeBindingCursor cursor(memo, group, pattern, budget, maximum_depth, std::move(on_read));
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
+}
+
+MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpressionId expression,
+                                                     const MemoPattern &pattern, SearchBudget &budget,
+                                                     const std::function<bool(const MemoBinding &)> &emit,
+                                                     idx_t maximum_depth, NativeBindingCursor::ReadCallback on_read) {
+	NativeBindingCursor cursor(memo, expression, pattern, budget, maximum_depth, std::move(on_read));
+	optional<MemoBinding> binding;
+	return EnumerateBindings(memo, cursor, budget, binding, emit);
+}
+
+bool NativeCandidateSink::PrepareRecord(PublicationProgress &progress, idx_t nodes, idx_t width,
+                                        vector<idx_t> &output_mapping) {
+	while (progress.paid < nodes) {
+		if (!budget.TryConsumeWork(SearchWork::INSERT)) {
+			return false;
+		}
+		progress.paid++;
+	}
+	if (output_mapping.empty()) {
+		progress.identity = true;
+		output_mapping.reserve(width);
+	}
+	const auto count = progress.identity ? width : output_mapping.size();
+	progress.mapping.reserve(count);
+	while (progress.mapping.size() < count) {
+		const auto slot = progress.mapping.size();
+		if (slot % 64 == 0 && budget.DeadlineReached()) {
+			return false;
+		}
+		if (progress.identity) {
+			output_mapping.push_back(slot);
+		}
+		progress.mapping.push_back(output_mapping[slot]);
+	}
+	// Reserve before changing the Memo so recording a successful insertion cannot reallocate.
+	if (records.size() == records.capacity()) {
+		records.reserve(NextPowerOfTwo(records.size() + 1));
+	}
+	return !budget.DeadlineReached();
+}
+
+static NativeCandidateRecord MakeCandidateRecord(RuleId rule, GroupExpressionId source, GroupId target,
+                                                 vector<idx_t> mapping) {
+	NativeCandidateRecord record {};
+	record.rule = rule;
+	record.source = source;
+	record.target = target;
+	record.output_mapping = std::move(mapping);
+	return record;
+}
+
+NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {
+}
+
+optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+                                                             unique_ptr<NativeOperatorSnapshot> snapshot,
+                                                             vector<GroupId> children, vector<idx_t> output_mapping) {
+	PublicationProgress progress;
+	return TryInsertCandidate(rule, source, target, std::move(snapshot), std::move(children), std::move(output_mapping),
+	                          progress);
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+                                                                unique_ptr<NativeOperatorSnapshot> &&snapshot,
+                                                                vector<GroupId> &&children,
+                                                                vector<idx_t> &&output_mapping,
+                                                                PublicationProgress &progress) {
+	budget.CheckInterrupt();
+	if (!rule.IsValid() || !snapshot) {
+		throw InternalException("Native candidate requires a rule and snapshot");
+	}
+	if (memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
+		throw InternalException("Candidate source does not belong to target group");
+	}
+	if (!PrepareRecord(progress, 1, snapshot->GetOutputBindings().size(), output_mapping)) {
+		return nullopt;
+	}
+	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
+	auto previous_version = memo.GetVersion();
+	auto insertion =
+	    memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children), std::move(output_mapping),
+	                                    ExpressionOrigin {rule, source, false}, [&]() { budget.CheckInterrupt(); });
+	record.insertion = insertion;
+	record.memo_version = memo.GetVersion();
+	record.invalidates_all = previous_version != record.memo_version;
+	records.push_back(std::move(record));
+	return insertion;
+}
+
+optional<MemoInsertion> NativeCandidateSink::InsertPlanCandidate(RuleId rule, GroupExpressionId source, GroupId target,
+                                                                 NativeCandidatePlan candidate,
+                                                                 vector<idx_t> output_mapping) {
+	PublicationProgress progress;
+	return TryInsertPlanCandidate(rule, source, target, std::move(candidate), std::move(output_mapping), progress);
+}
+
+optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule, GroupExpressionId source,
+                                                                    GroupId target, NativeCandidatePlan &&candidate,
+                                                                    vector<idx_t> &&output_mapping,
+                                                                    PublicationProgress &progress) {
+	budget.CheckInterrupt();
+	if (!rule.IsValid() || memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
+		throw InternalException("Native plan candidate requires a rule and source in the target group");
+	}
+	auto &root_bindings = candidate.GetRootOutputBindings();
+	if (!PrepareRecord(progress, candidate.GetExpressionCount(), root_bindings.size(), output_mapping)) {
+		return nullopt;
+	}
+	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
+	auto previous_version = memo.GetVersion();
+	auto insertion = memo.InsertEquivalentPlan(
+	    target, std::move(candidate), std::move(output_mapping), {}, [&]() { budget.CheckInterrupt(); },
+	    ExpressionOrigin {rule, source, false});
+	if (!insertion) {
+		return nullopt;
+	}
+	record.insertion = *insertion;
+	record.memo_version = memo.GetVersion();
+	record.invalidates_all = previous_version != record.memo_version;
+	records.push_back(std::move(record));
+	return insertion;
+}
+
+const vector<NativeCandidateRecord> &NativeCandidateSink::GetCandidateRecords() const {
+	return records;
+}
+
+} // namespace duckdb

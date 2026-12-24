@@ -14,8 +14,8 @@
 
 合同与文件：
 
-- `src/include/duckdb/optimizer/cbo/search_scheduler.hpp`：`SearchJob` 为不可复制、不可移动的多态执行对象；`Execute() -> SearchJobResult` 区分 YIELD 与 COMPLETED。`ScheduleJob(SearchTaskKey, unique_ptr<SearchJob>) -> SearchTaskId` 将所有权交给 scheduler，去重后的新对象立即销毁。
-- `src/optimizer/cbo/search_scheduler.cpp`：task 拥有 job。YIELD 时保留同一对象和状态，等待已有依赖完成后继续；完成后释放 action，保留完成记录供后续去重和依赖查询。执行异常时清理全部未完成 action，原异常继续抛出，失败 scheduler 不可恢复。可选预算耗尽不伪造完成。
+- `src/include/duckdb/optimizer/cbo/search/search_scheduler.hpp`：`SearchJob` 为不可复制、不可移动的多态执行对象；`Execute() -> SearchJobResult` 区分 YIELD 与 COMPLETED。`ScheduleJob(SearchTaskKey, unique_ptr<SearchJob>) -> SearchTaskId` 将所有权交给 scheduler，去重后的新对象立即销毁。
+- `src/optimizer/cbo/search/search_scheduler.cpp`：task 拥有 job。YIELD 时保留同一对象和状态，等待已有依赖完成后继续；完成后释放 action，保留完成记录供后续去重和依赖查询。执行异常时清理全部未完成 action，原异常继续抛出，失败 scheduler 不可恢复。可选预算耗尽不伪造完成。
 - `rule_registry.*`：`NativeRuleSearch::TransformationJob` 接入已有原生规则匹配、生成和原子提交；对应原框架 transformation 职责，不冒充 Group/Expression exploration job 的完整实现。
 - `test/optimizer/cbo_scheduler.cpp`：已完成 child 的 action 先释放，再运行等待它的 parent；执行失败后其他待执行 action 也释放；typed job 的状态在等待/恢复中保留，重复 key 不重新执行或重复释放。
 

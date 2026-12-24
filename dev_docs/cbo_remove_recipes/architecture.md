@@ -6,7 +6,7 @@
 
 | GPORCA 参考点 | DuckDB 现有落点 | 处理 |
 |---|---|---|
-| `src/search/CJobGroupExpressionImplementation.cpp` 的 `ScheduleApplicableTransformations`，`src/xforms/CXformImplementation.cpp` | `src/optimizer/cbo/memo_search.cpp`、`Memo::InsertPhysicalExpression` | 保留已有 Implementation Job 和原生候选注册。物理表达式引用子 Group，尚无确定的子执行计划 |
+| `src/search/CJobGroupExpressionImplementation.cpp` 的 `ScheduleApplicableTransformations`，`src/xforms/CXformImplementation.cpp` | `src/optimizer/cbo/search/memo_search.cpp`、`Memo::InsertPhysicalExpression` | 保留已有 Implementation Job 和原生候选注册。物理表达式引用子 Group，尚无确定的子执行计划 |
 | `src/search/CJobGroupExpressionOptimization.cpp`、`src/base/CCostContext.cpp` | `search_engine.cpp` 的 `BeginCosting / PrepareCost / PriceCost` | 保留请求、选中孩子、统计、属性和成本的绑定。参数按具体选择冻结，不能写回共享模板 |
 | `src/engine/CEngine.cpp` 的 `PexprExtractPlan`，`src/search/CMemo.cpp` 的 `PexprExtractPlan / PexprExtractSelectedPlan` | `CostBasedOptimizer::SelectPlan` 的 `result.best`，`native_plan_selection.cpp` | 递归使用选中记录的物理表达式和选定 child，校验属性，产出含实现、孩子和成本信息的物理树 |
 | `CMemo::PexprExtractSelectedPlan` 的 scalar 分支、投影处理 | `native_rule_fragment.cpp` 的布局恢复、DuckDB 的 bound expression 与 ColumnBindingResolver | 保留 DuckDB 列语义。无需复制 GPORCA 的 scalar group、算子继承树或投影规则 |
@@ -24,7 +24,7 @@ GPORCA 此版本在根选择后对非 scalar 子项调用 `selected->PccChild(i)
 
 ## 2. 现有转换与替换点
 
-1. `src/include/duckdb/optimizer/cbo/memo.hpp` 的 PhysicalExpressionDescriptor 保存 origin、物理 ID、实现版本、级别、enforcer 和 order。它可由多个请求共用。`native_candidate_plan.hpp` 是逻辑变换提交设施，不适合作为已选物理计划。
+1. `src/include/duckdb/optimizer/cbo/search/memo.hpp` 的 PhysicalExpressionDescriptor 保存 origin、物理 ID、实现版本、级别、enforcer 和 order。它可由多个请求共用。`native_candidate_plan.hpp` 是逻辑变换提交设施，不适合作为已选物理计划。
 2. `physical_candidate.cpp` 的 Register、StoreRecipe 和若干直接注册分支维护 NativePhysicalCandidateRecipe。PrepareCost 中 finalize 可以更换 ImplementationId、调整属性和统计。GetSourceCapabilities、seed、组合候选也读取该表。此表不能随下游路径清单一并删除。
 3. `native_plan_selection.cpp` 的 Bind 校验后跳过 enforcer 生成 MemoBinding，Index 建对应关系，Attach 再挂回 ORDER、重绑聚合和程序。FreezeBoundaryPrograms 处理 TopN/TopKey。Collect 复制根路径生成 NativePhysicalPlanRecipe。深链的路径元素总量为各节点深度之和，最坏为平方级。
 4. `cost_based_optimizer.cpp` 的 SelectStatement 为 EXPLAIN/PREPARE 改写路径或替换结果。SelectPlan 从 recipes 采集实现序列。OptimizeLogicalForInspection 返回逻辑树。Optimize 把两份结构交给 builder。

@@ -28,8 +28,9 @@ def main():
     frozen = json.loads(reference.read_text())
     if frozen["status"] != "passed" or not frozen["sources_unchanged"] or not frozen["runtimes_unchanged"]:
         raise ValueError("source/runtime reference is not sealed")
-    sources = sorted((ROOT / "src/optimizer/cbo").glob("*.cpp"))
-    headers = sorted((ROOT / "src/include/duckdb/optimizer/cbo").glob("*.hpp"))
+    cbo = ROOT / "src/optimizer/cbo"
+    sources = sorted(cbo.rglob("*.cpp"))
+    headers = sorted(cbo.rglob("*.hpp")) + sorted((ROOT / "src/include/duckdb/optimizer/cbo").rglob("*.hpp"))
     builder = ROOT / "src/execution/physical_plan/native_physical_plan_builder.cpp"
     public_builder = ROOT / "src/include/duckdb/execution/native_physical_plan_builder.hpp"
     # Include the native layout service now shared by costing and execution.

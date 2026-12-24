@@ -41,7 +41,7 @@ rg -n 'ImplementationId|physical_expression|\.finalize|GetSourceCapabilities' sr
 
 ## R1　从选中成本上下文抽取物理树
 
-**主要文件**为 `src/optimizer/cbo/native_plan_selection.cpp` 及对应头、`test/optimizer/cbo_plan_selection.cpp`。必要时为 builder 可见的轻量节点定义独立头，避免包含环。
+**主要文件**为 `src/optimizer/cbo/engine/native_plan_selection.cpp` 及对应头、`test/optimizer/cbo_plan_selection.cpp`。必要时为 builder 可见的轻量节点定义独立头，避免包含环。
 
 R1–R3 保持现有 NativeSelectedPlan 给旧入口使用，新入口以独立根节点所有权和诊断返回。R4 保留持有物理根和诊断的 NativePhysicalSelection 并删除旧 NativeSelectedPlan。禁止给同一结果同时填充 logical、recipes 和物理根。公共节点定义只依赖轻量原生参数，builder 头可前置声明结果类型，含不完整类型的拥有者在完整定义可见处析构。不要让 search_engine.hpp 包含 builder 或让 builder 反向包含 provider。
 

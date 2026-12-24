@@ -10,12 +10,12 @@
 
 | 责任 | GPORCA 对应 | 本仓库实现位置与约定 |
 | --- | --- | --- |
-| 算子定义 | `COperator`、`CPhysical` | 在 `optimizer/cbo/physical_operator.hpp` 定义只读算子合同。原生族的类型化实现归 `optimizer/cbo/operators/`。算子定义提供结构身份、优化请求、子优化顺序及属性合同。 |
+| 算子定义 | `COperator`、`CPhysical` | 在 `optimizer/cbo/operators/physical_operator.hpp` 定义只读算子合同。原生族的类型化实现归 `optimizer/cbo/operators/`。算子定义提供结构身份、优化请求、子优化顺序及属性合同。 |
 | 物理表达式身份 | `CGroupExpression::HashValue/Matches` | `Memo` 持有只读算子及有序物理子组。身份由实现族、语义参数、输出槽映射及规范子组组成。需要区分求值出现时保留出现标识。规则来源保存在表达式记录，供检查与诊断。 |
 | 表达式访问 | `CExpressionHandle::Attach` | 扩展现有 `MemoExpressionHandle`，按当前物理表达式或固定 CostContext 访问属性和输入。对子组事实继续遵守搜索会话与版本限定。 |
 | 生成候选 | `CXformImplementInnerJoin::Transform` | 扩展现有规则注册与实现 Job。提交目标等价组、算子、物理输入槽和输出映射，以及验证所需的逻辑来源和覆盖范围。允许 `Filter+Projection` 覆盖两个逻辑节点并以原过滤输入为唯一物理孩子。 |
 | 定价 | `CJobGroupExpressionOptimization`、`CCostModelGPDB` | 复用现有请求与预算状态机、成本服务及资源聚合。提供方交付局部定价和冻结参数。每个请求在固定孩子后计算局部成本，再由公共服务计入孩子与共享资源。 |
-| 胜者表达式 | `CMemo::PexprExtractSelectedPlan`、`CExpression` | `optimizer/cbo/physical_plan.hpp` 保存按实例绑定的布局、只读算子及实际孩子。沿 `CostContext.children` 逐槽提取。只读语义可共享，实例绑定与可变状态各自拥有。 |
+| 胜者表达式 | `CMemo::PexprExtractSelectedPlan`、`CExpression` | `optimizer/cbo/operators/physical_plan.hpp` 保存按实例绑定的布局、只读算子及实际孩子。沿 `CostContext.children` 逐槽提取。只读语义可共享，实例绑定与可变状态各自拥有。 |
 | 执行映射 | `CTranslatorExprToDXL` 的按算子分派 | Translator 归 `execution/physical_plan/`，通过实现族映射复用固定构造原语和 Arena。目标为 DuckDB 执行对象。 |
 
 提供方身份区分注册族、计划版本和执行 ABI。规划启动时捕获注册与报价视图。执行映射与获胜版本一起固定，注册表或目录更新后的查询可使用新视图。SelfEvol 自动发布的描述由通用适配器绑定至已注册族。首批原生路径复用现有 Scan、Filter、Projection 的语义、布局与原生构造代码。此前允许的逻辑节点载体仅可作为临时迁移适配，消除相应调用方后删除。
@@ -105,7 +105,7 @@ python3 scripts/ci/run_tests.py build/reldebug/duckdb --test-bundle-root build/c
 
 ### 2.1 独立物理表达式与验收
 
-起点 `11d1554943b`。检查 `NativePlanSelection`、`CostBasedOptimizer`、`NativePhysicalPlanBuilder` 与直接使用胜者树的测试后，保留已有递归深度、节点数、布局重绑和 CTE 作用域检查。旧节点将原生程序与孩子、成本、来源混在一起，无法容纳其他提供方。移除旧节点及其外层选择类型，实际抽取、语句组装及执行入口统一使用 [PhysicalPlan 和 PhysicalExpression](../../../src/include/duckdb/optimizer/cbo/physical_plan.hpp)。表达式独占有序孩子和类型受检的绑定对象，保留已选实现版本与只读算子。原生局部逻辑节点和程序归 NativePlanBinding。只读句柄覆盖组表达式、固定成本上下文及抽取实例，脱离搜索后禁止读取 Memo 描述。
+起点 `11d1554943b`。检查 `NativePlanSelection`、`CostBasedOptimizer`、`NativePhysicalPlanBuilder` 与直接使用胜者树的测试后，保留已有递归深度、节点数、布局重绑和 CTE 作用域检查。旧节点将原生程序与孩子、成本、来源混在一起，无法容纳其他提供方。移除旧节点及其外层选择类型，实际抽取、语句组装及执行入口统一使用 [PhysicalPlan 和 PhysicalExpression](../../../src/include/duckdb/optimizer/cbo/operators/physical_plan.hpp)。表达式独占有序孩子和类型受检的绑定对象，保留已选实现版本与只读算子。原生局部逻辑节点和程序归 NativePlanBinding。只读句柄覆盖组表达式、固定成本上下文及抽取实例，脱离搜索后禁止读取 Memo 描述。
 
 定向 40/40 通过，零跳过。此前 35 项加同一胜者两次抽取、集合操作布局、跨阶段根任务、伪造单源证明拒绝、窗口执行。新用例在释放 Memo、Binder 和搜索对象后检查 Scan、Filter、Projection 的定义和物理输入，验证两次使用共享定义、独占局部绑定，拒绝越界访问。Ninja 复查无待编译对象。2.1 验收。未迁移族和辅助布局仍可缺少算子定义，原生提供方仍持有具体属性、定价及执行分派，分别由 2.2、2.3 和后续族迁移处理。
 

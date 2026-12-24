@@ -1,7 +1,7 @@
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
-#include "duckdb/optimizer/cbo/cost_model.hpp"
-#include "duckdb/optimizer/cbo/statistics_provider.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 
 #include <cmath>
 #include <limits>

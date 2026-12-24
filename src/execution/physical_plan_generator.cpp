@@ -13,7 +13,7 @@
 #include "duckdb/planner/operator/list.hpp"
 #include "duckdb/execution/operator/helper/physical_verify_vector.hpp"
 #include "duckdb/main/settings.hpp"
-#include "duckdb/optimizer/cbo/cost_model.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
 
 namespace duckdb {
 

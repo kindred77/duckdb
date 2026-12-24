@@ -3,7 +3,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/main/client_context.hpp"
-#include "duckdb/optimizer/cbo/search_scheduler.hpp"
+#include "duckdb/optimizer/cbo/search/search_scheduler.hpp"
 
 #include <type_traits>
 #include <chrono>

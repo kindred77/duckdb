@@ -1,7 +1,7 @@
 #pragma once
-#include "duckdb/optimizer/cbo/native_implementation.hpp"
-#include "duckdb/optimizer/cbo/operators/access_mapping.hpp"
-#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/optimizer/cbo/operators/native_implementation.hpp"
+#include "duckdb/optimizer/cbo/translate/access_mapping.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 #include "duckdb/common/enums/logical_operator_type.hpp"
 
 namespace duckdb {

@@ -1,9 +1,9 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
-#include "duckdb/optimizer/cbo/cost_model.hpp"
-#include "duckdb/optimizer/cbo/native_operator_view.hpp"
-#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/optimizer/cbo/translate/order_mapping.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/operators/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 
 namespace duckdb {

@@ -1,9 +1,9 @@
 #pragma once
 
 #include "duckdb/common/set.hpp"
-#include "duckdb/optimizer/cbo/cost_model.hpp"
-#include "duckdb/optimizer/cbo/memo.hpp"
-#include "duckdb/optimizer/cbo/execution_mapping.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/search/memo.hpp"
+#include "duckdb/optimizer/cbo/translate/execution_mapping.hpp"
 
 namespace duckdb {
 class NativeRuleRegistry;

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/operators/join_mapping.hpp"
-#include "duckdb/optimizer/cbo/operators/join_cost.hpp"
+#include "duckdb/optimizer/cbo/translate/join_mapping.hpp"
+#include "duckdb/optimizer/cbo/cost/join_cost.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_cross_product.hpp"

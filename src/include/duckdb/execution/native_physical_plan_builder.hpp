@@ -7,7 +7,7 @@
 
 #pragma once
 
-#include "duckdb/optimizer/cbo/native_implementation.hpp"
+#include "duckdb/optimizer/cbo/operators/native_implementation.hpp"
 
 namespace duckdb {
 enum class DebugVectorVerification : uint8_t;

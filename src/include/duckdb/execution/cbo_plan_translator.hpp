@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/physical_plan.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_plan.hpp"
 
 namespace duckdb {
 enum class DebugVectorVerification : uint8_t;

@@ -23,11 +23,11 @@ CBO 按 GPORCA 的职责划分建立自己的物理算子体系。Implementation
 
 | 当前代码 | 审查发现与改造要求 |
 | --- | --- |
-| [Memo 物理描述](../../../src/include/duckdb/optimizer/cbo/memo.hpp)与[插入去重](../../../src/optimizer/cbo/memo.cpp) | 实现 ID、逻辑来源、版本、顺序和孩子参与去重。引入物理算子自身的结构哈希与等价判断，保留必要的出现身份、槽位和版本保护。 |
-| 基线 `physical_candidate.cpp`与[抽取器](../../../src/optimizer/cbo/native_plan_selection.cpp) | `AppendImplementationTemplates` 复制逻辑子组，`CheckPlan` 要求非 enforcer 的物理孩子与原逻辑孩子相同。这会拒绝跨节点融合。必须从规则提交到抽取一并改造，不能只删断言。 |
-| [搜索上下文](../../../src/include/duckdb/optimizer/cbo/search_engine.hpp)与[胜者节点](../../../src/include/duckdb/optimizer/cbo/native_plan_selection.hpp) | 通用搜索传递 `NativeCandidateParameters`。胜者的实现枚举、局部逻辑节点和另一份 program 由多处代码配对。用相同的算子定义贯穿 Memo 和胜者表达式，按阶段分离实例状态。 |
+| [Memo 物理描述](../../../src/include/duckdb/optimizer/cbo/search/memo.hpp)与[插入去重](../../../src/optimizer/cbo/search/memo.cpp) | 实现 ID、逻辑来源、版本、顺序和孩子参与去重。引入物理算子自身的结构哈希与等价判断，保留必要的出现身份、槽位和版本保护。 |
+| 基线 `physical_candidate.cpp`与[抽取器](../../../src/optimizer/cbo/engine/native_plan_selection.cpp) | `AppendImplementationTemplates` 复制逻辑子组，`CheckPlan` 要求非 enforcer 的物理孩子与原逻辑孩子相同。这会拒绝跨节点融合。必须从规则提交到抽取一并改造，不能只删断言。 |
+| [搜索上下文](../../../src/include/duckdb/optimizer/cbo/engine/search_engine.hpp)与[胜者节点](../../../src/include/duckdb/optimizer/cbo/engine/native_plan_selection.hpp) | 通用搜索传递 `NativeCandidateParameters`。胜者的实现枚举、局部逻辑节点和另一份 program 由多处代码配对。用相同的算子定义贯穿 Memo 和胜者表达式，按阶段分离实例状态。 |
 | [原生构造器](../../../src/execution/physical_plan/native_physical_plan_builder.cpp)与[能力入口](../../../src/include/duckdb/execution/native_physical_plan_builder.hpp) | 资格判断、构造、局部报价混在一起。能力和限制在搜索前报告，Translator 只校验与绑定。 |
-| [规则入口](../../../src/optimizer/cbo/native_rule_adapter.cpp)、[胜者处理](../../../src/optimizer/cbo/cost_based_optimizer.cpp)与[实验接线](../../../src/selfevol/integration/filter_binding.cpp) | 输入改写读取实验状态，Filter 在候选期定价，部分投影、连接和聚合在构造时调用 `PriceOperator`。抽取后还借逻辑视图运行 JoinFilterPushdown。逐项划清决策、固定收尾和执行绑定的归属。 |
+| [规则入口](../../../src/optimizer/cbo/xforms/native_rule_adapter.cpp)、[胜者处理](../../../src/optimizer/cbo/optimizer/cost_based_optimizer.cpp)与[实验接线](../../../src/selfevol/integration/filter_binding.cpp) | 输入改写读取实验状态，Filter 在候选期定价，部分投影、连接和聚合在构造时调用 `PriceOperator`。抽取后还借逻辑视图运行 JoinFilterPushdown。逐项划清决策、固定收尾和执行绑定的归属。 |
 
 ### GPORCA 对照
 
@@ -73,15 +73,15 @@ DuckDB 已绑定逻辑计划
 - 每个物理算子明确语义参数、输入角色和输出映射。HashJoin 自持连接类型、键、剩余条件、构建与探测角色等。算子的定义不含树的孩子、某次搜索的成本或可变执行状态。
 - `Hash` 与 `Matches` 使用一致的结构身份，哈希碰撞后做等值比较。保留影响语义的列绑定、重复列位置、排序规则、易变或副作用出现身份。不能仅用规则来源、逻辑节点地址或临时整数作为物理身份。
 - 算子声明可枚举的优化请求、子优化顺序、前序孩子对后序需求的影响、输出属性、上下文合法性和属性强制方式。覆盖列、顺序、分布、重扫、共享与 CTE 等现有合同。优化顺序和物理输入槽顺序分开保存。
-- 用现有 [MemoExpressionHandle](../../../src/include/duckdb/optimizer/cbo/memo_expression_handle.hpp)、[属性服务](../../../src/include/duckdb/optimizer/cbo/properties.hpp)和[搜索 Job](../../../src/optimizer/cbo/search_engine.cpp)扩展这些能力。通用调度器不识别某个 Native 或 SelfEvol 算子。
+- 用现有 [MemoExpressionHandle](../../../src/include/duckdb/optimizer/cbo/search/memo_expression_handle.hpp)、[属性服务](../../../src/include/duckdb/optimizer/cbo/base/properties.hpp)和[搜索 Job](../../../src/optimizer/cbo/engine/search_engine.cpp)扩展这些能力。通用调度器不识别某个 Native 或 SelfEvol 算子。
 - 共享只读语义。表达式重绑、动态过滤状态和表索引按出现实例独立拥有。共享 CostContext 多次展开与显式 CTE 生产者共享分别处理，保留递归作用域和版本失效保护。
 
 ## 4. 规则、搜索与计划抽取
 
 1. **固定规划输入。** 捕获设置、能力、统计、已发布实现和成本证据的版本。Native 执行能力由宿主适配层统一报告。规划规则不通过执行构造器或实验全局状态判断候选资格。
-2. **生成物理表达式。** 扩展[现有规则注册与绑定](../../../src/include/duckdb/optimizer/cbo/rule_registry.hpp)，区分 Exploration 和 Implementation。实现规则使用匹配、资格与生成机制，提交等价输出组、物理算子、实际输入组、输出映射和覆盖范围。保留普通路径、种子、预算、暂停恢复及取消合同。
+2. **生成物理表达式。** 扩展[现有规则注册与绑定](../../../src/include/duckdb/optimizer/cbo/xforms/rule_registry.hpp)，区分 Exploration 和 Implementation。实现规则使用匹配、资格与生成机制，提交等价输出组、物理算子、实际输入组、输出映射和覆盖范围。保留普通路径、种子、预算、暂停恢复及取消合同。
 3. **按物理输入搜索。** 请求、统计、成本、资源、子计划和抽取共享同一物理槽拓扑。逻辑来源用于验证语义与统计出处。对融合候选验证覆盖区域的外部输入、求值次数、NULL、异常顺序、布局和输出等价性，防止漏算或重复消费。拒绝错误映射、非法环和过期证明，保留同组 enforcer 的合法递归边界。
-4. **统一定价。** 在[现有成本模型](../../../src/include/duckdb/optimizer/cbo/cost_model.hpp)上扩展算子成本接口。原生与自定义估算器按相同单位提供局部工作量、启动和资源分项，公共服务结合具体孩子、执行次数、并发与共享策略计算总成本及准入。局部代价不重复包含孩子。无安全下界时禁止用猜测值剪枝。保持现有原生公式、统计口径、稳定平局规则及资源上限。
+4. **统一定价。** 在[现有成本模型](../../../src/include/duckdb/optimizer/cbo/cost/cost_model.hpp)上扩展算子成本接口。原生与自定义估算器按相同单位提供局部工作量、启动和资源分项，公共服务结合具体孩子、执行次数、并发与共享策略计算总成本及准入。局部代价不重复包含孩子。无安全下界时禁止用猜测值剪枝。保持现有原生公式、统计口径、稳定平局规则及资源上限。
 5. **冻结胜者。** 沿选中物理表达式和父记录所选子 CostContext 逐槽抽取，不能重新查询每个子组的最低成本方案。冻结布局、键、表达式、实现版本、CTE 策略、动态过滤端点及允许的执行策略。所有改变实现、属性或成本的决定在选优时已有对应候选和定价依据。验证完成后封闭计划。
 
 **贯穿用例**　逻辑 `Projection(Filter(G))` 可产生普通的两层方案，也可由实现规则直接向根等价组提交 `FusedFilterProject(G)`。后者的孩子为 G，过滤和投影均由融合算子负责。比较两条路径时各算一次 G 的成本，融合路径不再额外请求或计价被覆盖的 Filter 组。用相同类型、不同值的重排列验证位置绑定，用不允许改变求值次数的表达式验证拒绝路径。这个例子用于验证框架，不启动融合算法研发。

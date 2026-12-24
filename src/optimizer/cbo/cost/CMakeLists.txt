@@ -1,0 +1,20 @@
+add_library_unity(
+  duckdb_optimizer_cbo_cost
+  OBJECT
+  access_cost.cpp
+  aggregate_cost.cpp
+  column_data_cost.cpp
+  cost_model.cpp
+  filter_cost.cpp
+  input_cost.cpp
+  join_cost.cpp
+  order_cost.cpp
+  pipeline_cost.cpp
+  projection_cost.cpp
+  sample_cost.cpp
+  scope_cost.cpp
+  selected_cost.cpp
+  window_cost.cpp)
+set(ALL_OBJECT_FILES
+    ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer_cbo_cost>
+    PARENT_SCOPE)

@@ -1,5 +1,5 @@
 #include "catch.hpp"
-#include "duckdb/optimizer/cbo/properties.hpp"
+#include "duckdb/optimizer/cbo/base/properties.hpp"
 
 using namespace duckdb;
 

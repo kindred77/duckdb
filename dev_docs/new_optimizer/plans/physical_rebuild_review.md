@@ -144,9 +144,9 @@ Memo 插入要求具体算子定义、匹配的族与合法元数，取消只靠
 ### 搜索职责与所有权
 
 - 删除 `physical_candidate.cpp/.hpp`、`NativePhysicalCandidateProvider`、`CandidateLayout`、`FinalizationProgress` 和旧构建条目。测试、RocksDB 入口和专项探针使用同一套接口。保留通用 PhysicalCandidateProvider 作为搜索依赖，允许调度测试提供合成实现。
-- [PhysicalSearchSession](../../../src/optimizer/cbo/physical_search_session.cpp)只组装查询期对象和转交调用。SearchSnapshot 固定策略、版本和元数据。ImplementationMatcher 负责规则与版本匹配，SeedPlanner 负责初始路径。主实现由注册规则声明，不能再从整数区间反推合法算子。语句规则在关系 Memo 之外创建固定根。
-- [RequestScheduler](../../../src/optimizer/cbo/request_scheduler.cpp)处理一次请求。ExpressionRequest 消费物理定义，InputRequirements 和 RequestProperties 按槽位传递输入、统计及属性。OrderEnforcer 和 PublishedRequest 分别适配强制器和发布合同。每个任务自己持有 RequestCursor，校验版本、预算、表达式、属性和环境后才能恢复。交错宽排序测试让两个不同请求在同一会话和预算中每次各推进一步，验证完成后游标释放。
-- SearchCandidate 的四个行为回调改为 InputPolicy、StatisticsDemand、PropertyDerivation 和 QuoteProgram。复制报价只共享不可变程序。每次评价持有独立暂停状态，子选择、统计对或输入上下文变化时丢弃旧进度。[SelectedQuote](../../../src/optimizer/cbo/selected_cost.cpp)在选中输入上调用族定价任务。RecipeCatalog 登记和校验冻结参数。[提取器](../../../src/optimizer/cbo/native_plan_selection.cpp)仅依赖 SelectionCatalog 的版本与已选参数，按实际出现绑定列、覆盖及 CTE 作用域。排序键的复制和位置重绑归 OrderEmitter。
+- [PhysicalSearchSession](../../../src/optimizer/cbo/engine/physical_search_session.cpp)只组装查询期对象和转交调用。SearchSnapshot 固定策略、版本和元数据。ImplementationMatcher 负责规则与版本匹配，SeedPlanner 负责初始路径。主实现由注册规则声明，不能再从整数区间反推合法算子。语句规则在关系 Memo 之外创建固定根。
+- [RequestScheduler](../../../src/optimizer/cbo/engine/request_scheduler.cpp)处理一次请求。ExpressionRequest 消费物理定义，InputRequirements 和 RequestProperties 按槽位传递输入、统计及属性。OrderEnforcer 和 PublishedRequest 分别适配强制器和发布合同。每个任务自己持有 RequestCursor，校验版本、预算、表达式、属性和环境后才能恢复。交错宽排序测试让两个不同请求在同一会话和预算中每次各推进一步，验证完成后游标释放。
+- SearchCandidate 的四个行为回调改为 InputPolicy、StatisticsDemand、PropertyDerivation 和 QuoteProgram。复制报价只共享不可变程序。每次评价持有独立暂停状态，子选择、统计对或输入上下文变化时丢弃旧进度。[SelectedQuote](../../../src/optimizer/cbo/cost/selected_cost.cpp)在选中输入上调用族定价任务。RecipeCatalog 登记和校验冻结参数。[提取器](../../../src/optimizer/cbo/engine/native_plan_selection.cpp)仅依赖 SelectionCatalog 的版本与已选参数，按实际出现绑定列、覆盖及 CTE 作用域。排序键的复制和位置重绑归 OrderEmitter。
 - 注册新发布版本只需提交满足现有 ABI 的实现与报价。新增 ABI 要提供对应的宿主执行支持。通用 Job 不持有具体算法状态，新增普通算子不改调度器。H=1 实测，保留拓扑校验，不声明多机交付。
 
 ### 逐入口复核

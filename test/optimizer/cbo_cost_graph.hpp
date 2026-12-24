@@ -2,7 +2,7 @@
 
 #include "catch.hpp"
 #include "duckdb/common/set.hpp"
-#include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/optimizer/cbo/engine/search_engine.hpp"
 
 namespace duckdb {
 

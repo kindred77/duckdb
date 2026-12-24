@@ -1,0 +1,22 @@
+add_library_unity(
+  duckdb_optimizer_cbo_xforms
+  OBJECT
+  implementation_matcher.cpp
+  join_rules.cpp
+  native_candidate_plan.cpp
+  native_compression_rules.cpp
+  native_filter_rules.cpp
+  native_join_rules.cpp
+  native_partition_rules.cpp
+  native_rule_adapter.cpp
+  native_rule_fragment.cpp
+  native_rules.cpp
+  native_scan_rules.cpp
+  native_topn_rules.cpp
+  physical_implementation_rules.cpp
+  publication_snapshot.cpp
+  rule_registry.cpp
+  transform.cpp)
+set(ALL_OBJECT_FILES
+    ${ALL_OBJECT_FILES} $<TARGET_OBJECTS:duckdb_optimizer_cbo_xforms>
+    PARENT_SCOPE)

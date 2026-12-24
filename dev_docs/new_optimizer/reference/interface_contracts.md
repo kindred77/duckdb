@@ -8,7 +8,7 @@
 
 ## 1. 边界与原生入口
 
-主入口固定为 `CostBasedOptimizer(Binder &, ClientContext &)`，方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。名称位于 `duckdb` namespace，建议头文件 `duckdb/optimizer/cbo/cost_based_optimizer.hpp`。S4 已实现该原生编译 API；有限客户端受控接入与S4退出门已完成验收，见 [S4 验收记录](../acceptance/s4_native_physical.md)。
+主入口固定为 `CostBasedOptimizer(Binder &, ClientContext &)`，方法为 `unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan)`。名称位于 `duckdb` namespace，建议头文件 `duckdb/optimizer/cbo/optimizer/cost_based_optimizer.hpp`。S4 已实现该原生编译 API；有限客户端受控接入与S4退出门已完成验收，见 [S4 验收记录](../acceptance/s4_native_physical.md)。
 
 入参是所有权转移后的 DuckDB 原生逻辑树；返回值是完整拥有执行节点的原生 `PhysicalPlan`。新框架不是独立服务，不接收 SQL 文本、DXL 或外部 Catalog。当前 `StatementProperties`、结果 names/types、参数 map 仍由原生 Planner/PreparedStatementData 管理，不改成另一套 CBO 结果元数据。
 

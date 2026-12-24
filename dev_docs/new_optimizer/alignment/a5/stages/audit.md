@@ -19,8 +19,8 @@
 | 取消、重入、错误与失败所有权 | 真实中断/原生错误、阶段重入及被吞掉的重入异常保持失败；先前完整阶段结果保留，未完成成本不发布，局部 scope 退出恢复剩余额度，失败 Engine 拒绝重用。工作及时间限制作用域均覆盖实际错误。 | 通过 |
 | 冻结输入、配置预检、诊断与旧接口退出 | 六类非法产品策略在元数据回调前拒绝；后续非法成本目标也在上下文/工作前拒绝。调用方修改配置和回调修改阶段 ID/额度/目标/时间不改变已接受策略。StageInfo 只拥有纯值，不借用搜索对象。ID-only OptimizeStages 接口已替换，旧 stopped 标志已由明确原因替换。 | 通过 |
 
-对应代码为 [SearchStage/Engine](../../../../../src/optimizer/cbo/search_engine.cpp)、[MemoSearch/Job](../../../../../src/optimizer/cbo/memo_search.cpp)、
-[SearchBudget/scope](../../../../../src/optimizer/cbo/search_scheduler.cpp)、[产品入口](../../../../../src/optimizer/cbo/cost_based_optimizer.cpp)及[最终提取](../../../../../src/optimizer/cbo/native_plan_selection.cpp)。
+对应代码为 [SearchStage/Engine](../../../../../src/optimizer/cbo/engine/search_engine.cpp)、[MemoSearch/Job](../../../../../src/optimizer/cbo/search/memo_search.cpp)、
+[SearchBudget/scope](../../../../../src/optimizer/cbo/search/search_scheduler.cpp)、[产品入口](../../../../../src/optimizer/cbo/optimizer/cost_based_optimizer.cpp)及[最终提取](../../../../../src/optimizer/cbo/engine/native_plan_selection.cpp)。
 测试内容核对涉及 [Engine](../../../../../test/optimizer/cbo_search_engine.cpp)、[产品](../../../../../test/optimizer/cbo_optimizer.cpp)、[预算](../../../../../test/optimizer/cbo_scheduler.cpp)和[提取](../../../../../test/optimizer/cbo_plan_selection.cpp)。
 旧 winner 失效、真实阶段规则和成本/时间停止分别验证同一核心分支的职责；不要求无意义的全笛卡尔组合，也不以只换编号的测试代替真实策略消费。
 

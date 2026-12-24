@@ -1,10 +1,10 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/operators/join_mapping.hpp"
-#include "duckdb/optimizer/cbo/operators/join_cost.hpp"
-#include "duckdb/optimizer/cbo/cost_model.hpp"
-#include "duckdb/optimizer/cbo/native_operator_view.hpp"
-#include "duckdb/optimizer/cbo/physical_operator.hpp"
+#include "duckdb/optimizer/cbo/translate/join_mapping.hpp"
+#include "duckdb/optimizer/cbo/cost/join_cost.hpp"
+#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/operators/native_operator_view.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 
 namespace duckdb {

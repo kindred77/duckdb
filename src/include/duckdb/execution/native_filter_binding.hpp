@@ -1,5 +1,5 @@
 #pragma once
-#include "duckdb/optimizer/cbo/implementation_offers.hpp"
+#include "duckdb/optimizer/cbo/xforms/implementation_offers.hpp"
 
 #include "duckdb/planner/operator/logical_filter.hpp"
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/operators/order_mapping.hpp"
+#include "duckdb/optimizer/cbo/translate/order_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/planner/operator/logical_column_data_get.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"

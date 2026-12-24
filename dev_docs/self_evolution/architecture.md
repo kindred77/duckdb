@@ -46,9 +46,9 @@ flowchart TD
 | [QueryProfiler](../../src/main/query_profiler.cpp) | 算子级统计 | 对热点抽样，补充分阶段 CPU、输入行、向量表示和中间写入。区分等待和计算 |
 | [ExpressionExecutor](../../src/execution/expression_executor.cpp)、[函数求值](../../src/execution/expression_executor/execute_function.cpp) | 绑定函数、参数向量、字典及常量路径 | 保留语义参考，提取允许融合的纯计算片段 |
 | [Projection](../../src/execution/operator/projection/physical_projection.cpp)、[Filter](../../src/execution/operator/filter/physical_filter.cpp) | 原生批处理、选择向量 | 使用相同输入输出合同，不强制将全部向量展开 |
-| [算子发布合同](../../src/include/duckdb/optimizer/cbo/operators/published.hpp)、[实现匹配](../../src/optimizer/cbo/implementation_matcher.cpp) | 连接级发布、查询快照、实现模板与输入合同 | 独立算子携带属性、成本证据和执行租约。已有 Filter 的局部内核竞争仍由 [Filter 定价任务](../../src/optimizer/cbo/filter_cost.cpp)处理 |
-| [成本模型](../../src/optimizer/cbo/cost_model.cpp) | 初始化、工作量、内存估计 | 计入实际触及的行、输入适配、物化、准备、采样和缓存 |
-| [计划提取](../../src/optimizer/cbo/native_plan_selection.cpp)、[选中节点](../../src/include/duckdb/optimizer/cbo/native_plan_selection.hpp) | 已选择的实现、绑定和程序描述 | 将稳定 ID、版本和必要假设复制给选中节点，核对身份、归档与重放 |
+| [算子发布合同](../../src/include/duckdb/optimizer/cbo/operators/published.hpp)、[实现匹配](../../src/optimizer/cbo/xforms/implementation_matcher.cpp) | 连接级发布、查询快照、实现模板与输入合同 | 独立算子携带属性、成本证据和执行租约。已有 Filter 的局部内核竞争仍由 [Filter 定价任务](../../src/optimizer/cbo/cost/filter_cost.cpp)处理 |
+| [成本模型](../../src/optimizer/cbo/cost/cost_model.cpp) | 初始化、工作量、内存估计 | 计入实际触及的行、输入适配、物化、准备、采样和缓存 |
+| [计划提取](../../src/optimizer/cbo/engine/native_plan_selection.cpp)、[选中节点](../../src/include/duckdb/optimizer/cbo/engine/native_plan_selection.hpp) | 已选择的实现、绑定和程序描述 | 将稳定 ID、版本和必要假设复制给选中节点，核对身份、归档与重放 |
 | [物理构建](../../src/execution/physical_plan/native_physical_plan_builder.cpp) | 按赢家构建原生物理树 | 解析并持有已选实现，不允许构建阶段重新选择算法 |
 
 [原生合取选择](../../src/execution/expression_executor/execute_conjunction.cpp)已调用 [AdaptiveFilter](../../src/execution/adaptive_filter.cpp) 调整谓词顺序。MVP 的变化维度是整个过滤内核的实现策略。原生求值继续使用现有顺序机制，融合内核的顺序随程序固定，同一计时窗口不叠加两种试探。两者都遵守表达式屏障。

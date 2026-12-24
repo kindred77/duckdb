@@ -1,5 +1,5 @@
 #pragma once
-#include "duckdb/optimizer/cbo/native_plan_selection.hpp"
+#include "duckdb/optimizer/cbo/engine/native_plan_selection.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 
 namespace duckdb {

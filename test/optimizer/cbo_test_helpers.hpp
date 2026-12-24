@@ -1,6 +1,6 @@
 #pragma once
 
-#include "duckdb/optimizer/cbo/search_engine.hpp"
+#include "duckdb/optimizer/cbo/engine/search_engine.hpp"
 #include <functional>
 
 namespace duckdb {

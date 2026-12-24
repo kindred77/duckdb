@@ -25,9 +25,9 @@
 
 | 机制 | GPORCA 调用链 | 本地可复用部分与缺口 |
 | --- | --- | --- |
-| 统一规则 | [CXform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/include/gpopt/xforms/CXform.h#L270-L317) 定义 Exfid、Exfp、FCompatible、Transform。[CGroupExpression::Transform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L792-L865) 检查禁用、来源兼容性与 ExfpNone，再遍历绑定。这里的 promise 是应用价值判断，不能直接等同于物理计划成本或调度优先级。 | [rule_registry.hpp](../../../src/include/duckdb/optimizer/cbo/rule_registry.hpp#L91-L175) 中 NativeRuleDefinition 与 ImplementationRule 已共用注册表，但规则存储、匹配、回调和结果协议分开。 |
-| 多层模式 | [CBinding](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CBinding.cpp#L129-L302) 匹配根，逐个进入子组，并从前一绑定继续组合。 | [NativeBindingCursor](../../../src/optimizer/cbo/native_rule_adapter.cpp#L978) 已有 Frame、AdvanceChildren 和输出进度，逻辑侧在 rule_registry.cpp:1059 使用。物理侧 MatchesInputs 只检查首输入，Publish 沿首子组代表表达式走，不能覆盖所有等价路径。 |
-| 多结果 | [CXformResult::Add / PexprNext](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformResult.cpp#L59-L91) 分离生成和消费。[CXformExpandNAryJoinDPv2](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformExpandNAryJoinDPv2.cpp#L142-L149) 对同一输入循环添加多个连接顺序。这是探索规则实例，将协议扩展到本地物理输出是设计选择。 | NativeCandidateEmitter 能收集逻辑候选。rule_registry.cpp:85 的 ImplementationRule::Apply 只返回一个模板。[ImplementationTransformationJob](../../../src/optimizer/cbo/memo_search.cpp#L770-L821) 先完成整批生成再逐项插入。多个注册变体或版本不等于一次绑定可生成多项。 |
+| 统一规则 | [CXform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/include/gpopt/xforms/CXform.h#L270-L317) 定义 Exfid、Exfp、FCompatible、Transform。[CGroupExpression::Transform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L792-L865) 检查禁用、来源兼容性与 ExfpNone，再遍历绑定。这里的 promise 是应用价值判断，不能直接等同于物理计划成本或调度优先级。 | [rule_registry.hpp](../../../src/include/duckdb/optimizer/cbo/xforms/rule_registry.hpp#L91-L175) 中 NativeRuleDefinition 与 ImplementationRule 已共用注册表，但规则存储、匹配、回调和结果协议分开。 |
+| 多层模式 | [CBinding](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CBinding.cpp#L129-L302) 匹配根，逐个进入子组，并从前一绑定继续组合。 | [NativeBindingCursor](../../../src/optimizer/cbo/xforms/native_rule_adapter.cpp#L978) 已有 Frame、AdvanceChildren 和输出进度，逻辑侧在 rule_registry.cpp:1059 使用。物理侧 MatchesInputs 只检查首输入，Publish 沿首子组代表表达式走，不能覆盖所有等价路径。 |
+| 多结果 | [CXformResult::Add / PexprNext](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformResult.cpp#L59-L91) 分离生成和消费。[CXformExpandNAryJoinDPv2](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/xforms/CXformExpandNAryJoinDPv2.cpp#L142-L149) 对同一输入循环添加多个连接顺序。这是探索规则实例，将协议扩展到本地物理输出是设计选择。 | NativeCandidateEmitter 能收集逻辑候选。rule_registry.cpp:85 的 ImplementationRule::Apply 只返回一个模板。[ImplementationTransformationJob](../../../src/optimizer/cbo/search/memo_search.cpp#L770-L821) 先完成整批生成再逐项插入。多个注册变体或版本不等于一次绑定可生成多项。 |
 
 ## 2. 统一设计
 
@@ -63,10 +63,10 @@
 
 以下是 DuckDB 的宿主适配。GPORCA 的内置枚举及集合仍按上游方式工作。没有动态发布时，动态集合为空。
 
-1. **发布与发现。** 复用 [PublicationSnapshot](../../../src/optimizer/cbo/publication_snapshot.cpp#L27-L52) 在 ClientContext 中先校验再替换的流程。查询捕获一次不可变快照。[RegisterPublication](../../../src/optimizer/cbo/rule_registry.cpp#L104-L130) 将发布模式转换为规则。仅动态层按 pattern 的逻辑根建立扩展位集合。每条动态规则独立占一位，多个版本由该规则枚举。快照冻结后禁止追加。保留合成测试提供方与实际 SelfEvol 接点的区分。
+1. **发布与发现。** 复用 [PublicationSnapshot](../../../src/optimizer/cbo/xforms/publication_snapshot.cpp#L27-L52) 在 ClientContext 中先校验再替换的流程。查询捕获一次不可变快照。[RegisterPublication](../../../src/optimizer/cbo/xforms/rule_registry.cpp#L104-L130) 将发布模式转换为规则。仅动态层按 pattern 的逻辑根建立扩展位集合。每条动态规则独立占一位，多个版本由该规则枚举。快照冻结后禁止追加。保留合成测试提供方与实际 SelfEvol 接点的区分。
 2. **身份隔离。** 规则用提供方和规则名识别，槽号只在本快照内有效。物理族沿用 [PhysicalPublication::FIRST_FAMILY](../../../src/include/duckdb/optimizer/cbo/operators/published.hpp#L37) 的边界 512，该常量不用于规则编号。发布代次、版本、ABI 和成本证据随候选保存。重复规则名、冲突族定义、版本冲突和非法 ABI 在替换前拒绝，旧快照保持可用。多条规则可引用同一兼容物理定义，不能借此覆盖既有发布。
-3. **绑定与成本。** 保留 ValidateShape 对非空输入、模式长度 1–32 和多节点仅限一元链的限制。支持多输入单节点与合法的一元融合链。按 [ImplementationMatcher::Publish](../../../src/optimizer/cbo/implementation_matcher.cpp#L57-L111) 检查副作用、绑定、顺序、布局及 supports。无模型版本不参加竞争，有模型须有证据。每个合格版本用已绑定路径实例化物理算子，经相同 Memo、属性请求、资源准入和成本比较选胜。禁止重新挑选代表路径或预先指定 SelfEvol 胜者。
-4. **计划封闭。** 保持 [PublishedOperator](../../../src/include/duckdb/optimizer/cbo/operators/published.hpp#L112-L139) 的版本、证据和路径判等。执行前由 [Seal](../../../src/optimizer/cbo/published_execution.cpp#L38-L51) 对已选版本调用 bind，Translator 只使用已保存的工厂。绑定失败沿用明确报错，不切换到最新版本。旧查询或已封闭计划持有其依赖直至释放。新查询才读取新发布或撤销结果。
+3. **绑定与成本。** 保留 ValidateShape 对非空输入、模式长度 1–32 和多节点仅限一元链的限制。支持多输入单节点与合法的一元融合链。按 [ImplementationMatcher::Publish](../../../src/optimizer/cbo/xforms/implementation_matcher.cpp#L57-L111) 检查副作用、绑定、顺序、布局及 supports。无模型版本不参加竞争，有模型须有证据。每个合格版本用已绑定路径实例化物理算子，经相同 Memo、属性请求、资源准入和成本比较选胜。禁止重新挑选代表路径或预先指定 SelfEvol 胜者。
+4. **计划封闭。** 保持 [PublishedOperator](../../../src/include/duckdb/optimizer/cbo/operators/published.hpp#L112-L139) 的版本、证据和路径判等。执行前由 [Seal](../../../src/optimizer/cbo/translate/published_execution.cpp#L38-L51) 对已选版本调用 bind，Translator 只使用已保存的工厂。绑定失败沿用明确报错，不切换到最新版本。旧查询或已封闭计划持有其依赖直至释放。新查询才读取新发布或撤销结果。
 5. **扩展约束。** 已支持 ABI 内新增规则、物理算子、模型或版本只通过提供方与发布入口接入，不能修改内置枚举、内置候选声明、Memo、搜索引擎或 Translator 主流程。新执行 ABI 仍需宿主适配。本轮不增加自动训练或任意分支融合。
 
 ### 多层绑定与可恢复的多结果生成
@@ -84,16 +84,16 @@
 
 ### 同一逻辑来源内的物理去重
 
-[上游 CGroupExpression::Matches](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L915-L956) 比较算子、元数和输入组，只有算子声明输入顺序无关时才比较排序后的输入。本地 [Memo 插入](../../../src/optimizer/cbo/memo.cpp#L3463-L3506) 将 physical.origin 同时计入哈希与相等判断，[发布请求](../../../src/optimizer/cbo/published_request.cpp#L38-L65) 还用它查找输入、行数与冻结参数。
+[上游 CGroupExpression::Matches](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L915-L956) 比较算子、元数和输入组，只有算子声明输入顺序无关时才比较排序后的输入。本地 [Memo 插入](../../../src/optimizer/cbo/search/memo.cpp#L3463-L3506) 将 physical.origin 同时计入哈希与相等判断，[发布请求](../../../src/optimizer/cbo/engine/published_request.cpp#L38-L65) 还用它查找输入、行数与冻结参数。
 
-1. 保留 origin、版本和现有输入顺序。[NextImplementation](../../../src/optimizer/cbo/memo.cpp#L3526-L3564) 通过 implementation_link 按唯一 origin 遍历。不同规则可以生成同一族，但同族不保证等价。仅在相同 origin 内复用 Memo 的哈希及完整相等检查，核对算子参数、输入角色、输出映射、属性、成本与执行合同、发布版本和证据。不同 origin 保留独立成员。
-2. 沿用 GPORCA [CGroupExpression 的单一来源变换](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L808-L824)。区分来源变换 ID 和本地逻辑 origin。重复结果保留已插入成员及其来源，不保存候选规则列表。将 [AdaptiveCTE 的 available](../../../src/optimizer/cbo/physical_implementation_rules.cpp#L78-L83) 等请求限制交给相应物理定义。若两项请求条件不同，必须保留独立可区分的物理变体，禁止合并后按注册顺序挑规则。
+1. 保留 origin、版本和现有输入顺序。[NextImplementation](../../../src/optimizer/cbo/search/memo.cpp#L3526-L3564) 通过 implementation_link 按唯一 origin 遍历。不同规则可以生成同一族，但同族不保证等价。仅在相同 origin 内复用 Memo 的哈希及完整相等检查，核对算子参数、输入角色、输出映射、属性、成本与执行合同、发布版本和证据。不同 origin 保留独立成员。
+2. 沿用 GPORCA [CGroupExpression 的单一来源变换](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L808-L824)。区分来源变换 ID 和本地逻辑 origin。重复结果保留已插入成员及其来源，不保存候选规则列表。将 [AdaptiveCTE 的 available](../../../src/optimizer/cbo/xforms/physical_implementation_rules.cpp#L78-L83) 等请求限制交给相应物理定义。若两项请求条件不同，必须保留独立可区分的物理变体，禁止合并后按注册顺序挑规则。
 
 ### 规则级统计准备与清理
 
 [GPORCA 的 PreprocessTransform 和 PostprocessTransform](https://github.com/apache/cloudberry/blob/0ccd1a29fad0ca2ef04a537bd236ee381ea7da88/src/backend/gporca/libgpopt/src/search/CGroupExpression.cpp#L746-L787) 按规则决定是否派生组统计，转换后按需重置。本地统计由查询级提供方维护，清理范围限于本次规则调用。
 
-- 沿用 [NativeRuleSearch 的统计依赖](../../../src/optimizer/cbo/rule_registry.cpp#L487-L622) 和 statistics_boundary_type。规则默认不预取，确需统计时声明目标组或绑定输入。promise 通过后才准备组统计，依赖具体绑定的输入等到绑定确定再读。已有 promise 自身的统计读取也纳入依赖校验。
+- 沿用 [NativeRuleSearch 的统计依赖](../../../src/optimizer/cbo/xforms/rule_registry.cpp#L487-L622) 和 statistics_boundary_type。规则默认不预取，确需统计时声明目标组或绑定输入。promise 通过后才准备组统计，依赖具体绑定的输入等到绑定确定再读。已有 promise 自身的统计读取也纳入依赖校验。
 - 通过 NativeRuleContext::GetStatistics 或已有物理元数据中的 NativeStatisticsProvider 取得估计，复用 GetDependencies 和 DependenciesAreLive。缺失统计沿用未知值处理，不据此判定模式不匹配。暂停由 Job 保存进度，恢复时校验读集。正常结束、提前停止、取消或异常都释放私有临时引用，已生成结果不得借用这些引用。禁止全局清空共享统计缓存。
 
 ### 单规则结果生命周期
@@ -118,7 +118,7 @@
 
 ### 复用现有搜索状态
 
-沿用 [Memo 现有版本检查](../../../src/include/duckdb/optimizer/cbo/memo.hpp#L266-L275)、NativeRuleSearch 的统计依赖和 Job 恢复条件。恢复前验证表达式身份、规则快照及相关版本，失效时按现有路径重新匹配。逻辑组新增成员后须覆盖新组合，允许重新枚举并由 Memo 去重。物理插入不得触发同一规则无限重放。无需新建版本体系或依赖图。
+沿用 [Memo 现有版本检查](../../../src/include/duckdb/optimizer/cbo/search/memo.hpp#L266-L275)、NativeRuleSearch 的统计依赖和 Job 恢复条件。恢复前验证表达式身份、规则快照及相关版本，失效时按现有路径重新匹配。逻辑组新增成员后须覆盖新组合，允许重新枚举并由 Memo 去重。物理插入不得触发同一规则无限重放。无需新建版本体系或依赖图。
 
 ### 独立后续事项
 
@@ -180,7 +180,7 @@ RelWithDebInfo、单 worker。[cbo_sample_candidates],[cbo_sample_mode_competiti
 ### P1 规则集合与动态发布
 
 - `ee49cc9748e` 固定内置 TransformId 和按逻辑根列出的候选位集合。规则槽与旧 RuleId 解耦。反向注册后对照全部 256 个逻辑类型取值和 0–5 个输入，八个物理通配模式按实际准入检查根。109 项首跑 72 通过、37 失败。修复无探索提供方的空引用和发布恢复时混用编号，调整无关规则不再耗尽预算的断言。原范围复测 109 项通过、零跳过。
-- `289285c9a69` [探索审批](../../../src/include/duckdb/optimizer/cbo/exploration_publication.hpp)与物理发布分别更换，连接在同一把锁下捕获两类已审核定义。宿主 Review 在锁外验证受信任的进程内规则和证据，回调权限及语义证明由集成方负责。这里不提供不受信任代码的执行环境。查询不因撤销改变已捕获的定义。两类规则按来源检查兼容性。探索经阶段掩码和直接调用两处检查，动态实现按阶段选择并在请求已插入成员时再次核对。52 项通过、零跳过，含同名独立替换、伪造 ID、旧快照、阶段切换、promise、统计及发布版本。
+- `289285c9a69` [探索审批](../../../src/include/duckdb/optimizer/cbo/xforms/exploration_publication.hpp)与物理发布分别更换，连接在同一把锁下捕获两类已审核定义。宿主 Review 在锁外验证受信任的进程内规则和证据，回调权限及语义证明由集成方负责。这里不提供不受信任代码的执行环境。查询不因撤销改变已捕获的定义。两类规则按来源检查兼容性。探索经阶段掩码和直接调用两处检查，动态实现按阶段选择并在请求已插入成员时再次核对。52 项通过、零跳过，含同名独立替换、伪造 ID、旧快照、阶段切换、promise、统计及发布版本。
 - `2b7f8cff8b2` 声明根组统计需求时要求依赖覆盖根，在 promise 通过后取查询共享快照，发布前释放临时引用。绑定相关统计沿用已有按需读集。19 项通过、零跳过。验证无需求、拒绝、正常、绑定限额、暂停重入、取消和异常，并将 CTE 生产者替换反例分别放在 promise 和绑定检查中执行。
 
 P1 各批为单 worker 定向运行，范围重叠。多层路径、同族限制和旧族反查仍分别由 P2、P4 与 P5 处理。阶段限制针对候选生成与当前阶段的请求，保留已有阶段间完整胜者比较语义。

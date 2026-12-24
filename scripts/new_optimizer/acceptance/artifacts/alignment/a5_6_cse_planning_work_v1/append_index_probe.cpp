@@ -1,4 +1,4 @@
-#include "duckdb/optimizer/cbo/memo.hpp"
+#include "duckdb/optimizer/cbo/search/memo.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
