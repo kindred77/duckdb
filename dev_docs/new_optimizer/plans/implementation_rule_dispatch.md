@@ -1,6 +1,6 @@
 # CBO 探索与实现规则统一重构（GPORCA 核心与 SelfEvol 扩展）
 
-[主跟踪入口](../gporca_alignment.md#物理算子架构改造) · P0 基线已记录，进入 P1 · DuckDB 基线 `99a5482531c`
+[主跟踪入口](../gporca_alignment.md#物理算子架构改造) · P0、P1 已验收，进入 P2 · DuckDB 基线 `99a5482531c`
 
 本专项一次验收六项能力。探索与实现共享规则抽象，按算子声明和位集合筛选规则，跨组枚举多层绑定，复用 StagedFilter 的子组检查，允许多条规则生成同族算子，也允许同一规则对同一绑定输出多个候选。内置规则按 GPORCA 的职责和调用顺序实现。SelfEvol 经独立授权扩展探索与实现规则、物理定义、成本和执行绑定，复用同一搜索流程。动态扩展通过端到端验收后才可关闭专项。优先保证候选完整、恢复正确和结果一致，再验证规划开销。沿用现有 Memo、搜索 Job、成本和计划冻结机制。本期不增加生产算法、不调成本、不改变发布 ABI、默认优化器或搜索阶段策略。
 
@@ -176,3 +176,11 @@
 基线源码与 `99a5482531c` 相同。按 cost_based_optimizer.cpp 的生产调用顺序冻结注册表，逐行输出 E、空格、逻辑名或 I、空格、实现名、空格、十进制族号，LF 结尾。共 70 条探索、51 条实现，SHA-256 为 `3f6b80c2e5c7cd92bec06ee127c91f6b2ad89b8177204f736d001dd7d1835df6`。CTE 顺序为 Adaptive 58、Materialized 59。SAMPLE 顺序为 54、55、52、53。P3 合并规则后按展开产出比较。保留 shell 于 build/rule-dispatch/duckdb-99a5482531c，SHA-256 为 `2ff8c085a7d304ce376a8bccb03091d607debb6a384afc277abc992027f1a210`。
 
 RelWithDebInfo、单 worker。[cbo_sample_candidates],[cbo_sample_mode_competition],[cbo_sample_resume],[cbo_seed_pair],[cbo_binding_cursor],[cbo_binding_prefix],[cbo_stage_binding_history],[cbo_staged_restriction],[cbo_binary_publication],[cbo_sql_publication],[cbo_seed_alternatives],[cbo_seed_price],[cbo_union_selected_rows]，增加断言前后各 22 项通过，零跳过。SAMPLE 固定百万行、种子 42、两线程、搜索内存 1 MiB，切换下推，预算 0 与 1000000。独立探测四项模板的顺序和孩子，检查父子总价关系、串行输入、批次需求下的另一个胜者和实际执行。此处只记录已存在的路径。新增反例随对应接口先验证失败再验证通过，不将基线记作新能力通过。
+
+### P1 规则集合与动态发布
+
+- `ee49cc9748e` 固定内置 TransformId 和按逻辑根列出的候选位集合。规则槽与旧 RuleId 解耦。反向注册后对照全部 256 个逻辑类型取值和 0–5 个输入，八个物理通配模式按实际准入检查根。109 项首跑 72 通过、37 失败。修复无探索提供方的空引用和发布恢复时混用编号，调整无关规则不再耗尽预算的断言。原范围复测 109 项通过、零跳过。
+- `289285c9a69` [探索审批](../../../src/include/duckdb/optimizer/cbo/exploration_publication.hpp)与物理发布分别更换，连接在同一把锁下捕获两类已审核定义。宿主 Review 在锁外验证受信任的进程内规则和证据，回调权限及语义证明由集成方负责。这里不提供不受信任代码的执行环境。查询不因撤销改变已捕获的定义。两类规则按来源检查兼容性。探索经阶段掩码和直接调用两处检查，动态实现按阶段选择并在请求已插入成员时再次核对。52 项通过、零跳过，含同名独立替换、伪造 ID、旧快照、阶段切换、promise、统计及发布版本。
+- `2b7f8cff8b2` 声明根组统计需求时要求依赖覆盖根，在 promise 通过后取查询共享快照，发布前释放临时引用。绑定相关统计沿用已有按需读集。19 项通过、零跳过。验证无需求、拒绝、正常、绑定限额、暂停重入、取消和异常，并将 CTE 生产者替换反例分别放在 promise 和绑定检查中执行。
+
+P1 各批为单 worker 定向运行，范围重叠。多层路径、同族限制和旧族反查仍分别由 P2、P4 与 P5 处理。阶段限制针对候选生成与当前阶段的请求，保留已有阶段间完整胜者比较语义。
