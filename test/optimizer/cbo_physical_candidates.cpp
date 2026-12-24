@@ -7863,7 +7863,23 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 					if (recipe.GetProgram<NativeSampleRecipe>()) {
 						samples++;
 						auto program = recipe.GetProgram<NativeSampleRecipe>()->Copy();
-						const auto &definition = memo.GetPhysicalExpression(node->physical_expression).op;
+						const auto &winner = memo.GetPhysicalExpression(node->physical_expression);
+						SearchBudget probe_budget(*con.context, 100000);
+						NativeStatisticsProvider probe_stats(*con.context, memo, probe_budget);
+						PhysicalSearchSession probe(*con.context, memo, probe_stats);
+						auto alternatives = probe.GetImplementationTemplates(winner.origin, probe_budget);
+						REQUIRE(alternatives.complete);
+						REQUIRE(alternatives.expressions.size() == 4);
+						for (idx_t i = 0; i < alternatives.expressions.size(); i++) {
+							const auto &entry = alternatives.expressions[i];
+							auto variant = entry.physical.op->TryCast<cbo::PhysicalSample>();
+							REQUIRE(variant);
+							CHECK(variant->pushed == (i < 2));
+							CHECK(variant->ordered == (i % 2 == 1));
+							CHECK(entry.children == memo.GetChildGroups(winner.origin));
+						}
+						REQUIRE(node->cost.total >= node->children.at(0)->cost.total);
+						const auto &definition = winner.op;
 						REQUIRE(definition);
 						const auto sample = definition->TryCast<cbo::PhysicalSample>();
 						REQUIRE(sample);
