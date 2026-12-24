@@ -2148,5 +2148,11 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		CHECK(found_sort);
 		CHECK(found_topn == topn);
 		CHECK(found_split == split);
+		if (split && topn && !options.stages) {
+			const auto &stages = optimizer.GetInfo().stages;
+			REQUIRE(stages.size() >= 3);
+			CHECK(stages[1].had_plan);
+			CHECK(stages[1].exploration_rules != stages[2].exploration_rules);
+		}
 	});
 }

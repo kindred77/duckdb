@@ -427,37 +427,40 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
 
-static bool IsSmallOrderedScan(const LogicalOperator &plan, SearchBudget &budget) {
+enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED };
+
+static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget) {
 	reference<const LogicalOperator> current = plan;
 	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION && current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
 		current = *current.get().children.front();
 	}
 	if (current.get().type != LogicalOperatorType::LOGICAL_LIMIT || current.get().children.size() != 1) {
-		return false;
+		return OrderedScanSearch::DEFAULT;
 	}
 	auto &limit = current.get().Cast<LogicalLimit>();
 	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
 	    (limit.offset_val.Type() != LimitNodeType::UNSET && limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
-		return false;
+		return OrderedScanSearch::DEFAULT;
 	}
 	const auto offset =
 	    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
 	auto &order = *limit.children.front();
-	if (limit.limit_val.GetConstantValue() > STANDARD_VECTOR_SIZE || offset > DEFAULT_ROW_GROUP_SIZE ||
-	    limit.limit_val.GetConstantValue() > DEFAULT_ROW_GROUP_SIZE - offset ||
-	    order.type != LogicalOperatorType::LOGICAL_ORDER_BY || order.children.size() != 1) {
-		return false;
+	const auto count = limit.limit_val.GetConstantValue();
+	const bool small =
+	    count <= STANDARD_VECTOR_SIZE && offset <= DEFAULT_ROW_GROUP_SIZE && count <= DEFAULT_ROW_GROUP_SIZE - offset;
+	if (order.type != LogicalOperatorType::LOGICAL_ORDER_BY || order.children.size() != 1) {
+		return OrderedScanSearch::DEFAULT;
 	}
 	current = *order.children.front();
 	while (PartitionedExecution::CanTraceInput(current.get().type, current.get().children.size())) {
 		budget.RecordMandatoryWork();
 		if (current.get().children.empty()) {
-			return true;
+			return small ? OrderedScanSearch::SMALL : OrderedScanSearch::STAGED;
 		}
 		current = *current.get().children.front();
 	}
-	return false;
+	return OrderedScanSearch::DEFAULT;
 }
 
 static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
@@ -907,10 +910,13 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (!eligible.key_domains) {
 		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
 	}
-	// Skip range expansion for one output vector with a retained prefix within one default row group.
+	auto ordered_scan = OrderedScanSearch::DEFAULT;
 	if (!options.stages && policy.enabled && !policy.disabled.count(OptimizerType::TOP_N) &&
-	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) && IsSmallOrderedScan(*plan, budget)) {
-		policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
+	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION)) {
+		ordered_scan = ClassifyOrderedScan(*plan, budget);
+		if (ordered_scan == OrderedScanSearch::SMALL) {
+			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
+		}
 	}
 	mark(0);
 	MemoProfile memo_profile;
@@ -948,11 +954,19 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
 	const bool filtered =
 	    default_search && eligible.filtered_aggregate_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
-	if (reuse || expanding || filtered) {
-		// Explore aggregate inputs before join expansion can exhaust the query budget.
+	const bool range_split = default_search && ordered_scan == OrderedScanSearch::STAGED;
+	if (reuse || expanding || filtered || range_split) {
+		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
 		optional<double> threshold;
-		if (reuse || expanding) {
+		if (range_split) {
+			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+				auto &rule = registry.GetExplorationRule(RuleId(i));
+				if (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION) {
+					early_rules.emplace_back(i);
+				}
+			}
+		} else if (reuse || expanding) {
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {
 				early_rules.emplace_back(i);
 			}
@@ -972,7 +986,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 			}
 		}
 		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8, threshold};
-		stages.push_back({SearchStageId(2), nullopt, reuse ? remaining / 2 : remaining / 8});
+		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
+		stages.push_back(
+		    {SearchStageId(2), nullopt, range_split ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph ||
