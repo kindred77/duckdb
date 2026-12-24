@@ -2510,6 +2510,135 @@ TEST_CASE("CBO binding-only rules require complete patterns", "[cbo][cbo_rules]"
 	REQUIRE_THROWS_WITH(registry.RegisterRule(std::move(rule)), Catch::Contains("fully specified pattern"));
 }
 
+TEST_CASE("CBO binding policies settle legal calls after all their outputs",
+          "[cbo][cbo_binding_policy][cbo_binding_cursor]") {
+	enum class Mode : uint8_t { ALL, ONCE, TWO, CONTINUE, REJECT_FIRST, LIMIT };
+	auto mode = GENERATE(Mode::ALL, Mode::ONCE, Mode::TWO, Mode::CONTINUE, Mode::REJECT_FIRST, Mode::LIMIT);
+	CAPTURE(mode);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	memo.MergeGroups(left, memo.InsertLogicalPlan(RuleConstant(2, 7)));
+	auto right = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	memo.MergeGroups(right, memo.InsertLogicalPlan(RuleConstant(4, 9)));
+	memo.MergeGroups(right, memo.InsertLogicalPlan(RuleConstant(5, 9)));
+	auto product = []() {
+		auto node = make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(3, 9));
+		node->ResolveOperatorTypes();
+		return node;
+	};
+	auto root = memo.InsertLogicalPlan(product());
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleDefinition rule;
+	rule.name = "enumerate_product";
+	auto child = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                {MemoPattern::CreateGroupPattern()});
+	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {child, child});
+	idx_t visited = 0, calls = 0, decisions = 0;
+	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		return ++visited != 1 || mode != Mode::REJECT_FIRST;
+	};
+	rule.generate = [&](const MemoBinding &binding, NativeRuleContext &, NativeCandidateEmitter &emit) {
+		if (++calls == 1) {
+			return;
+		}
+		for (idx_t i = 0; i < 2; i++) {
+			auto snapshot = NativeOperatorSnapshot::CaptureOperator(product()).snapshot;
+			REQUIRE(emit.EmitCandidate(std::move(snapshot), memo.GetChildGroups(binding.expression)));
+		}
+	};
+	if (mode == Mode::LIMIT) {
+		rule.binding_limit = 2;
+	}
+	rule.binding_policy.apply_once = mode == Mode::ONCE || mode == Mode::REJECT_FIRST;
+	if (mode == Mode::TWO || mode == Mode::CONTINUE) {
+		rule.binding_policy.continue_after_output = [&](const MemoBinding &, const cbo::BindingSummary &summary) {
+			++decisions;
+			CHECK(summary.visited == visited);
+			CHECK(summary.applications == calls);
+			CHECK(summary.results == 2 * (calls - 1));
+			return mode == Mode::CONTINUE;
+		};
+	}
+	NativeRuleRegistry registry;
+	auto id = registry.RegisterRule(std::move(rule));
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto result = search.ApplyRule(expression, id);
+	if (mode == Mode::ALL || mode == Mode::CONTINUE) {
+		REQUIRE(result == NativeRuleResult::COMPLETED);
+		CHECK(calls == 6);
+	} else {
+		CHECK(result == (mode == Mode::LIMIT ? NativeRuleResult::BINDING_LIMIT : NativeRuleResult::POLICY_STOP));
+		CHECK(calls == (mode == Mode::TWO || mode == Mode::LIMIT ? 2 : 1));
+	}
+	CHECK(visited == calls + (mode == Mode::REJECT_FIRST ? 1 : 0));
+	CHECK(decisions == (mode == Mode::TWO ? 1 : mode == Mode::CONTINUE ? 5 : 0));
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 1);
+}
+
+TEST_CASE("CBO variadic patterns preserve fixed ends and independently bind repeated group slots",
+          "[cbo][cbo_binding_cursor][cbo_variadic_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	const idx_t width = GENERATE(2, 3, 4, 5);
+	CAPTURE(width);
+	Memo memo;
+	auto repeated = memo.InsertLogicalPlan(RuleConstant(2, 9));
+	auto other = memo.InsertLogicalPlan(RuleConstant(3, 9));
+	memo.MergeGroups(repeated, other);
+	vector<unique_ptr<LogicalOperator>> inputs;
+	inputs.push_back(RuleConstant(1, 7));
+	for (idx_t i = 2; i < width; i++) {
+		inputs.push_back(RuleConstant(2, 9));
+	}
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(RuleConstant(4, 11));
+	inputs.push_back(std::move(filter));
+	auto plan =
+	    make_uniq<LogicalSetOperation>(TableIndex(6), 1, std::move(inputs), LogicalOperatorType::LOGICAL_UNION, true);
+	plan->ResolveOperatorTypes();
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto leaf = MemoPattern::CreateGroupPattern();
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {leaf});
+	auto suffix = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {projection});
+	auto pattern =
+	    MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION, {leaf, projection, suffix}, 1, 2, 4);
+	SearchBudget budget(*con.context, 10000);
+	NativeBindingCursor cursor(memo, memo.GetRepresentativeExpressionId(root), pattern, budget);
+	MemoBinding binding;
+	set<vector<idx_t>> combinations;
+	for (;;) {
+		SearchBudget::WorkScope scope(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto result = cursor.Next(binding);
+		if (result == MemoBindingResult::EXHAUSTED) {
+			break;
+		}
+		if (result == MemoBindingResult::BUDGET_EXHAUSTED) {
+			REQUIRE(scope.IsSearchStopped());
+			REQUIRE(budget.GetConsumedWork() < 10000);
+			continue;
+		}
+		REQUIRE(binding.children.size() == width);
+		CHECK_FALSE(binding.children.front().expression.IsValid());
+		CHECK(binding.children.back().children.at(0).expression.IsValid());
+		vector<idx_t> slots;
+		for (idx_t i = 1; i + 1 < width; i++) {
+			const auto &input = binding.children.at(i);
+			CHECK(memo.ResolveGroup(input.group) == memo.ResolveGroup(repeated));
+			slots.push_back(input.expression.index);
+		}
+		REQUIRE(combinations.insert(std::move(slots)).second);
+	}
+	CHECK(combinations.size() == (width > 4 ? 0 : idx_t(1) << (width - 2)));
+	REQUIRE_THROWS(MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION, {leaf}, 1, 0));
+	REQUIRE_THROWS(MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION, {leaf, leaf}, 1, 0));
+	REQUIRE_THROWS(MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION, {leaf}, 0, 3, 2));
+}
+
 TEST_CASE("CBO binding cursor resumes the child Cartesian product across physical insertion",
           "[cbo][cbo_binding_cursor]") {
 	const bool sliced = GENERATE(false, true);
@@ -5246,18 +5375,6 @@ TEST_CASE("CBO logical candidate declarations cover built-in transforms regardle
 				case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
 					matches = root == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 					          root == LogicalOperatorType::LOGICAL_ANY_JOIN;
-					break;
-				case NativePhysicalImplementation::UNION_ALL:
-				case NativePhysicalImplementation::UNION_DISTINCT:
-					matches = root == LogicalOperatorType::LOGICAL_UNION;
-					break;
-				case NativePhysicalImplementation::EXCEPT_ALL:
-				case NativePhysicalImplementation::EXCEPT_DISTINCT:
-					matches = root == LogicalOperatorType::LOGICAL_EXCEPT;
-					break;
-				case NativePhysicalImplementation::INTERSECT_ALL:
-				case NativePhysicalImplementation::INTERSECT_DISTINCT:
-					matches = root == LogicalOperatorType::LOGICAL_INTERSECT;
 					break;
 				default:
 					FAIL("Missing wildcard transform root contract");

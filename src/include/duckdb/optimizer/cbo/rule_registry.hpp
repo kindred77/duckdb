@@ -93,13 +93,38 @@ private:
 	Generator continuation;
 };
 
-enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BUDGET_EXHAUSTED };
+enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BUDGET_EXHAUSTED, POLICY_STOP };
 
 namespace cbo {
+
+struct BindingSummary {
+	idx_t visited = 0;
+	idx_t applications = 0;
+	idx_t results = 0;
+};
+
+struct BindingPolicy {
+	bool apply_once = false;
+	std::function<bool(const MemoBinding &, const BindingSummary &)> continue_after_output;
+
+	bool CanStop() const {
+		return apply_once || bool(continue_after_output);
+	}
+	bool Finish(BindingSummary &summary, const MemoBinding &binding, bool applied, idx_t outputs) const {
+		++summary.visited;
+		if (!applied) {
+			return true;
+		}
+		++summary.applications;
+		summary.results += outputs;
+		return !apply_once && (!summary.results || !continue_after_output || continue_after_output(binding, summary));
+	}
+};
 
 struct TransformDefinition {
 	string name;
 	MemoPattern pattern;
+	BindingPolicy binding_policy;
 	optional<TransformId> id;
 	std::function<bool(optional<TransformId>)> compatible;
 	optional<set<idx_t>> stages;
@@ -399,7 +424,7 @@ private:
 		NativeCandidateSink::PublicationProgress publication;
 		idx_t generation_work = 0;
 		optional<idx_t> remaining_rule_work;
-		idx_t finished_bindings = 0;
+		cbo::BindingSummary bindings;
 		idx_t batch_candidates = 0;
 		idx_t batch_work = 0;
 		optional<NativeRuleTrigger> pending_trigger;

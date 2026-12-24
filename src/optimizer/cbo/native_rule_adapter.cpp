@@ -1,3 +1,4 @@
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
@@ -852,7 +853,14 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (projected_join && operator_type == LogicalOperatorType::LOGICAL_PROJECTION) {
 		return child_count == 1;
 	}
-	return operator_type == type && child_count == children.size();
+	if (operator_type != type) {
+		return false;
+	}
+	if (repetition) {
+		return child_count >= repetition->minimum_arity &&
+		       (!repetition->maximum_arity.IsValid() || child_count <= repetition->maximum_arity.GetIndex());
+	}
+	return child_count == children.size();
 }
 
 bool MemoPattern::MatchesSetOperation(LogicalOperatorType type, idx_t child_count) {
@@ -973,6 +981,26 @@ MemoPattern MemoPattern::CreateOperatorPattern(LogicalOperatorType type, vector<
 	result.type = type;
 	result.children = std::move(children);
 	return result;
+}
+
+MemoPattern MemoPattern::CreateVariadicPattern(LogicalOperatorType type, vector<MemoPattern> children,
+                                               idx_t repeated_slot, idx_t minimum_arity, optional_idx maximum_arity) {
+	if (repeated_slot >= children.size() || minimum_arity < children.size() - 1 ||
+	    (maximum_arity.IsValid() && maximum_arity.GetIndex() < minimum_arity)) {
+		throw InvalidInputException("Invalid variadic transform pattern");
+	}
+	auto result = CreateOperatorPattern(type, std::move(children));
+	result.repetition = Repetition {repeated_slot, minimum_arity, maximum_arity};
+	return result;
+}
+
+const MemoPattern &MemoPattern::Child(idx_t slot, idx_t arity) const {
+	if (!repetition || slot < repetition->slot) {
+		return children.at(slot);
+	}
+	const auto remaining = arity - slot;
+	const auto suffix = children.size() - repetition->slot - 1;
+	return children.at(remaining <= suffix ? children.size() - remaining : repetition->slot);
 }
 
 struct NativeBindingCursor::State {
@@ -1127,7 +1155,8 @@ struct NativeBindingCursor::State {
 				return true;
 			}
 			if (frame.children.size() == index) {
-				const auto &child = frame.child_pattern ? *frame.child_pattern : frame.pattern.get().children[index];
+				const auto &child =
+				    frame.child_pattern ? *frame.child_pattern : frame.pattern.get().Child(index, groups.size());
 				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame.depth + 1));
 			}
 			if (Advance(*frame.children[index])) {

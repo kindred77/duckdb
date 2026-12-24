@@ -38,6 +38,9 @@ public:
 	static MemoPattern CreateColumnLifetimePattern();
 	bool IsFullySpecified() const;
 	bool CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const;
+	//! One child pattern may occupy zero or more slots between fixed prefixes and suffixes.
+	static MemoPattern CreateVariadicPattern(LogicalOperatorType type, vector<MemoPattern> children,
+	                                         idx_t repeated_slot, idx_t minimum_arity, optional_idx maximum_arity = {});
 	static MemoPattern CreateOperatorPattern(LogicalOperatorType type, vector<MemoPattern> children = {});
 
 private:
@@ -59,6 +62,13 @@ private:
 	bool column_lifetime = false;
 	bool allow_scan = false;
 	LogicalOperatorType type = LogicalOperatorType::LOGICAL_INVALID;
+	struct Repetition {
+		idx_t slot;
+		idx_t minimum_arity;
+		optional_idx maximum_arity;
+	};
+	optional<Repetition> repetition;
+	const MemoPattern &Child(idx_t slot, idx_t arity) const;
 	vector<MemoPattern> children;
 };
 

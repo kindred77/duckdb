@@ -220,8 +220,11 @@ void RegisterSet(NativeRuleRegistry &registry, string name, NativePhysicalImplem
 		}
 		return nullptr;
 	};
+	auto leaf = MemoPattern::CreateGroupPattern();
+	auto pattern = root == LogicalOperatorType::LOGICAL_UNION ? MemoPattern::CreateVariadicPattern(root, {leaf}, 0, 2)
+	                                                          : MemoPattern::CreateOperatorPattern(root, {leaf, leaf});
 	RegisterPhysicalRule<cbo::PhysicalSetOperation<OP>>(
-	    registry, std::move(name), implementation, MemoPattern::CreateGroupPattern(),
+	    registry, std::move(name), implementation, std::move(pattern),
 	    [reject](const LogicalOperator &op, idx_t count) { return !reject(op, count); }, PhysicalOperatorId(), reject);
 }
 

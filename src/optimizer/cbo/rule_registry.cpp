@@ -939,8 +939,8 @@ bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id
 
 bool NativeRuleSearch::HasGlobalExplorationDependency(RuleId rule_id) const {
 	auto &rule = registry.rules[rule_id.index];
-	return rule.dependency == NativeRuleDependency::MEMO_VERSION || rule.promise || rule.filter_inputs ||
-	       rule.binding_limit || rule.work_limit || rule.remaining_work_divisor ||
+	return rule.dependency == NativeRuleDependency::MEMO_VERSION || rule.binding_policy.CanStop() || rule.promise ||
+	       rule.filter_inputs || rule.binding_limit || rule.work_limit || rule.remaining_work_divisor ||
 	       (policy && (policy->binding_limit || policy->work_limit));
 }
 
@@ -979,7 +979,7 @@ optional<bool> NativeRuleSearch::AppendExplorationDependencies(GroupExpressionId
 
 static bool SupportsApplicationCheckpoint(const NativeRuleDefinition &rule) {
 	// A callback can select different groups even when all previously selected inputs are unchanged.
-	if (rule.filter_inputs) {
+	if (rule.filter_inputs || rule.binding_policy.CanStop()) {
 		return false;
 	}
 	return rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
@@ -1143,11 +1143,12 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (binding_limit && !*binding_limit) {
 		return NativeRuleResult::BINDING_LIMIT;
 	}
-	const bool once = rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
-	                  rule.dependency == NativeRuleDependency::BINDING_REGION ||
-	                  rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
-	                  rule.dependency == NativeRuleDependency::BINDING_STATISTICS ||
-	                  rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES;
+	const bool once =
+	    !rule.binding_policy.CanStop() && (rule.dependency == NativeRuleDependency::BINDING_EXPRESSIONS ||
+	                                       rule.dependency == NativeRuleDependency::BINDING_REGION ||
+	                                       rule.dependency == NativeRuleDependency::BINDING_LAYOUTS ||
+	                                       rule.dependency == NativeRuleDependency::BINDING_STATISTICS ||
+	                                       rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES);
 	auto work_limit = rule.work_limit;
 	auto bound_work = [&](idx_t limit) {
 		if (!work_limit || limit < *work_limit) {
@@ -1184,6 +1185,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	{
 		const auto work_start = budget.GetConsumedWork();
 		SearchBudget::WorkScope work(budget, saved ? saved->remaining_rule_work : work_limit);
+		optional_idx outputs;
 		auto finish_generation = [&]() {
 			while (progress.generation_work) {
 				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
@@ -1191,6 +1193,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				}
 				progress.generation_work--;
 			}
+			outputs = progress.pending_trigger->candidates;
 			triggers.push_back(*progress.pending_trigger);
 			progress.pending_trigger = nullopt;
 			return true;
@@ -1290,12 +1293,16 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				triggers.pop_back();
 				return finish_generation();
 			}
+			if (completed && trigger.legal) {
+				outputs = trigger.candidates;
+			}
 			if (saved && !completed) {
 				triggers.pop_back();
 			}
 			return completed;
 		};
 		bool limited = false;
+		bool policy_stop = false;
 		try {
 			NativeBindingCursor::ReadCallback on_read;
 			if (record_application) {
@@ -1326,6 +1333,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				context.prepared_statistics = GetStatistics().GetGroupStatisticsSnapshot(group);
 			}
 			auto emit = [&](const MemoBinding &binding) {
+				outputs = optional_idx();
 				if (!apply_binding(binding)) {
 					return false;
 				}
@@ -1333,9 +1341,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				progress.resume_legal = nullptr;
 				progress.resume_generation = nullptr;
 				progress.batch_candidates = 0;
-				progress.finished_bindings++;
-				limited = binding_limit && progress.finished_bindings >= *binding_limit;
-				return !limited;
+				policy_stop = !rule.binding_policy.Finish(progress.bindings, binding, outputs.IsValid(),
+				                                          outputs.IsValid() ? outputs.GetIndex() : 0);
+				limited = binding_limit && progress.bindings.visited >= *binding_limit;
+				return !limited && !policy_stop;
 			};
 			auto result = saved
 			                  ? NativeRuleAdapter::EnumerateBindings(memo, *saved->cursor, budget, saved->binding, emit)
@@ -1365,11 +1374,13 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				}
 				return NativeRuleResult::BUDGET_EXHAUSTED;
 			}
-			if (result == MemoMatchResult::STOPPED && !limited) {
+			if (result == MemoMatchResult::STOPPED && !limited && !policy_stop) {
 				throw InternalException("Native rule stopped without a limit or exhausted budget");
 			}
 			if (limited) {
 				stop = NativeRuleResult::BINDING_LIMIT;
+			} else if (policy_stop) {
+				stop = NativeRuleResult::POLICY_STOP;
 			}
 		} catch (const SearchBudget::WorkLimitReached &limit) {
 			if (!work.OwnsLimit(limit)) {
