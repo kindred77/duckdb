@@ -198,7 +198,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 			return legal;
 		};
 		rule.generate = NativeCandidatePlan::GeneratePartition;
-		registry.RegisterRule(std::move(rule));
+		registry.RegisterBuiltin(std::move(rule));
 	}
 }
 } // namespace duckdb

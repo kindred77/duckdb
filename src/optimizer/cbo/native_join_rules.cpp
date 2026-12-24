@@ -916,7 +916,7 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 				});
 			}
 		};
-		registry.RegisterRule(std::move(rule));
+		registry.RegisterBuiltin(std::move(rule));
 	};
 	add("lower_join_projection", project(join(leaf, leaf)));
 	auto source = project(MemoPattern::CreateAggregateInputPattern());
@@ -926,7 +926,7 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 } // namespace
 
 void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
-	registry.RegisterRule(CreateNativeJoinRule());
+	registry.RegisterBuiltin(CreateNativeJoinRule());
 
 	NativeRuleDefinition split;
 	split.name = "disjunctive_join_to_shared_branches";
@@ -951,8 +951,8 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 		    return plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(split));
-	registry.RegisterRule(CreateDeliminatorRule());
+	registry.RegisterBuiltin(std::move(split));
+	registry.RegisterBuiltin(CreateDeliminatorRule());
 	for (auto type : {LogicalOperatorType::LOGICAL_COMPARISON_JOIN, LogicalOperatorType::LOGICAL_ANY_JOIN,
 	                  LogicalOperatorType::LOGICAL_CROSS_PRODUCT}) {
 		for (bool left : {true, false}) {
@@ -967,15 +967,15 @@ void RegisterNativeJoinRules(NativeRuleRegistry &registry) {
 				return true;
 			};
 			empty.generate = NativeCandidatePlan::GenerateEmptyJoin;
-			registry.RegisterRule(std::move(empty));
+			registry.RegisterBuiltin(std::move(empty));
 		}
 	}
 	for (auto type : {LogicalOperatorType::LOGICAL_COMPARISON_JOIN, LogicalOperatorType::LOGICAL_ANY_JOIN,
 	                  LogicalOperatorType::LOGICAL_CROSS_PRODUCT}) {
-		registry.RegisterRule(CreateSemiJoinRule(type));
+		registry.RegisterBuiltin(CreateSemiJoinRule(type));
 	}
 	RegisterNativeFilteringJoinRules(registry);
-	registry.RegisterRule(CreateJoinOrientationRule());
+	registry.RegisterBuiltin(CreateJoinOrientationRule());
 	RegisterPlacementRules(registry);
 }
 

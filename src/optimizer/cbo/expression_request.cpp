@@ -42,7 +42,9 @@ optional<SearchCandidate> ExpressionRequest::Build(GroupExpressionId expression,
 	};
 	if (!physical.IsValid()) {
 		if (!requested_family.IsValid()) {
-			for (auto &rule : query.registry.Implementations()) {
+			for (auto entry : query.registry.ImplementationCandidates(
+			         query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+				const auto &rule = entry.get();
 				if (!rule.publication && *rule.native == implementation && available(rule)) {
 					requested_family = rule.family;
 					break;

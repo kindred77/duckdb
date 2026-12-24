@@ -145,7 +145,9 @@ vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const Requ
 			}
 		};
 		const auto primary = NativeFamily(implementation);
-		for (const auto &rule : query.registry.Implementations()) {
+		for (auto entry :
+		     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+			const auto &rule = entry.get();
 			if (!rule.publication && rule.family != primary && *rule.native == implementation) {
 				append(rule.family);
 			}

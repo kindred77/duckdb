@@ -9,6 +9,7 @@
 #include "duckdb/parser/parsed_data/create_scalar_function_info.hpp"
 #include "duckdb/optimizer/cbo/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/native_implementation.hpp"
 #include "duckdb/optimizer/cbo/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/native_rules.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -5040,6 +5041,88 @@ TEST_CASE("CBO local exploration proof preserves only explored state across unre
 	CHECK(states.GetState(expression) == MemoState::UNEXPLORED);
 }
 
+TEST_CASE("CBO logical candidate declarations cover built-in transforms regardless of registration order",
+          "[cbo][cbo_root_rule_dispatch][cbo_transform_set]") {
+	using namespace cbo;
+	NativeRuleRegistry registry;
+	RegisterNativeImplementationRules(registry);
+	RegisterNativeCommonSubExpressionRules(registry);
+	RegisterNativePartitionedExecutionRules(registry);
+	RegisterNativeCompressionRules(registry);
+	RegisterNativeFilterRules(registry);
+	RegisterNativeScanRules(registry);
+	RegisterNativeLimitRules(registry);
+	RegisterNativeTopNRules(registry);
+	RegisterNativeJoinRules(registry);
+	RegisterNativeSetOperationRules(registry);
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeRowNumberRules(registry);
+	registry.Freeze();
+	const auto count = registry.GetRuleCount();
+	REQUIRE(count == idx_t(TransformId::GET_TO_SCAN));
+	auto stage = registry.ExplorationStage(vector<bool>(count, true));
+	for (idx_t t = 0; t < 256; t++) {
+		const auto root = LogicalOperatorType(t);
+		const auto declarations = LogicalCandidates(root);
+		vector<idx_t> expected;
+		for (idx_t i = 0; i < count; i++) {
+			const auto &rule = registry.GetExplorationRule(RuleId(i));
+			REQUIRE(rule.id);
+			bool matches = false;
+			for (idx_t arity = 0; arity <= 5; arity++) {
+				matches |=
+				    (rule.root_types.empty() || rule.root_types.count(root)) && rule.pattern.CanMatchRoot(root, arity);
+			}
+			if (matches) {
+				expected.push_back(idx_t(*rule.id));
+			}
+		}
+		std::sort(expected.begin(), expected.end());
+		vector<idx_t> actual;
+		for (auto id : registry.ExplorationCandidates(root, stage)) {
+			actual.push_back(idx_t(*registry.GetExplorationRule(id).id));
+		}
+		CAPTURE(t);
+		CHECK(actual == expected);
+		for (const auto &rule : registry.Implementations()) {
+			REQUIRE(rule.id);
+			bool matches = false;
+			for (idx_t arity = 0; arity <= 5; arity++) {
+				matches |= rule.pattern.CanMatchRoot(root, arity);
+			}
+			if (!rule.pattern.ExactRoot()) {
+				switch (*rule.native) {
+				case NativePhysicalImplementation::COLUMN_DATA_SCAN:
+					matches = root == LogicalOperatorType::LOGICAL_CTE_REF ||
+					          root == LogicalOperatorType::LOGICAL_CHUNK_GET ||
+					          root == LogicalOperatorType::LOGICAL_EXPRESSION_GET;
+					break;
+				case NativePhysicalImplementation::BLOCKWISE_NL_JOIN:
+					matches = root == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+					          root == LogicalOperatorType::LOGICAL_ANY_JOIN;
+					break;
+				case NativePhysicalImplementation::UNION_ALL:
+				case NativePhysicalImplementation::UNION_DISTINCT:
+					matches = root == LogicalOperatorType::LOGICAL_UNION;
+					break;
+				case NativePhysicalImplementation::EXCEPT_ALL:
+				case NativePhysicalImplementation::EXCEPT_DISTINCT:
+					matches = root == LogicalOperatorType::LOGICAL_EXCEPT;
+					break;
+				case NativePhysicalImplementation::INTERSECT_ALL:
+				case NativePhysicalImplementation::INTERSECT_DISTINCT:
+					matches = root == LogicalOperatorType::LOGICAL_INTERSECT;
+					break;
+				default:
+					FAIL("Missing wildcard transform root contract");
+				}
+			}
+			CAPTURE(rule.name);
+			CHECK(declarations.Contains(*rule.id) == matches);
+		}
+	}
+}
+
 TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local scopes and stage masks",
           "[cbo][cbo_exploration_jobs][cbo_root_rule_dispatch]") {
 	DuckDB db(nullptr);
@@ -5091,7 +5174,7 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 		REQUIRE(search.Explore(third) == SchedulerResult::COMPLETED);
 	}
 	CHECK(calls == 3);
-	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - start >= registry.GetRuleCount());
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - start < registry.GetRuleCount());
 	auto enabled = search.GetEnabledExplorationRules();
 	enabled[0] = false;
 	auto &jobs = search.GetMemoSearch();
@@ -5249,7 +5332,7 @@ TEST_CASE("CBO exploration rule dispatch resumes across stage work stops",
 			inserted = true;
 		}
 	}
-	CHECK(stops > 0);
+	CHECK((stops > 0) == all_match);
 	CHECK(inserted == change_revision);
 	REQUIRE(result == SchedulerResult::COMPLETED);
 	CHECK(jobs.GetState(root) == MemoState::EXPLORED);

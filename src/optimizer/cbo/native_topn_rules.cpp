@@ -96,7 +96,7 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		    return true;
 	    },
 	    100000, 1000);
-	registry.RegisterRule(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 	for (auto type : {LogicalOperatorType::LOGICAL_TOP_N, LogicalOperatorType::LOGICAL_LIMIT}) {
 		NativeRuleDefinition top_key;
 		top_key.name = type == LogicalOperatorType::LOGICAL_TOP_N ? "group_by_top_key" : "grouped_limit_to_top_key";
@@ -107,7 +107,7 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 			return !context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation();
 		};
 		top_key.generate = NativeCandidatePlan::GenerateTopKey;
-		registry.RegisterRule(std::move(top_key));
+		registry.RegisterBuiltin(std::move(top_key));
 	}
 }
 
@@ -143,9 +143,9 @@ void RegisterNativeLimitRules(NativeRuleRegistry &registry) {
 		    return true;
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(push));
-	registry.RegisterRule(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_TOP_N));
-	registry.RegisterRule(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_LIMIT));
+	registry.RegisterBuiltin(std::move(push));
+	registry.RegisterBuiltin(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_TOP_N));
+	registry.RegisterBuiltin(CreateLateMaterializationRule(LogicalOperatorType::LOGICAL_LIMIT));
 }
 
 } // namespace duckdb

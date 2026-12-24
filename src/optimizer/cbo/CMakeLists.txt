@@ -68,6 +68,7 @@ add_library_unity(
   published_execution.cpp
   native_plan_selection.cpp
   cost_based_optimizer.cpp
+  transform.cpp
   rule_registry.cpp
   search_scheduler.cpp)
 set(ALL_OBJECT_FILES

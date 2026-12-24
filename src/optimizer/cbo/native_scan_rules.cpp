@@ -113,7 +113,7 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 			});
 		}
 	};
-	registry.RegisterRule(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 
 	NativeRuleDefinition empty;
 	empty.name = "scan_statistics_empty";
@@ -137,7 +137,7 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 		                                                binding.group, [&]() { context.budget.CheckInterrupt(); });
 		emit.EmitPlanCandidate(std::move(candidate), std::move(mapping));
 	};
-	registry.RegisterRule(std::move(empty));
+	registry.RegisterBuiltin(std::move(empty));
 }
 
 } // namespace duckdb

@@ -191,7 +191,7 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 				});
 			}
 		};
-		registry.RegisterRule(std::move(rule));
+		registry.RegisterBuiltin(std::move(rule));
 	}
 }
 } // namespace duckdb

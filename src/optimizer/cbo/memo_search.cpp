@@ -13,6 +13,7 @@ struct MemoSearch::State {
 	using Version = pair<idx_t, idx_t>;
 	struct MatchingRules {
 		vector<RuleId> rules;
+		optional<vector<RuleId>> candidates;
 		idx_t next_rule = 0;
 	};
 	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
@@ -24,6 +25,7 @@ struct MemoSearch::State {
 	optional_ptr<NativeRuleSearch> rules;
 	optional_ptr<PhysicalCandidateProvider> implementations;
 	MemoSearchRegistry lifecycle;
+	cbo::TransformSet stage_rules;
 	vector<bool> enabled;
 	bool has_exploration_rules = false;
 	map<pair<LogicalOperatorType, idx_t>, MatchingRules> matching_rules;
@@ -75,6 +77,9 @@ struct MemoSearch::State {
 		return revision;
 	}
 
+	idx_t RulePosition(RuleId rule) const {
+		return idx_t(*rules->registry.GetExplorationRule(rule).id);
+	}
 	struct RuleVisit {
 		idx_t next = 0;
 		bool initialized = false;
@@ -93,7 +98,7 @@ struct MemoSearch::State {
 			if (budget.DeadlineReached() || !visit(*cursor.pending)) {
 				return false;
 			}
-			cursor.next = cursor.pending->index + 1;
+			cursor.next = RulePosition(*cursor.pending) + 1;
 			cursor.pending = nullopt;
 		}
 		auto visit_eligible = [&](RuleId rule) {
@@ -101,12 +106,12 @@ struct MemoSearch::State {
 				cursor.pending = rule;
 				return false;
 			}
-			cursor.next = rule.index + 1;
+			cursor.next = RulePosition(rule) + 1;
 			return true;
 		};
 		const auto identity = memo.GetLogicalExpressionIdentity(expression);
-		auto earlier = [](RuleId rule, idx_t index) {
-			return rule.index < index;
+		auto earlier = [this](RuleId rule, idx_t index) {
+			return RulePosition(rule) < index;
 		};
 		if (cacheable) {
 			auto entry = eligible_rules.find(identity);
@@ -125,7 +130,7 @@ struct MemoSearch::State {
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
 		const auto first_rule = cursor.next;
 		MatchingRules uncached;
-		uncached.next_rule = first_rule;
+
 		auto &matching = cacheable ? matching_rules[key] : uncached;
 		optional<vector<RuleId>> narrowed;
 		auto apply = [&](RuleId rule) {
@@ -138,10 +143,10 @@ struct MemoSearch::State {
 			}
 			// Only publish a complete pass. A resumed suffix cannot certify its prefix.
 			if (cacheable && !first_rule && !narrowed) {
-				auto end = std::lower_bound(matching.rules.begin(), matching.rules.end(), rule.index, earlier);
+				auto end = std::lower_bound(matching.rules.begin(), matching.rules.end(), RulePosition(rule), earlier);
 				narrowed.emplace(matching.rules.begin(), end);
 			}
-			cursor.next = rule.index + 1;
+			cursor.next = RulePosition(rule) + 1;
 			return true;
 		};
 		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule, earlier);
@@ -150,9 +155,15 @@ struct MemoSearch::State {
 				return false;
 			}
 		}
-		while (matching.next_rule < enabled.size()) {
-			auto rule = RuleId(matching.next_rule);
-			if (!enabled[rule.index]) {
+		if (!rules) {
+			return true;
+		}
+		if (!matching.candidates) {
+			matching.candidates = rules->registry.ExplorationCandidates(key.first, stage_rules);
+		}
+		while (matching.next_rule < matching.candidates->size()) {
+			auto rule = (*matching.candidates)[matching.next_rule];
+			if (RulePosition(rule) < first_rule && !cacheable) {
 				matching.next_rule++;
 				continue;
 			}
@@ -165,7 +176,7 @@ struct MemoSearch::State {
 			}
 			// Keep root matching progress even if the expression's visitor stops.
 			matching.next_rule++;
-			if (applies && rule.index >= first_rule && !apply(rule)) {
+			if (applies && RulePosition(rule) >= first_rule && !apply(rule)) {
 				return false;
 			}
 		}
@@ -561,7 +572,7 @@ struct MemoSearch::State {
 						return SearchJobResult::YIELD;
 					}
 					rule_visit.pending = nullopt;
-					rule_visit.next = rule.index + 1;
+					rule_visit.next = search.RulePosition(rule) + 1;
 				}
 			}
 			auto resolved = target.Resolve(search.memo);
@@ -1063,6 +1074,9 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 		Clear();
 	}
 	state->has_exploration_rules = std::any_of(enabled.begin(), enabled.end(), [](bool active) { return active; });
+	if (state->rules) {
+		state->stage_rules = state->rules->registry.ExplorationStage(enabled);
+	}
 	state->enabled = std::move(enabled);
 	state->stage = stage;
 	state->provider_version = version;

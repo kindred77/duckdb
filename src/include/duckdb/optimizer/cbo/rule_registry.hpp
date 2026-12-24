@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/optimizer/cbo/transform.hpp"
 #include "duckdb/optimizer/cbo/native_rule_adapter.hpp"
 #include "duckdb/common/enums/optimizer_type.hpp"
 #include "duckdb/common/unordered_map.hpp"
@@ -88,11 +89,19 @@ private:
 
 enum class NativeRuleResult : uint8_t { COMPLETED, BINDING_LIMIT, WORK_LIMIT, BUDGET_EXHAUSTED };
 
-struct NativeRuleDefinition {
+namespace cbo {
+
+struct TransformDefinition {
 	string name;
+	MemoPattern pattern;
+	optional<TransformId> id;
+};
+
+} // namespace cbo
+
+struct NativeRuleDefinition : cbo::TransformDefinition {
 	NativeRuleDependency dependency = NativeRuleDependency::MEMO_VERSION;
 	optional<OptimizerType> option;
-	MemoPattern pattern;
 	//! Optional root restriction in addition to the binding pattern.
 	set<LogicalOperatorType> root_types;
 	optional<idx_t> binding_limit;
@@ -122,11 +131,9 @@ struct CostMetadata;
 struct PhysicalPublication;
 
 //! A physical alternative is emitted into the matched root group, never chosen by the rule.
-struct ImplementationRule {
-	string name;
+struct ImplementationRule : TransformDefinition {
 	optional<NativePhysicalImplementation> native;
 	PhysicalOperatorId family;
-	MemoPattern pattern;
 	std::function<bool(const LogicalOperator &, idx_t)> legal;
 	std::function<ImplementationTemplate(const Memo &, GroupExpressionId)> generate;
 
@@ -157,6 +164,11 @@ public:
 	NativeRuleRegistry &operator=(const NativeRuleRegistry &) = delete;
 	NativeRuleRegistry(NativeRuleRegistry &&) = delete;
 	NativeRuleRegistry &operator=(NativeRuleRegistry &&) = delete;
+	RuleId RegisterBuiltin(NativeRuleDefinition rule);
+	void RegisterBuiltin(cbo::ImplementationRule rule);
+	cbo::TransformSet ExplorationStage(const vector<bool> &enabled) const;
+	vector<RuleId> ExplorationCandidates(LogicalOperatorType root, const cbo::TransformSet &stage) const;
+	vector<reference<const cbo::ImplementationRule>> ImplementationCandidates(LogicalOperatorType root) const;
 	RuleId RegisterRule(NativeRuleDefinition rule);
 	void RegisterImplementation(cbo::ImplementationRule rule);
 	bool CanImplement(const LogicalOperator &op) const;
@@ -165,10 +177,19 @@ public:
 	const vector<cbo::ImplementationRule> &Implementations() const;
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;
+	const NativeRuleDefinition &GetExplorationRule(RuleId rule) const {
+		return rules.at(rule.index);
+	}
 	void Freeze();
 
 private:
 	friend class NativeRuleSearch;
+	cbo::TransformSet Candidates(LogicalOperatorType root, const cbo::TransformSet &stage) const;
+	vector<idx_t> slots;
+	cbo::TransformSet exploration;
+	cbo::TransformSet implementation;
+	cbo::TransformSet wildcard;
+	map<LogicalOperatorType, cbo::TransformSet> extensions;
 	vector<NativeRuleDefinition> rules;
 	unordered_map<idx_t, idx_t> family_index;
 	vector<cbo::ImplementationRule> implementations;

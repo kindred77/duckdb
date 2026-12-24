@@ -158,7 +158,8 @@ vector<GroupId> cbo::PublishedOperator::Inputs(const Memo &memo, GroupExpression
 
 bool NativeRuleRegistry::CanImplement(const LogicalOperator &op) const {
 	const auto arity = op.children.size();
-	for (const auto &rule : Implementations()) {
+	for (auto entry : ImplementationCandidates(op.type)) {
+		const auto &rule = entry.get();
 		if (rule.standalone && rule.Matches(op, arity) && rule.standalone(op, arity)) {
 			return true;
 		}
@@ -261,9 +262,89 @@ idx_t NativeRuleRegistry::GetRuleCount() const {
 	return rules.size();
 }
 
+RuleId NativeRuleRegistry::RegisterBuiltin(NativeRuleDefinition rule) {
+	rule.id = cbo::BuiltinTransform(rule.name, cbo::TransformKind::EXPLORE);
+	return RegisterRule(std::move(rule));
+}
+
+void NativeRuleRegistry::RegisterBuiltin(cbo::ImplementationRule rule) {
+	rule.id = cbo::BuiltinTransform(rule.name, cbo::TransformKind::IMPLEMENT);
+	RegisterImplementation(std::move(rule));
+}
+
+cbo::TransformSet NativeRuleRegistry::Candidates(LogicalOperatorType root, const cbo::TransformSet &stage) const {
+	if (!frozen) {
+		throw InternalException("Transform selection requires a frozen registry");
+	}
+	auto result = cbo::LogicalCandidates(root);
+	result.Union(wildcard);
+	auto entry = extensions.find(root);
+	if (entry != extensions.end()) {
+		result.Union(entry->second);
+	}
+	result.Intersect(stage);
+	return result;
+}
+
+cbo::TransformSet NativeRuleRegistry::ExplorationStage(const vector<bool> &enabled) const {
+	cbo::TransformSet stage;
+	for (idx_t i = 0; i < enabled.size(); i++) {
+		if (enabled[i]) {
+			stage.Include(*rules.at(i).id);
+		}
+	}
+	stage.Intersect(exploration);
+	return stage;
+}
+
+vector<RuleId> NativeRuleRegistry::ExplorationCandidates(LogicalOperatorType root,
+                                                         const cbo::TransformSet &stage) const {
+	vector<RuleId> result;
+	auto candidates = Candidates(root, stage);
+	candidates.Intersect(exploration);
+	candidates.Visit([&](cbo::TransformId id) { result.emplace_back(slots.at(idx_t(id))); });
+	return result;
+}
+
+vector<reference<const cbo::ImplementationRule>>
+NativeRuleRegistry::ImplementationCandidates(LogicalOperatorType root) const {
+	vector<reference<const cbo::ImplementationRule>> result;
+	Candidates(root, implementation).Visit([&](cbo::TransformId id) {
+		result.emplace_back(implementations.at(slots.at(idx_t(id))));
+	});
+	return result;
+}
+
 void NativeRuleRegistry::Freeze() {
 	if (frozen) {
 		return;
+	}
+	using cbo::TransformId;
+	slots.resize(idx_t(TransformId::BUILTIN_COUNT), DConstants::INVALID_INDEX);
+	auto install = [&](cbo::TransformDefinition &rule, idx_t index, cbo::TransformSet &category) {
+		if (rule.id) {
+			auto &slot = slots.at(idx_t(*rule.id));
+			if (slot != DConstants::INVALID_INDEX) {
+				throw InvalidInputException("Duplicate transform slot for %s", rule.name);
+			}
+			slot = index;
+		} else {
+			rule.id = TransformId(slots.size());
+			slots.push_back(index);
+			auto root = rule.pattern.ExactRoot();
+			if (root) {
+				extensions[*root].Include(*rule.id);
+			} else {
+				wildcard.Include(*rule.id);
+			}
+		}
+		category.Include(*rule.id);
+	};
+	for (idx_t i = 0; i < rules.size(); i++) {
+		install(rules[i], i, exploration);
+	}
+	for (idx_t i = 0; i < implementations.size(); i++) {
+		install(implementations[i], i, implementation);
 	}
 	for (idx_t i = 0; i < implementations.size(); ++i) {
 		family_index.emplace(implementations[i].family.index, i);

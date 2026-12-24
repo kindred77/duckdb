@@ -1307,7 +1307,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			});
 		}
 	};
-	registry.RegisterRule(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 
 	NativeRuleDefinition columns;
 	columns.name = "native_filter_output_columns";
@@ -1327,18 +1327,18 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 			});
 		}
 	};
-	registry.RegisterRule(std::move(columns));
+	registry.RegisterBuiltin(std::move(columns));
 }
 
 void RegisterNativeFilteringJoinRules(NativeRuleRegistry &registry) {
-	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_FILTER));
-	registry.RegisterRule(CreateInListRule(LogicalOperatorType::LOGICAL_PROJECTION));
-	registry.RegisterRule(CreateWindowJoinRule(true));
-	registry.RegisterRule(CreateWindowJoinRule(false));
-	registry.RegisterRule(CreateFilteringMarkRule());
-	registry.RegisterRule(CreateDomainRule<true, false>());
-	registry.RegisterRule(CreateDomainRule<false, false>());
-	registry.RegisterRule(CreateDomainRule<true, true>());
-	registry.RegisterRule(CreateDomainRule<false, true>());
+	registry.RegisterBuiltin(CreateInListRule(LogicalOperatorType::LOGICAL_FILTER));
+	registry.RegisterBuiltin(CreateInListRule(LogicalOperatorType::LOGICAL_PROJECTION));
+	registry.RegisterBuiltin(CreateWindowJoinRule(true));
+	registry.RegisterBuiltin(CreateWindowJoinRule(false));
+	registry.RegisterBuiltin(CreateFilteringMarkRule());
+	registry.RegisterBuiltin(CreateDomainRule<true, false>());
+	registry.RegisterBuiltin(CreateDomainRule<false, false>());
+	registry.RegisterBuiltin(CreateDomainRule<true, true>());
+	registry.RegisterBuiltin(CreateDomainRule<false, true>());
 }
 } // namespace duckdb

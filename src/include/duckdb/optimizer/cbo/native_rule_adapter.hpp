@@ -11,6 +11,12 @@ class Optimizer;
 
 class MemoPattern {
 public:
+	optional<LogicalOperatorType> ExactRoot() const {
+		if (group_leaf || projected_join || type == LogicalOperatorType::LOGICAL_INVALID) {
+			return nullopt;
+		}
+		return type;
+	}
 	static MemoPattern CreateGroupPattern();
 	static MemoPattern CreateJoinRegionPattern();
 	static MemoPattern CreateSharedAggregatePattern();

@@ -37,10 +37,8 @@ SearchCandidate PublishedRequest::PreparePublication(const PhysicalExpressionDes
 	const auto &op = *descriptor.op->TryCast<cbo::PublishedOperator>();
 	const auto group = query.memo.GetExpressionGroup(descriptor.origin);
 	auto inputs = op.Inputs(query.memo, descriptor.origin);
-	const auto &rules = query.registry.Implementations();
-	if (std::none_of(rules.begin(), rules.end(), [&](const cbo::ImplementationRule &rule) {
-		    return rule.publication == op.snapshot && rule.family == descriptor.implementation;
-	    })) {
+	const auto rule = query.registry.FindImplementation(descriptor.implementation);
+	if (!rule || rule->publication != op.snapshot) {
 		throw InternalException("Foreign published implementation snapshot");
 	}
 	requirements.AppendColumns(group, work, layout.columns);

@@ -39,7 +39,9 @@ vector<NativePhysicalImplementation> ImplementationMatcher::Implementations(Grou
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
 	const auto &children = query.memo.GetChildGroups(expression);
 	vector<NativePhysicalImplementation> implementations;
-	for (const auto &rule : query.registry.Implementations()) {
+	for (auto entry :
+	     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+		const auto &rule = entry.get();
 		if (rule.publication) {
 			continue;
 		}
@@ -118,7 +120,9 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 	try {
 		const auto version = query.GetVersion();
 		for (auto implementation : Implementations(expression, work)) {
-			for (const auto &rule : query.registry.Implementations()) {
+			for (auto entry : query.registry.ImplementationCandidates(
+			         query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+				const auto &rule = entry.get();
 				if (rule.publication || *rule.native != implementation) {
 					continue;
 				}
@@ -133,7 +137,9 @@ bool ImplementationMatcher::AppendImplementationTemplates(GroupExpressionId expr
 			}
 		}
 		idx_t published = 0;
-		for (const auto &rule : query.registry.Implementations()) {
+		for (auto entry :
+		     query.registry.ImplementationCandidates(query.memo.GetOperatorSnapshot(expression).GetOperator().type)) {
+			const auto &rule = entry.get();
 			if (!rule.publication || !rule.Matches(query.memo.GetOperatorSnapshot(expression).GetOperator(),
 			                                       query.memo.GetChildGroups(expression).size())) {
 				continue;

@@ -98,7 +98,7 @@ void RegisterPhysicalRule(NativeRuleRegistry &registry, string name, NativePhysi
 		result.children = memo.GetChildGroups(expression);
 		return result;
 	};
-	registry.RegisterImplementation(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 }
 
 template <class OP, class LOGICAL>
@@ -265,7 +265,7 @@ static void RegisterSampleRule(NativeRuleRegistry &registry, bool pushed, bool o
 		result.children = memo.GetChildGroups(expression);
 		return result;
 	};
-	registry.RegisterImplementation(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 }
 
 static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
@@ -318,7 +318,7 @@ static void RegisterColumnDataRule(NativeRuleRegistry &registry) {
 		result.children = memo.GetChildGroups(expression);
 		return result;
 	};
-	registry.RegisterImplementation(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 }
 
 } // namespace

@@ -1393,7 +1393,7 @@ void RegisterNativeRowNumberRules(NativeRuleRegistry &registry) {
 		    context.memo.GetOperatorSnapshot(binding.children[0].expression).GetOperator().Cast<LogicalGet>());
 	};
 	rule.generate = NativeCandidatePlan::GenerateRowNumber;
-	registry.RegisterRule(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 }
 
 struct CommonSubExpressionGenerationStopped {};
@@ -1857,7 +1857,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 			       !context.memo.GetAuxiliarySource(binding.expression).IsValid();
 		};
 		rule.generate = NativeCandidatePlan::GenerateCommonExpressionProjection;
-		registry.RegisterRule(std::move(rule));
+		registry.RegisterBuiltin(std::move(rule));
 	}
 
 	for (auto rewrite : {CTERewrite::INLINE_EMPTY, CTERewrite::INLINE_SINGLE, CTERewrite::RESTRICT}) {
@@ -1925,11 +1925,11 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 				});
 			}
 		};
-		registry.RegisterRule(std::move(rule));
+		registry.RegisterBuiltin(std::move(rule));
 	}
 
-	registry.RegisterRule(FilterConversionRule(LogicalOperatorType::LOGICAL_PROJECTION));
-	registry.RegisterRule(FilterConversionRule(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY));
+	registry.RegisterBuiltin(FilterConversionRule(LogicalOperatorType::LOGICAL_PROJECTION));
+	registry.RegisterBuiltin(FilterConversionRule(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY));
 
 	const auto branch_rule = RuleId(registry.GetRuleCount());
 	for (auto layout : {SharedAggregateLayout::BRANCH_OUTPUT, SharedAggregateLayout::AGGREGATE_OUTPUT}) {
@@ -1966,7 +1966,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 		                           NativeCandidateEmitter &emit) {
 			NativeCandidatePlan::GenerateSharedAggregate(binding, context, emit, layout);
 		};
-		registry.RegisterRule(std::move(shared));
+		registry.RegisterBuiltin(std::move(shared));
 	}
 }
 
@@ -2007,7 +2007,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    return generator.TryGenerateSingleSideCandidate(plan);
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(rule));
+	registry.RegisterBuiltin(std::move(rule));
 
 	NativeRuleDefinition functions;
 	functions.name = "native_aggregate_functions";
@@ -2037,7 +2037,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                              NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(true));
 	};
-	registry.RegisterRule(std::move(functions));
+	registry.RegisterBuiltin(std::move(functions));
 
 	NativeRuleDefinition distinct;
 	distinct.name = "native_distinct_aggregate_stages";
@@ -2062,8 +2062,8 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	distinct.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, DistinctAggregateGeneration());
 	};
-	registry.RegisterRule(std::move(distinct));
-	registry.RegisterRule(std::move(input_functions));
+	registry.RegisterBuiltin(std::move(distinct));
+	registry.RegisterBuiltin(std::move(input_functions));
 
 	NativeRuleDefinition common;
 	common.name = "native_common_aggregate";
@@ -2075,7 +2075,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	common.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, CommonAggregateGeneration());
 	};
-	registry.RegisterRule(std::move(common));
+	registry.RegisterBuiltin(std::move(common));
 
 	NativeRuleDefinition statistics;
 	statistics.name = "native_aggregate_statistics";
@@ -2101,7 +2101,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	statistics.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, AggregateStatisticsGeneration());
 	};
-	registry.RegisterRule(std::move(statistics));
+	registry.RegisterBuiltin(std::move(statistics));
 
 	NativeRuleDefinition unused;
 	unused.name = "native_unused_aggregate";
@@ -2113,7 +2113,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	unused.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		GenerateUnaryAggregate(binding, context, emit, UnusedAggregateGeneration());
 	};
-	registry.RegisterRule(std::move(unused));
+	registry.RegisterBuiltin(std::move(unused));
 	auto project = [](MemoPattern input) {
 		return MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION, {std::move(input)});
 	};
@@ -2164,7 +2164,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			return true;
 		};
 		pair.generate = CreateFragmentGenerator(nullptr, 64, 64, option);
-		registry.RegisterRule(std::move(pair));
+		registry.RegisterBuiltin(std::move(pair));
 	};
 	auto cross = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {scan, scan});
 	add_pair("self_join_aggregate", OptimizerType::SELF_JOIN_AGGREGATE, aggregate(project(join)));
@@ -2187,7 +2187,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		       !context.memo.GetExpressionOrigin(binding.expression);
 	};
 	materialized.generate = CreateFragmentGenerator(nullptr, 64, 64, OptimizerType::AGGREGATE_REUSE);
-	registry.RegisterRule(std::move(materialized));
+	registry.RegisterBuiltin(std::move(materialized));
 	auto branch = project(aggregate(filter(scan)));
 	add_pair("scalar_aggregate_merge", OptimizerType::SCALAR_AGGREGATE_MERGE,
 	         MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {branch, branch}));
@@ -2224,7 +2224,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		               .join_type == JoinType::SEMI;
 	};
 	removal.generate = CreateFragmentGenerator(nullptr, 64, 64, OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
-	registry.RegisterRule(std::move(removal));
+	registry.RegisterBuiltin(std::move(removal));
 
 	NativeRuleDefinition grouping;
 	grouping.name = "native_grouping_sets";
@@ -2246,7 +2246,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    return plan->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(grouping));
+	registry.RegisterBuiltin(std::move(grouping));
 
 	NativeRuleDefinition window;
 	window.name = "shared_window_aggregate";
@@ -2271,7 +2271,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    return DefaultImplementationRules().CanImplement(*plan->children[1]);
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(window));
+	registry.RegisterBuiltin(std::move(window));
 
 	NativeRuleDefinition conditional;
 	conditional.name = "conditional_join_aggregate_filter";
@@ -2305,7 +2305,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    return true;
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(conditional));
+	registry.RegisterBuiltin(std::move(conditional));
 
 	NativeRuleDefinition eager;
 	eager.name = "double_eager_aggregate_pushdown";
@@ -2332,7 +2332,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		    return generator.TryGenerateDoubleEagerCandidate(plan);
 	    },
 	    64, 64);
-	registry.RegisterRule(std::move(eager));
+	registry.RegisterBuiltin(std::move(eager));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
@@ -2362,7 +2362,7 @@ void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {
 			    return true;
 		    },
 		    64, 64);
-		registry.RegisterRule(std::move(bag));
+		registry.RegisterBuiltin(std::move(bag));
 	}
 }
 
