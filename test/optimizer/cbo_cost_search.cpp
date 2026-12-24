@@ -174,6 +174,28 @@ TEST_CASE("CBO compares local and global TopN heap work against one packed sort"
 	CHECK(model.GetLowerBound(topn, resources).total <= deep.total);
 }
 
+TEST_CASE("CBO prices eviction from a full TopN heap against a packed sort", "[cbo][cbo_topn][cbo_heap_eviction]") {
+	NativeCostModel model;
+	CostInput input;
+	input.inputs = {CostRows(8000000, 8)};
+	input.output = input.inputs.front();
+	input.operation = CostOperation::SORT;
+	input.sort_key_bytes = 16;
+	const auto sort = model.Estimate(input, CostResources(), {CostEstimate()});
+	REQUIRE(sort.feasible);
+	input.operation = CostOperation::TOP_N;
+	input.output = CostRows(5, 8);
+	input.sort_key_bytes = 10;
+	input.retained_rows = 1000;
+	const auto shallow = model.Estimate(input, CostResources(), {CostEstimate()});
+	input.retained_rows = 1000000;
+	const auto deep = model.Estimate(input, CostResources(), {CostEstimate()});
+	REQUIRE(shallow.feasible);
+	REQUIRE(deep.feasible);
+	CHECK(shallow.total < sort.total);
+	CHECK(deep.total > sort.total);
+}
+
 TEST_CASE("CBO native cost records work bytes and additive child costs", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;

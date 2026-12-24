@@ -646,6 +646,10 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		const auto tail = rows - initial;
 		const auto updates = tail > 0 ? MinValue(tail, MultiplyCost(retained, std::log(rows / initial))) : 0;
 		cpu = AddCost(cpu, AddCost(tail, MultiplyCost(AddCost(initial, updates), comparisons)));
+		// Before each replacement pop_heap compares children and moves the larger entry up each level.
+		const auto levels = std::floor(std::log2(MaxValue(1.0, retained)));
+		const auto move_words = std::ceil(double(sizeof(TopNEntry)) / sizeof(uint64_t));
+		cpu = AddCost(cpu, MultiplyCost(updates, levels * (words + move_words)));
 		// Local Finalize sorts the survivors. Combine pushes them into a second heap before global Finalize.
 		const auto finalize = MultiplyCost(retained, comparisons);
 		const auto combine = MultiplyCost(retained, comparisons);
