@@ -2078,3 +2078,51 @@ TEST_CASE("CBO accounts for sort keys that outgrow inline storage", "[cbo][cbo_c
 		CHECK(width("b") > narrow);
 	});
 }
+
+TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo_client][cbo_scan_limit]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE ordered_keys AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	string sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT 5";
+	CostBasedOptimizerOptions options;
+	bool split = true;
+	bool topn = true;
+	SECTION("single vector") {
+		split = false;
+	}
+	SECTION("deep offset") {
+		sql += " OFFSET 4000000";
+	}
+	SECTION("explicit rules") {
+		options.stages = vector<SearchStage> {{SearchStageId(0)}};
+	}
+	SECTION("without TopN") {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
+		topn = false;
+	}
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		bool found_split = false;
+		bool found_topn = false;
+		bool found_sort = false;
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+			    for (idx_t i = 0; i < memo.GetGroupCount(); i++) {
+				    for (auto id : memo.GetLogicalGroupExpressions(GroupId(i))) {
+					    auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
+					    found_split |= memo.GetPartitionedOrderSource(id).IsValid();
+					    found_topn |= type == LogicalOperatorType::LOGICAL_TOP_N;
+					    found_sort |= type == LogicalOperatorType::LOGICAL_ORDER_BY;
+				    }
+			    }
+		    });
+		CHECK(found_sort);
+		CHECK(found_topn == topn);
+		CHECK(found_split == split);
+	});
+}

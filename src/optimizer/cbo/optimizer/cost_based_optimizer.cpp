@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/cbo/engine/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -410,6 +411,38 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		                        DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
+}
+
+static bool IsSmallOrderedScan(const LogicalOperator &plan, SearchBudget &budget) {
+	reference<const LogicalOperator> current = plan;
+	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION && current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		current = *current.get().children.front();
+	}
+	if (current.get().type != LogicalOperatorType::LOGICAL_LIMIT || current.get().children.size() != 1) {
+		return false;
+	}
+	auto &limit = current.get().Cast<LogicalLimit>();
+	if (limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+	    (limit.offset_val.Type() != LimitNodeType::UNSET && limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
+		return false;
+	}
+	const auto offset =
+	    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
+	auto &order = *limit.children.front();
+	if (offset > STANDARD_VECTOR_SIZE || limit.limit_val.GetConstantValue() > STANDARD_VECTOR_SIZE - offset ||
+	    order.type != LogicalOperatorType::LOGICAL_ORDER_BY || order.children.size() != 1) {
+		return false;
+	}
+	current = *order.children.front();
+	while (PartitionedExecution::CanTraceInput(current.get().type, current.get().children.size())) {
+		budget.RecordMandatoryWork();
+		if (current.get().children.empty()) {
+			return true;
+		}
+		current = *current.get().children.front();
+	}
+	return false;
 }
 
 static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
@@ -832,6 +865,11 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	}
 	if (!eligible.key_domains) {
 		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
+	}
+	// Keep full sort and TopN competing without expanding a scan into ranges for a single vector of retained rows.
+	if (!options.stages && policy.enabled && !policy.disabled.count(OptimizerType::TOP_N) &&
+	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) && IsSmallOrderedScan(*plan, budget)) {
+		policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
 	}
 	mark(0);
 	MemoProfile memo_profile;
