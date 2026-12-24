@@ -90,6 +90,26 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
 }
 
+TEST_CASE("CBO TopN compares a prefix and one inline suffix", "[cbo][cbo_topn][cbo_inline_key]") {
+	if (!string_t::INLINE_LENGTH) {
+		return;
+	}
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::TOP_N;
+	input.inputs = {CostRows(1000, 16)};
+	input.output = CostRows(5, 16);
+	input.retained_rows = 5;
+	auto work = [&](idx_t bytes) {
+		input.sort_key_bytes = double(bytes);
+		return model.Estimate(input, CostResources(), {CostEstimate()}).cpu_work;
+	};
+	const auto suffix = work(string_t::PREFIX_LENGTH + 1);
+	CHECK(work(string_t::PREFIX_LENGTH) < suffix);
+	CHECK(work(string_t::INLINE_LENGTH) == suffix);
+	CHECK(work(string_t::INLINE_LENGTH + 1) > suffix);
+}
+
 TEST_CASE("CBO TopN prices out-of-line keys in both heaps", "[cbo][cbo_topn]") {
 	NativeCostModel model;
 	CostResources resources;

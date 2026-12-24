@@ -636,7 +636,9 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		quote.state_bytes = MultiplyCost(rows, row_width);
 	} else if (operation == CostOperation::TOP_N) {
 		const auto retained = MinValue(input.inputs[0].local_rows, input.retained_rows);
-		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
+		// TopNEntry compares the string_t prefix first, then the inline suffix or remaining external bytes.
+		const auto suffix = MaxValue(0.0, input.sort_key_bytes - string_t::PREFIX_LENGTH);
+		const auto words = MaxValue(1.0, (string_t::PREFIX_LENGTH ? 1.0 : 0.0) + std::ceil(suffix / sizeof(uint64_t)));
 		const auto comparisons = MultiplyCost(words, std::log2(MaxValue(2.0, retained)));
 		cpu = AddCost(cpu, MultiplyCost(input.inputs[0].local_rows, comparisons));
 		// Local Finalize sorts the survivors. Combine pushes them into a second heap before global Finalize.
