@@ -3216,6 +3216,36 @@ TEST_CASE("CBO hash aggregate costs use native tuple and source memory facts", "
 	con.Rollback();
 }
 
+TEST_CASE("CBO prices one growing hash table for serial in-memory groups", "[cbo][cbo_aggregate_memory]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE repeated AS SELECT (i%250000)::INTEGER k FROM range(1000000) t(i)"));
+	vector<double> peaks;
+	for (auto external : {false, true}) {
+		REQUIRE_NO_FAIL(con.Query(external ? "SET debug_force_external=true" : "SET debug_force_external=false"));
+		con.BeginTransaction();
+		Memo memo;
+		auto root = BindCandidateQuery(con, memo, "SELECT k,count(*) FROM repeated GROUP BY k");
+		auto group = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root)).at(0);
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		auto seed = FirstSeedForTest(provider, group, required, {}, budget);
+		REQUIRE(seed);
+		REQUIRE(seed->cost.operation == CostOperation::HASH_AGGREGATE);
+		REQUIRE(seed->cost.aggregate_memory_bytes);
+		CAPTURE(seed->cost.groups);
+		REQUIRE(seed->cost.groups > 180000);
+		REQUIRE(seed->cost.groups < 500000);
+		peaks.push_back(*seed->cost.aggregate_memory_bytes);
+		con.Rollback();
+	}
+	CHECK(peaks[0] < peaks[1]);
+}
+
 TEST_CASE("CBO native projection registration work grows linearly with column count",
           "[cbo][cbo_physical_candidates]") {
 	DuckDB db(nullptr);

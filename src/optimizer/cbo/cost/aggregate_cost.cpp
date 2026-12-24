@@ -349,41 +349,49 @@ struct AggregateEstimator {
 			                                MinValue<idx_t>(sink_capacity, NativeCandidateEstimatedRows(groups))));
 			auto demand = memory.MinimumReservation(sink_bits, occupancy);
 			demand += threads * (sink_capacity - occupancy) * sizeof(ht_entry_t);
-			const auto materialized =
-			    distinct || groups > double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity))
-			        ? MaxValue(groups, cost.inputs[0].local_rows)
-			        : MaxValue(groups, MinValue(cost.inputs[0].local_rows, groups * double(threads)));
 			const auto tuples_per_block = block_size / width;
 			auto row_bytes = [&](double rows) {
 				return MinValue(std::numeric_limits<double>::max(),
 				                std::ceil(rows / double(tuples_per_block)) * double(block_size));
 			};
-			auto peak = NativeCandidateAdd(row_bytes(materialized),
-			                               MaxValue(AggregateHashBytes(materialized),
-			                                        double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
 			const auto heap_width = layout.AllConstant() ? 0 : cost.inputs[0].width_bytes;
-			// Price the whole spillable heap before sizing the resident source partitions.
-			if (heap_width > 0 && state.kind == AggregateStateMemoryKind::FIXED &&
-			    buffer_manager.HasTemporaryDirectory()) {
-				peak = NativeCandidateAdd(peak, materialized * heap_width);
+			const bool fixed = state.kind == AggregateStateMemoryKind::FIXED;
+			auto peak_for = [&](double rows) {
+				auto peak = NativeCandidateAdd(
+				    row_bytes(rows),
+				    MaxValue(AggregateHashBytes(rows), double(threads) * double(sink_capacity) * sizeof(ht_entry_t)));
+				if (heap_width > 0 && fixed && buffer_manager.HasTemporaryDirectory()) {
+					peak = NativeCandidateAdd(peak, rows * heap_width);
+				}
+				return MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
+			};
+			auto available = budget;
+			if (selected_input) {
+				const auto &child = selected_input->cost;
+				const auto retained = child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes;
+				available = MaxValue(0.0, budget - retained);
 			}
-			peak = MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
+			const bool grows = groups > double(GroupedAggregateHashTable::ResizeThreshold(sink_capacity));
+			auto materialized = distinct || grows
+			                        ? MaxValue(groups, cost.inputs[0].local_rows)
+			                        : MaxValue(groups, MinValue(cost.inputs[0].local_rows, groups * double(threads)));
+			auto peak = peak_for(materialized);
+			// A serial sink keeps its groups across resizes if UpdateSinkReservation can reserve twice the demand.
+			if (threads == 1 && !force_external && fixed && !has_distinct && !distinct && count == 1 &&
+			    materialized > groups && (layout.AllConstant() || buffer_manager.HasTemporaryDirectory()) &&
+			    peak_for(groups) <= available / 2) {
+				materialized = groups;
+				// Both pointer tables are live during the final doubling.
+				peak = NativeCandidateAdd(peak_for(groups), AggregateHashBytes(groups) / 2);
+			}
 			const bool force_export = force_external && state.export_plan;
 			auto source_bits = sink_bits;
 			bool external_rows = peak > budget && state.kind != AggregateStateMemoryKind::UNKNOWN;
 			if (peak > budget) {
 				source_bits = memory.ExternalRadixBits(0, false);
-			} else if (selected_input && state.kind == AggregateStateMemoryKind::FIXED &&
-			           buffer_manager.HasTemporaryDirectory()) {
-				// Only the non-evictable input competes with this sink for its reservation.
-				const auto &child = selected_input->cost;
-				const auto retained = child.GetRequiredPeakMemory() - child.reclaimable_memory_bytes;
-				const auto available = MaxValue(0.0, budget - retained);
-				if (peak > available) {
-					source_bits =
-					    MaxValue(sink_bits, memory.ExternalRadixBits(LossyNumericCast<idx_t>(available), true));
-					external_rows = true;
-				}
+			} else if (peak > available && fixed && buffer_manager.HasTemporaryDirectory()) {
+				source_bits = MaxValue(sink_bits, memory.ExternalRadixBits(LossyNumericCast<idx_t>(available), true));
+				external_rows = true;
 			}
 			optional<double> sink_copies;
 			// Export at the end of a worker's sink moves the partial rows it has already formed.
