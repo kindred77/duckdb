@@ -1,0 +1,38 @@
+# name: test/optimizer/cbo/parquet_empty_scan.test
+# description: Eliminate a single-file scan only when every row group excludes the predicate
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT i, nullif(i, 1) AS k FROM range(4096) t(i))
+TO '{TEST_DIR}/empty_scan.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+query II
+EXPLAIN SELECT count(*) FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE k > 5000
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE k > 4094
+----
+4095
+
+statement ok
+PREPARE check_file AS SELECT count(*) FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE k > 5000
+
+query I
+EXECUTE check_file
+----
+0
+
+statement ok
+COPY (SELECT 1::BIGINT AS i, 5001::BIGINT AS k) TO '{TEST_DIR}/empty_scan.parquet' (FORMAT parquet)
+
+query I
+EXECUTE check_file
+----
+1

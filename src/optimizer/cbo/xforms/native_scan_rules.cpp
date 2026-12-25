@@ -4,6 +4,10 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/function/table/table_scan.hpp"
+#include "duckdb/common/multi_file/table_function_multi_file.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
@@ -23,6 +27,28 @@ bool ProvesEmptyScan(const MemoBinding &binding, NativeRuleContext &context) {
 		return false;
 	}
 	auto &get = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalGet>();
+	if (!TableScanFunction::SupportsBindDataCopy(get.function)) {
+		if (!get.bind_data || get.bind_data->SupportStatementCache() || get.has_pushed_projection ||
+		    get.extra_info.sample_options || !get.scan_partition_indices.empty() || get.row_group_order_options ||
+		    context.memo.HasMergedScan(binding.expression) ||
+		    !context.memo.GetChildGroups(binding.expression).empty() ||
+		    !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
+			return false;
+		}
+		for (auto &entry : get.table_filters.ColumnFilters()) {
+			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ProvesEmptyScan");
+			if (!BoundComparisonExpression::IsComparison(*filter.expr) || filter.expr->HasParameter() ||
+			    filter.expr->IsVolatile() || filter.expr->CanThrow()) {
+				return false;
+			}
+		}
+		// A bound below one requires exact counts and exclusion of every nonempty row group.
+		auto &snapshot = context.memo.GetOperatorSnapshot(binding.expression);
+		ScanStatisticsInput input {get, snapshot.GetOutputBindings(), get.bind_data.get(), nullptr};
+		auto bound = PartitionFilterStatistics::EstimateScanBound(input, context.optimizer.context, 1, 1024,
+		                                                          [&]() { context.budget.RecordMandatoryWork(); });
+		return bound.IsValid() && bound.GetIndex() == 0;
+	}
 	const auto view = statistics.GetExpressionStatistics(binding.expression);
 	for (auto &entry : get.table_filters.ColumnFilters()) {
 		context.budget.CheckInterrupt();
@@ -122,8 +148,10 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 	empty.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
 	empty.root_predicate = [](const LogicalOperator &op) {
 		auto &get = op.Cast<LogicalGet>();
-		return get.table_filters.ColumnFilterCount() != 0 && TableScanFunction::SupportsBindDataCopy(get.function) &&
-		       !get.dynamic_filters && !get.at_clause;
+		return !get.dynamic_filters && !get.at_clause && get.table_filters.ColumnFilterCount() != 0 &&
+		       (TableScanFunction::SupportsBindDataCopy(get.function) ||
+		        (get.function.get_partition_stats_bounded && get.table_filters.ColumnFilterCount() == 1 &&
+		         !get.table_filters.HasMultiColumnFilters()));
 	};
 	empty.legal = ProvesEmptyScan;
 	empty.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
