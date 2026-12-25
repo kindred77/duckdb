@@ -349,13 +349,17 @@ struct PartitionAggregateGeneration {
 			return false;
 		}
 		auto &get = input.get().Cast<LogicalGet>();
+		const auto filter_count = get.table_filters.ColumnFilterCount();
 		if (!get.function.get_partition_stats_bounded || !get.bind_data || get.bind_data->SupportStatementCache() ||
-		    get.table_filters.HasMultiColumnFilters() || get.table_filters.ColumnFilterCount() > 1 ||
-		    get.dynamic_filters || get.extra_info.sample_options || get.has_pushed_projection || get.at_clause) {
+		    get.table_filters.HasMultiColumnFilters() || filter_count > 8 || get.dynamic_filters ||
+		    get.extra_info.sample_options || get.has_pushed_projection || get.at_clause) {
 			return false;
 		}
 		for (auto &entry : get.table_filters.ColumnFilters()) {
 			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "FoldPartitions");
+			if (filter_count > 1 && filter.expr->CanThrow()) {
+				return false;
+			}
 			if (filter.expr->HasParameter() || filter.expr->IsVolatile() ||
 			    ExpressionFilter::IsOptionalExpression(*filter.expr)) {
 				return false;
@@ -363,7 +367,7 @@ struct PartitionAggregateGeneration {
 		}
 		// Prepay the complete source walk and each reduction before borrowing row group metadata.
 		static constexpr idx_t MAX_PARTITIONS = 1024;
-		while (paid < MAX_PARTITIONS * (1 + get.table_filters.ColumnFilterCount() + plan->expressions.size())) {
+		while (paid < MAX_PARTITIONS * (1 + filter_count + plan->expressions.size())) {
 			checkpoint();
 			paid++;
 		}
