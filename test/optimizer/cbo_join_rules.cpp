@@ -659,6 +659,7 @@ TEST_CASE("CBO resumes empty join proofs without losing preserved rows", "[cbo][
 
 TEST_CASE("CBO orients an inner join without crossing a derived input", "[cbo][cbo_join_rules][cbo_derived_build]") {
 	const bool limited = GENERATE(false, true);
+	const bool chained = GENERATE(false, true);
 	const bool disabled = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -671,7 +672,7 @@ TEST_CASE("CBO orients an inner join without crossing a derived input", "[cbo][c
 	const string limit = limited ? "ORDER BY n DESC,k LIMIT 1" : "";
 	auto input = JoinRuleInput(planner, con,
 	                           "SELECT * FROM (SELECT k,count(*) n FROM cbo_ja GROUP BY k " + limit +
-	                               ") a JOIN cbo_jb b ON a.k=b.k");
+	                               ") a JOIN cbo_jb b ON a.k=b.k" + (chained ? " JOIN cbo_jc c ON b.k=c.k" : ""));
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(input));

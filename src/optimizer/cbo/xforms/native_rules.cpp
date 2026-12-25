@@ -1473,7 +1473,7 @@ NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
 	return rule;
 }
 
-static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression) {
+static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression, bool check_child_join = true) {
 	bool scan = false;
 	bool derived = false;
 	for (auto child : memo.GetChildGroups(expression)) {
@@ -1486,6 +1486,11 @@ static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression) {
 			return true;
 		}
 		scan |= type == LogicalOperatorType::LOGICAL_GET;
+		// A single opaque leaf also prevents enumeration of the enclosing three-way join.
+		if (check_child_join && type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
+			derived |= HasOpaqueJoinInput(memo, id, false);
+		}
 		// A derived table can retain its output projection above the aggregate.
 		if (type == LogicalOperatorType::LOGICAL_PROJECTION && memo.GetChildGroups(id).size() == 1) {
 			id = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());

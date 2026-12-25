@@ -601,8 +601,8 @@ static const CostContext &CTEConsumer(const CostContext &root, vector<reference<
 	return current.get();
 }
 
-static optional<double> ProducerBuildThreshold(const CostContext &root, const Memo &memo, SearchBudget &budget,
-                                               vector<reference<const CostContext>> &pending) {
+static optional<double> CTEBuildThreshold(const CostContext &root, const Memo &memo, SearchBudget &budget,
+                                          vector<reference<const CostContext>> &pending) {
 	double savings = 0;
 	while (!pending.empty()) {
 		auto &node = pending.back().get();
@@ -616,11 +616,18 @@ static optional<double> ProducerBuildThreshold(const CostContext &root, const Me
 		    node.children[1]->input.output.has_unknown_rows) {
 			continue;
 		}
+		auto is_reader = [&](const CostContext &input) {
+			return memo.GetOperatorSnapshot(input.expression).GetOperator().type ==
+			       LogicalOperatorType::LOGICAL_CTE_REF;
+		};
+		auto &probe = *node.children.front();
+		bool reads_cte = is_reader(probe);
+		if (probe.input.operation == CostOperation::HASH_JOIN && probe.children.size() == 2) {
+			reads_cte = is_reader(*probe.children.front()) || is_reader(*probe.children.back());
+		}
 		auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
-		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		if (reads_cte && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
-		    memo.GetOperatorSnapshot(node.children[0]->expression).GetOperator().type ==
-		        LogicalOperatorType::LOGICAL_CTE_REF &&
 		    memo.GetOperatorSnapshot(node.children[1]->expression).GetOperator().type ==
 		        LogicalOperatorType::LOGICAL_GET) {
 			// Require the whole plan to save one pass over the excess build rows.
@@ -1129,13 +1136,16 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    incumbent->input.operation == CostOperation::CTE) {
 		vector<reference<const CostContext>> producers;
 		auto &consumer = CTEConsumer(*incumbent, producers, budget);
-		if (producers.size() >= 2) {
-			if (!filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
-				sort_threshold = DominantConsumerSort(*incumbent, consumer);
-			}
-			if (!sort_threshold && !distinct_split && !statistics.HasRecursiveCTE() &&
-			    !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) {
-				build_threshold = ProducerBuildThreshold(*incumbent, memo, budget, producers);
+		if (producers.size() >= 2 && !filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
+			sort_threshold = DominantConsumerSort(*incumbent, consumer);
+		}
+		if (!sort_threshold && !distinct_split && !statistics.HasRecursiveCTE() &&
+		    !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) {
+			if (producers.size() >= 2 || grouped_graph) {
+				if (producers.size() == 1) {
+					producers.emplace_back(consumer);
+				}
+				build_threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
 			}
 		}
 	}

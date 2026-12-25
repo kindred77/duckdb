@@ -2032,8 +2032,8 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 	});
 }
 
-TEST_CASE("CBO prices producer hash builds before expanding CTE alternatives", "[cbo][cbo_cte_build]") {
-	const bool filtered = GENERATE(false, true);
+TEST_CASE("CBO prices CTE hash builds before expanding CTE alternatives", "[cbo][cbo_cte_build]") {
+	const auto shape = GENERATE(0, 1, 2);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
@@ -2044,10 +2044,12 @@ TEST_CASE("CBO prices producer hash builds before expanding CTE alternatives", "
 		con.context->RunFunctionInTransaction([&]() {
 			Parser parser(*con.context);
 			const string consumer =
-			    filtered ? "SELECT count(*) FROM b JOIN a ON b.i=a.i WHERE b.i+a.i>2" : "SELECT count(*) FROM b";
-			parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i)), "
-			                  "b AS MATERIALIZED (SELECT a.i FROM a JOIN range(1000000) t(i) ON t.i=a.i) " +
-			                  consumer);
+			    shape == 1 ? "SELECT count(*) FROM b JOIN a ON b.i=a.i WHERE b.i+a.i>2" : "SELECT count(*) FROM b";
+			const string suffix =
+			    shape == 2 ? " SELECT t.i,count(*) FROM range(100) t(i) JOIN a ON t.i=a.i JOIN range(1000000) u(i) ON "
+			                 "t.i=u.i GROUP BY t.i"
+			               : ", b AS MATERIALIZED (SELECT a.i FROM a JOIN range(1000000) t(i) ON t.i=a.i) " + consumer;
+			parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i))" + suffix);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
