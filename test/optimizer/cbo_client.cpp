@@ -2260,6 +2260,45 @@ TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_cli
 	}
 }
 
+TEST_CASE("CBO prices join column lifetimes alongside conditional aggregates", "[cbo][cbo_client][cbo_join_layout]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE f AS SELECT i%100 k,i%7 v,i%3 c FROM range(100000) t(i); "
+	                          "CREATE TABLE d AS SELECT i k,i%11 g FROM range(100) t(i)"));
+	const string sql = "SELECT d.g,f.c,sum(CASE WHEN f.v=1 THEN 1 ELSE 0 END),sum(CASE WHEN f.v=2 THEN 1 ELSE 0 END) "
+	                   "FROM f JOIN d ON f.k=d.k GROUP BY d.g,f.c";
+	auto baseline = con.Query(sql + " ORDER BY 1,2");
+	REQUIRE_NO_FAIL(*baseline);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	const auto disabled = GENERATE(false, true);
+	CAPTURE(disabled);
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='column_lifetime'"));
+	}
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &root) {
+			    reference<const CostContext> node = root;
+			    while (node.get().input.operation != CostOperation::HASH_JOIN) {
+				    REQUIRE(node.get().children.size() == 1);
+				    node = *node.get().children[0];
+			    }
+			    auto &join =
+			        memo.GetOperatorSnapshot(node.get().expression).GetOperator().Cast<LogicalComparisonJoin>();
+			    CHECK(join.left_projection_map.size() == (disabled ? 0 : 2));
+			    CHECK(join.right_projection_map.size() == (disabled ? 0 : 1));
+		    });
+	});
+	auto actual = con.Query(sql + " ORDER BY 1,2");
+	REQUIRE_NO_FAIL(*actual);
+	REQUIRE(actual->Equals(*baseline));
+}
+
 TEST_CASE("CBO accounts for sort keys that outgrow inline storage", "[cbo][cbo_client][cbo_sort_heap]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -236,12 +236,32 @@ struct InputRuleEligibility {
 	bool grouped_join_graph = false;
 	bool grouped_inner_join = false;
 	bool conditional_join = false;
+	bool groups_both_inputs = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_scalar_outer_join = false;
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
+
+static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &aggregate, TableIndex left,
+                             TableIndex right) {
+	bool uses_left = false;
+	bool uses_right = false;
+	for (auto &group : aggregate.groups) {
+		context.InterruptCheck();
+		if (group->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			continue;
+		}
+		const auto table = group->Cast<BoundColumnRefExpression>().Binding().table_index;
+		uses_left |= table == left;
+		uses_right |= table == right;
+		if (uses_left && uses_right) {
+			return true;
+		}
+	}
+	return false;
+}
 
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
                      optional_ptr<InputRuleEligibility> eligible = nullptr) {
@@ -340,6 +360,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 						auto &args = expression->Cast<BoundAggregateExpression>().GetChildren();
 						if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
 							eligible->conditional_join = true;
+							eligible->groups_both_inputs = GroupsBothInputs(context, op.Cast<LogicalAggregate>(),
+							                                                inputs[0]->Cast<LogicalGet>().table_index,
+							                                                inputs[1]->Cast<LogicalGet>().table_index);
 							break;
 						}
 					}
@@ -1177,6 +1200,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (reuse || expanding || filtered || bounded_expansion) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
+		bool price_join_layouts = false;
 		optional<double> threshold = build_threshold ? build_threshold : sort_threshold;
 		if (!distinct_split && (range_split || threshold)) {
 			auto option = build_threshold ? OptimizerType::BUILD_SIDE_PROBE_SIDE : OptimizerType::TOP_N;
@@ -1188,12 +1212,15 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				}
 			}
 		} else if (reuse || expanding || conditional_join) {
+			// Single-sided grouping may reduce the join to partial states before layout matters.
+			price_join_layouts = conditional_join && eligible.groups_both_inputs;
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {
 				early_rules.emplace_back(i);
 			}
 		} else {
 			if (filtered && incumbent && !eligible.multi_branch_distinct) {
 				threshold = FilteredJoinThreshold(*incumbent, budget);
+				price_join_layouts = !threshold && eligible.grouped_aggregates == 1 && !eligible.has_mark;
 			}
 			// Price both orientations and aggregate placement before testing the cost threshold.
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
@@ -1205,6 +1232,15 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				     ((threshold || grouped_cte) && (*rule.option == OptimizerType::JOIN_ORDER ||
 				                                     *rule.option == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
 				                                     *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE)))) {
+					early_rules.emplace_back(i);
+				}
+			}
+		}
+		// Let grouped alternatives drop consumed join keys before unrestricted expansion spends its budget.
+		if (price_join_layouts && !policy.disabled.count(OptimizerType::COLUMN_LIFETIME)) {
+			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+				auto &rule = registry.GetExplorationRule(RuleId(i));
+				if (rule.option && *rule.option == OptimizerType::COLUMN_LIFETIME) {
 					early_rules.emplace_back(i);
 				}
 			}
