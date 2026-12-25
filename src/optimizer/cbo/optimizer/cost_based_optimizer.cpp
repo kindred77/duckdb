@@ -535,10 +535,10 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 			if (producer) {
 				return OrderedScanSearch::DEFAULT;
 			}
-			if (limited && !grouped) {
-				return small ? OrderedScanSearch::SMALL : OrderedScanSearch::STAGED;
+			if (limited && small && !grouped) {
+				return OrderedScanSearch::SMALL;
 			}
-			return filtered ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
+			return limited || filtered ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
 		}
 		filtered |= op.type == LogicalOperatorType::LOGICAL_FILTER;
 		current = *op.children.front();

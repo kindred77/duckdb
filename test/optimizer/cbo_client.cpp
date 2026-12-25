@@ -2379,20 +2379,24 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 	CostBasedOptimizerOptions options;
 	bool topn = true;
 	bool split = true;
-	bool filtered = false;
+	bool staged = false;
 	SECTION("ordered filtered input") {
 		sql = "SELECT k FROM ordered_keys WHERE k < 1000 ORDER BY k";
-		filtered = true;
+		staged = true;
 		topn = false;
 	}
 	SECTION("ordered single CTE reader") {
 		sql = "WITH f AS (SELECT k FROM ordered_keys WHERE k < 1000) SELECT k FROM f ORDER BY k";
-		filtered = true;
+		staged = true;
 		topn = false;
+	}
+	SECTION("ordered groups without a filter") {
+		sql = "SELECT k,count(*) FROM ordered_keys GROUP BY k ORDER BY count(*) DESC,k LIMIT 10";
+		staged = true;
 	}
 	SECTION("ordered filtered groups") {
 		sql = "SELECT k, count(*) FROM ordered_keys WHERE k < 1000 GROUP BY k ORDER BY k LIMIT 10";
-		filtered = true;
+		staged = true;
 	}
 
 	SECTION("single vector") {
@@ -2445,10 +2449,10 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		    });
 		CHECK(found_sort);
 		CHECK(found_topn == topn);
-		if (!filtered) {
+		if (!staged) {
 			CHECK(found_split == split);
 		}
-		if (filtered || (split && topn && !options.stages)) {
+		if (staged || (split && topn && !options.stages)) {
 			const auto &stages = optimizer.GetInfo().stages;
 			REQUIRE(stages.size() >= 3);
 			CHECK(stages[1].had_plan);
