@@ -23,6 +23,13 @@ public:
 	void Extract(const ExtractedOccurrence &occurrence) const override {
 		const auto &recipe = occurrence.recipe;
 		auto purpose = occurrence.purpose;
+		if (ALGORITHM == CostOperation::HASH_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
+			const auto program = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(recipe.parameters);
+			if (program && program->expressions) {
+				NativeBinding(occurrence.node).Prepare<AggregateExecution>().group_validity =
+				    program->expressions->GroupValidity();
+			}
+		}
 		if (ALGORITHM == CostOperation::PARTITIONED_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
 			const auto &columns = recipe.AggregateProgram().partition_columns;
 			if (columns.empty()) {
@@ -207,7 +214,7 @@ private:
 		auto &result = generator.Make<duckdb::PhysicalHashAggregate>(
 		    context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
 		    std::move(aggregate.grouping_sets), std::move(aggregate.grouping_functions),
-		    aggregate.estimated_cardinality, TupleDataValidityType::CAN_HAVE_NULL_VALUES, aggregate.distinct_validity);
+		    aggregate.estimated_cardinality, prepared.group_validity, aggregate.distinct_validity);
 		result.children.emplace_back(input);
 		return result;
 	}

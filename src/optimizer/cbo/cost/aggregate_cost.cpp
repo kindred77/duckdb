@@ -187,6 +187,7 @@ struct AggregateEstimator {
 	};
 
 	struct AggregateHashProgress {
+		TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
 		vector<idx_t> state_sizes;
 		vector<AggregateObject> objects;
 		bool has_filters = false;
@@ -462,18 +463,28 @@ struct AggregateEstimator {
 				work.Step();
 				cursor.grouping.emplace();
 				cursor.grouping->key = set.begin();
+				if (statistics_enabled && count == 1 && !set.empty() && set.size() == aggregate.groups.size() &&
+				    aggregate.group_stats.size() == set.size()) {
+					cursor.group_validity = TupleDataValidityType::CANNOT_HAVE_NULL_VALUES;
+				}
 			}
 			auto &group = *cursor.grouping;
 			if (!group.layout) {
 				for (; group.key != set.end(); ++group.key) {
 					work.Step();
+					if (cursor.group_validity == TupleDataValidityType::CANNOT_HAVE_NULL_VALUES) {
+						const auto &stats = aggregate.group_stats[*group.key];
+						if (!stats || stats->CanHaveNull()) {
+							cursor.group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
+						}
+					}
 					group.keys.push_back(*group.key);
 					group.types.push_back(aggregate.groups[*group.key]->GetReturnType());
 				}
 				// All grouping sets use the same bound states, but each layout owns its descriptors.
 				auto objects = set_index + 1 == count ? std::move(cursor.objects) : cursor.objects;
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
-				                                                       TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+				                                                       cursor.group_validity);
 			}
 			if (!group.regular_done) {
 				if (ungrouped) {
@@ -1112,7 +1123,9 @@ struct AggregateEstimator {
 			}
 			group_statistics = std::move(ranges);
 		}
-		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions), cursor.order_dependent);
+		const auto validity = cursor.hash ? cursor.hash->group_validity : TupleDataValidityType::CAN_HAVE_NULL_VALUES;
+		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions), cursor.order_dependent,
+		                                                    validity);
 	}
 
 	struct LimitedDistinctProgress : AggregateInputProgress {

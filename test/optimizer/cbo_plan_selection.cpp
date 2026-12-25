@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/engine/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
+#include "duckdb/execution/operator/aggregate/physical_hash_aggregate.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/execution/expression_executor.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
@@ -306,6 +307,47 @@ static PhysicalOperator &InstallFixedQuery(Connection &con, PreparedStatement &p
 	}
 	con.Commit();
 	return *fixed;
+}
+
+TEST_CASE("CBO freezes hash group validity from the selected input", "[cbo][cbo_plan_selection][cbo_group_validity]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE g(i INTEGER, k VARCHAR, n VARCHAR); "
+	    "INSERT INTO g VALUES (1,'alpha extended key','x'),(2,'beta extended key',NULL),(3,'alpha extended key','x')"));
+	auto check = [&](const string &sql, TupleDataValidityType expected) {
+		CAPTURE(sql);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto baseline = con.Query(sql);
+		REQUIRE_NO_FAIL(*baseline);
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		auto prepared = con.Prepare(sql);
+		REQUIRE_FALSE(prepared->HasError());
+		auto &root = InstallFixedQuery(con, *prepared, sql);
+		reference<PhysicalOperator> node = root;
+		while (node.get().type != PhysicalOperatorType::HASH_GROUP_BY) {
+			REQUIRE(node.get().children.size() == 1);
+			node = node.get().children[0].get();
+		}
+		auto &groups = node.get().Cast<PhysicalHashAggregate>().groupings;
+		REQUIRE_FALSE(groups.empty());
+		for (auto &group : groups) {
+			CHECK(group.table_data.group_validity == expected);
+		}
+		auto result = prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Equals(*baseline));
+	};
+	const auto nullable = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
+	const string direct = "SELECT k, count(*) FROM g GROUP BY k ORDER BY k";
+	check(direct, TupleDataValidityType::CANNOT_HAVE_NULL_VALUES);
+	check("SELECT k,n,count(*) FROM g GROUP BY k,n ORDER BY k,n", nullable);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ids AS SELECT i::INTEGER i FROM range(1,5) t(i)"));
+	check("SELECT b.k,count(*) FROM ids a LEFT JOIN g b ON a.i=b.i GROUP BY b.k ORDER BY b.k", nullable);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='grouping_sets'"));
+	check("SELECT k,count(*) FROM g GROUP BY GROUPING SETS ((k),()) ORDER BY k", nullable);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	check(direct, nullable);
 }
 
 TEST_CASE("CBO projects returned rows from a single selected write", "[cbo][cbo_plan_selection][cbo_returning]") {

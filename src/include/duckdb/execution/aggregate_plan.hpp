@@ -1,5 +1,6 @@
 #pragma once
 
+#include "duckdb/common/enums/tuple_data_layout_enums.hpp"
 #include "duckdb/parser/expression_map.hpp"
 #include "duckdb/parser/group_by_node.hpp"
 #include "duckdb/planner/expression/shared_expression_equality.hpp"
@@ -53,8 +54,12 @@ inline bool CanSkipRegularHashAggregateSink(bool has_aggregates, bool has_non_di
 //! Owns prepared aggregate function metadata without mutable execution state.
 class NativeAggregateRecipe {
 public:
-	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, bool order_dependent_p)
-	    : expressions(std::move(expressions_p)), order_dependent(order_dependent_p) {
+	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, bool order_dependent_p,
+	                      TupleDataValidityType group_validity_p)
+	    : expressions(std::move(expressions_p)), order_dependent(order_dependent_p), group_validity(group_validity_p) {
+	}
+	TupleDataValidityType GroupValidity() const {
+		return group_validity;
 	}
 	bool IsOrderDependent() const {
 		return order_dependent;
@@ -70,5 +75,6 @@ public:
 private:
 	vector<unique_ptr<Expression>> expressions;
 	bool order_dependent;
+	TupleDataValidityType group_validity;
 };
 } // namespace duckdb
