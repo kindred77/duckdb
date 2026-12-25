@@ -6,6 +6,7 @@
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
@@ -610,6 +611,27 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 	return visible;
 }
 
+// Aggregate projection evaluates the first grouping key before any other key or argument.
+// A searched CASE starts with its first test on the entire input batch.
+bool IsLeadingGroupOperand(const LogicalOperator &op, const Expression &expr) {
+	if (!CSEGroupCount(op) || expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+		return false;
+	}
+	auto &key = CSERoot(op, 0);
+	if (key.GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+		return false;
+	}
+	auto &choice = key.Cast<BoundCaseExpression>();
+	if (choice.Operand() || choice.CaseChecks().empty()) {
+		return false;
+	}
+	auto &test = *choice.CaseChecks().front().when_expr;
+	auto &args = expr.Cast<BoundFunctionExpression>().GetChildren();
+	return args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+	       BoundComparisonExpression::IsComparison(test) &&
+	       &BoundComparisonExpression::Left(test.Cast<BoundFunctionExpression>()) == &expr;
+}
+
 bool CollectShareableInputs(const Expression &expr, const column_binding_map_t<idx_t> &input_bindings,
                             column_binding_set_t &used, vector<ColumnBinding> &ordered) {
 	switch (expr.GetExpressionClass()) {
@@ -771,7 +793,7 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 		const auto &expr = counts.Resolve(op, counts.collected);
 		column_binding_set_t used;
 		vector<ColumnBinding> ordered;
-		if (expr.CanThrow()) {
+		if (expr.CanThrow() && !IsLeadingGroupOperand(op, expr)) {
 			if (!checked_add) {
 				continue;
 			}

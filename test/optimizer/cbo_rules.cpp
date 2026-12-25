@@ -595,6 +595,30 @@ TEST_CASE("Common expression extraction preserves collation identity", "[cbo][cb
 	con.Rollback();
 }
 
+TEST_CASE("CSE shares a checked first group comparison only when evaluated first",
+          "[cbo][cbo_cse_analysis][cbo_group_first]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto check = [&](string groups, bool share) {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(*) FROM range(10) t(i) GROUP BY " + groups);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate = planner.plan->children[0]->Cast<LogicalAggregate>();
+		auto analysis =
+		    CommonSubExpressionOptimizer::Analyze(aggregate, aggregate.children[0]->GetColumnBindings(), 64, [] {});
+		REQUIRE(analysis);
+		CHECK(analysis->expressions.size() == idx_t(share));
+	};
+	const string key = "CASE WHEN abs(i)=1 THEN 1 WHEN abs(i)=2 THEN 2 ELSE 3 END";
+	check(key, true);
+	check("i, " + key, false);
+	check("CASE WHEN i<0 THEN 0 WHEN abs(i)=1 THEN 1 WHEN abs(i)=2 THEN 2 ELSE 3 END", false);
+	check("TRY(" + key + ")", false);
+	con.Rollback();
+}
+
 TEST_CASE("CSE keeps guarded scalar evaluation inside its expression barrier",
           "[cbo][cbo_cse_identity][cbo_cse_analysis][cbo_cse_barrier]") {
 	const bool shared_outside = GENERATE(false, true);
