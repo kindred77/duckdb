@@ -1958,13 +1958,51 @@ TEST_CASE("CBO aggregate root eligibility is checked per expression before sched
 	con.Rollback();
 }
 
+TEST_CASE("CBO exports same-side filtered states before an inner join", "[cbo][cbo_native_rules][cbo_filtered_state]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	con.BeginTransaction();
+	auto input = BindNativeAggregate(con, "sum(f.v) FILTER (WHERE f.k=1), count(*) FILTER (WHERE f.v>10), "
+	                                      "sum(f.v) FILTER (WHERE f.v<0)");
+	auto &join = input.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+	join.left_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+	input.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 20000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	auto plan =
+	    memo.ExtractLogicalPlan(search.GetCandidateRecords().front().insertion.expression, *input.binder, budget);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 2);
+	auto &rows = result->Collection();
+	auto first = rows.GetValue(0, 0) == Value::INTEGER(1) ? 0 : 1;
+	CHECK(rows.GetValue(1, first) == Value::HUGEINT(60));
+	CHECK(rows.GetValue(1, 1 - first).IsNull());
+	CHECK(rows.GetValue(2, first) == Value::BIGINT(2));
+	CHECK(rows.GetValue(2, 1 - first) == Value::BIGINT(0));
+	CHECK(rows.GetValue(3, 0).IsNull());
+	CHECK(rows.GetValue(3, 1).IsNull());
+	con.Rollback();
+}
+
 TEST_CASE("CBO single-side aggregate pushdown preserves semantic barriers", "[cbo][cbo_native_rules]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	NativeAggregateTables(con);
 	con.BeginTransaction();
-	for (const auto &expression : {"sum(DISTINCT f.v)", "sum(f.v) FILTER (WHERE f.k=1)", "list(f.v ORDER BY f.v)",
-	                               "sum(f.v+random())", "sum(CAST(f.s AS INTEGER))"}) {
+	for (const auto &expression : {"sum(DISTINCT f.v)", "sum(f.v) FILTER (WHERE d.k=1)",
+	                               "sum(f.v) FILTER (WHERE f.k=d.k)", "sum(f.v) FILTER (WHERE CAST(f.s AS INTEGER)>1)",
+	                               "sum(f.v) FILTER (WHERE random()>0.5)", "avg(f.v) FILTER (WHERE f.k=1)",
+	                               "list(f.v ORDER BY f.v)", "sum(f.v+random())", "sum(CAST(f.s AS INTEGER))"}) {
 		INFO(expression);
 		auto input = BindNativeAggregate(con, expression);
 		Optimizer optimizer(*input.binder, *con.context);

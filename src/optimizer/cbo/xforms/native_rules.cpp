@@ -2218,7 +2218,8 @@ static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side)
 	}
 	for (auto &expr : aggr.expressions) {
 		auto &bound = expr->Cast<BoundAggregateExpression>();
-		if (bound.IsDistinct() || bound.GetFilter() || bound.GetOrderBys() || bound.GetChildren().size() > 1 ||
+		if (bound.IsDistinct() || (!single_side && bound.GetFilter()) || bound.GetOrderBys() ||
+		    bound.GetChildren().size() > 1 ||
 		    (!single_side && bound.StateExportMode() != AggregateStateExportMode::NONE)) {
 			return false;
 		}

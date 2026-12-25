@@ -115,7 +115,7 @@
 | 27 | JoinElimination::Optimize；`JOIN_ELIMINATION` | 待逐项迁入和验证 |
 | 28 | JoinOrderOptimizer::Optimize；`JOIN_ORDER` | 待逐项迁入和验证 |
 | 29 | AggregateReuseOptimizer::VisitOperator；`AGGREGATE_REUSE` | 待逐项迁入和验证 |
-| 30 | PartialAggregatePushdown::VisitOperator；`PARTIAL_AGGREGATE_PUSHDOWN` | 待逐项迁入和验证 |
+| 30 | PartialAggregatePushdown::VisitOperator；`PARTIAL_AGGREGATE_PUSHDOWN` | 部分覆盖。CBO 单侧候选复用状态导出与合并，支持内连接同侧 FILTER 的顺序无关整数结果，见 `[cbo_filtered_state]` 和 `[cbo_native_rules]`。双侧 FILTER、外连接 FILTER 和完整原生替换未闭合 |
 | 31 | AggregateFunctionRewriter::RewriteCaseToFilter；`CASE_TO_FILTER_AGGREGATE` | 待逐项迁入和验证 |
 | 32 | RemoveRedundantOrderKeys::Optimize；`REDUNDANT_ORDER_KEYS` | 待逐项迁入和验证 |
 | 33 | UnnestRewriter::Optimize；`UNNEST_REWRITER` | 待逐项迁入和验证 |

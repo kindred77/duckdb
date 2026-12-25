@@ -97,8 +97,9 @@ static void CopyCardinality(LogicalOperator &dst, const LogicalOperator &src) {
 
 //! "allow_exported" accepts an aggregate that already exports its state (e.g. the finest level of a ROLLUP / CUBE
 //! cascade): the one-sided pushdown moves it below the join as it is and combines the states above the join
-static bool IsSupportedAggregate(const BoundAggregateExpression &expr, bool allow_exported = false) {
-	if (expr.IsDistinct() || expr.GetFilter() || expr.GetOrderBys()) {
+static bool IsSupportedAggregate(const BoundAggregateExpression &expr, bool allow_exported = false,
+                                 bool allow_filter = false) {
+	if (expr.IsDistinct() || (!allow_filter && expr.GetFilter()) || expr.GetOrderBys()) {
 		return false;
 	}
 	if (expr.Function().GetName() == "decimal_average") {
@@ -317,26 +318,30 @@ static idx_t CollectLowerSideGroups(TableIndex group_index, const vector<ColumnB
 	return join_key_count;
 }
 
-static bool FindAggregateSide(const LogicalAggregate &aggr, PartialAggregatePushdownInfo &info) {
+static bool FindAggregateSide(const LogicalAggregate &aggr, PartialAggregatePushdownInfo &info, bool allow_filter) {
 	optional_idx aggregate_side;
+	auto same_side = [&](const Expression &input) {
+		idx_t side;
+		if (!GetExpressionSide(input, info.side_bindings, side) ||
+		    (aggregate_side.IsValid() && aggregate_side.GetIndex() != side)) {
+			return false;
+		}
+		aggregate_side = side;
+		return true;
+	};
 	for (auto &expr : aggr.expressions) {
 		if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
 			return false;
 		}
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
-		if (!IsSupportedAggregate(aggregate, true)) {
+		if (!IsSupportedAggregate(aggregate, true, allow_filter)) {
 			return false;
 		}
-		if (aggregate.GetChildren().empty()) {
-			continue;
-		}
-		idx_t side;
-		if (!GetExpressionSide(*aggregate.GetChildren()[0], info.side_bindings, side)) {
+		auto &filter = aggregate.GetFilter();
+		if (filter && (filter->CanThrow() || filter->IsVolatile() || !same_side(*filter))) {
 			return false;
 		}
-		if (!aggregate_side.IsValid()) {
-			aggregate_side = side;
-		} else if (aggregate_side.GetIndex() != side) {
+		if (!aggregate.GetChildren().empty() && !same_side(*aggregate.GetChildren()[0])) {
 			return false;
 		}
 	}
@@ -446,7 +451,7 @@ static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join,
                             bool apply_heuristics) {
 	LogicalJoin::GetTableReferences(*join.children[0], info.side_bindings[0]);
 	LogicalJoin::GetTableReferences(*join.children[1], info.side_bindings[1]);
-	if (!FindAggregateSide(aggr, info)) {
+	if (!FindAggregateSide(aggr, info, !apply_heuristics && join.join_type == JoinType::INNER)) {
 		return false;
 	}
 	if (!JoinPreservesAggregateSide(join, info)) {
@@ -1432,7 +1437,37 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 }
 
 bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<LogicalOperator> &op) {
-	return PrepareCandidate(op) && (TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false));
+	if (!PrepareCandidate(op)) {
+		return false;
+	}
+	auto &aggregates = op->expressions;
+	const bool filtered = std::any_of(aggregates.begin(), aggregates.end(), [](const unique_ptr<Expression> &expr) {
+		return bool(expr->Cast<BoundAggregateExpression>().GetFilter());
+	});
+	if (filtered) {
+		auto &input = *op->children.front();
+		if (input.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return false;
+		}
+		auto &join = input.Cast<LogicalComparisonJoin>();
+		if (join.join_type != JoinType::INNER || join.HasArbitraryConditions()) {
+			return false;
+		}
+		for (auto &expr : aggregates) {
+			auto &aggregate = expr->Cast<BoundAggregateExpression>();
+			if (!expr->GetReturnType().IsIntegral() || aggregate.StateExportMode() != AggregateStateExportMode::NONE ||
+			    aggregate.Function().GetOrderDependent() != AggregateOrderDependent::NOT_ORDER_DEPENDENT) {
+				return false;
+			}
+		}
+		// The aggregate consumes this private join by binding. Rebuild its layout with the exported states.
+		if (join.HasProjectionMap()) {
+			join.left_projection_map.clear();
+			join.right_projection_map.clear();
+			join.ResolveOperatorTypes();
+		}
+	}
+	return TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false);
 }
 
 bool PartialAggregatePushdown::TryGenerateDoubleEagerCandidate(unique_ptr<LogicalOperator> &op) {
