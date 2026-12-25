@@ -438,6 +438,15 @@ enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED };
 
 static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget) {
 	reference<const LogicalOperator> current = plan;
+	optional_ptr<const LogicalMaterializedCTE> producer;
+	if (plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && plan.children.size() == 2) {
+		auto &cte = plan.Cast<LogicalMaterializedCTE>();
+		if (cte.materialize == CTEMaterialize::CTE_MATERIALIZE_ALWAYS || !cte.correlated_columns.empty()) {
+			return OrderedScanSearch::DEFAULT;
+		}
+		producer = cte;
+		current = *plan.children[1];
+	}
 	while (current.get().type == LogicalOperatorType::LOGICAL_PROJECTION && current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
 		current = *current.get().children.front();
@@ -467,6 +476,16 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 	while (true) {
 		budget.RecordMandatoryWork();
 		auto &op = current.get();
+		// A unary consumer can expose the producer scan after single-use inlining.
+		if (producer && op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto &ref = op.Cast<LogicalCTERef>();
+			if (ref.cte_index != producer->table_index || ref.correlated_columns || ref.is_recurring) {
+				return OrderedScanSearch::DEFAULT;
+			}
+			current = *producer->children.front();
+			producer = nullptr;
+			continue;
+		}
 		if (!grouped && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
 		    !op.Cast<LogicalAggregate>().groups.empty()) {
 			grouped = true;
@@ -474,6 +493,9 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 			break;
 		}
 		if (op.children.empty()) {
+			if (producer) {
+				return OrderedScanSearch::DEFAULT;
+			}
 			if (limited && !grouped) {
 				return small ? OrderedScanSearch::SMALL : OrderedScanSearch::STAGED;
 			}
@@ -962,7 +984,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	auto ordered_scan = OrderedScanSearch::DEFAULT;
 	if (!options.stages && policy.enabled && !policy.disabled.count(OptimizerType::TOP_N) &&
 	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION)) {
-		ordered_scan = ClassifyOrderedScan(*plan, budget);
+		if (plan->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    !policy.disabled.count(OptimizerType::CTE_INLINING)) {
+			ordered_scan = ClassifyOrderedScan(*plan, budget);
+		}
 		if (ordered_scan == OrderedScanSearch::SMALL) {
 			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
 		}

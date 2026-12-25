@@ -2189,6 +2189,11 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		filtered = true;
 		topn = false;
 	}
+	SECTION("ordered single CTE reader") {
+		sql = "WITH f AS (SELECT k FROM ordered_keys WHERE k < 1000) SELECT k FROM f ORDER BY k";
+		filtered = true;
+		topn = false;
+	}
 	SECTION("ordered filtered groups") {
 		sql = "SELECT k, count(*) FROM ordered_keys WHERE k < 1000 GROUP BY k ORDER BY k LIMIT 10";
 		filtered = true;
