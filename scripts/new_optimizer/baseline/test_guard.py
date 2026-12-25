@@ -58,3 +58,19 @@ class GuardTest(unittest.TestCase):
         guard.check(dict(self.base, pswpout=6), self.base, 0, isolate_host_swap=True)
         with self.assertRaises(RuntimeError):
             guard.check(dict(self.base, VmSwap=1), self.base, 0, isolate_host_swap=True)
+
+    def test_wait_restarts_the_entire_idle_window(self):
+        changed = dict(self.base, pswpin=8)
+        with patch.object(guard.time, "sleep") as sleep:
+            samples = iter([self.base, changed, changed, changed])
+            self.assertEqual(guard.wait_for_idle(lambda: next(samples), 2, 3), changed)
+            self.assertEqual(sleep.call_count, 3)
+
+    def test_wait_stops_before_submission(self):
+        with patch.object(guard.time, "sleep"):
+            samples = iter([self.base, dict(self.base, pswpout=6), self.base])
+            with self.assertRaisesRegex(RuntimeError, "Swap activity"):
+                guard.wait_for_idle(lambda: next(samples), 2, 2)
+            samples = iter([self.base, dict(self.base, temps={"core": 90000})])
+            with self.assertRaisesRegex(RuntimeError, "temperature"):
+                guard.wait_for_idle(lambda: next(samples), 2, 5)

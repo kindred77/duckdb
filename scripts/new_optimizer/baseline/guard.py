@@ -64,19 +64,40 @@ def check(sample, initial, hot_seconds, *, isolate_host_swap=False):
         raise RuntimeError("Swap activity")
 
 
-def run(root, command, schedule, log, idle=60, direct=False):
+def wait_for_idle(record, idle, wait_limit):
+    first = record()
+    check(first, None, 0)
+    if not wait_limit:
+        if idle:
+            time.sleep(idle)
+            start = record()
+            check(start, None, 0)
+            check(start, first, 0)
+        return first
+    if wait_limit < idle or idle <= 0:
+        raise ValueError("Wait limit must cover the idle period")
+    quiet = 0
+    for _ in range(wait_limit):
+        time.sleep(1)
+        sample = record()
+        check(sample, None, 0)
+        if any(sample[k] != first[k] for k in ("pswpin", "pswpout")):
+            first = sample
+            quiet = 0
+        else:
+            quiet += 1
+            if quiet == idle:
+                return sample
+    raise RuntimeError("Swap activity prevented a full idle period")
+
+
+def run(root, command, schedule, log, idle=60, direct=False, wait_limit=0):
     def record(pid=None):
         sample = snapshot(root, pid)
         print(json.dumps(sample), file=log, flush=True)
         return sample
 
-    first = record()
-    check(first, None, 0)
-    if idle:
-        time.sleep(idle)
-        start = record()
-        check(start, None, 0)
-        check(start, first, 0)
+    first = wait_for_idle(record, idle, wait_limit)
     output = root / "records.tsv"
     with schedule.open("rb") as source, output.open("xb") as out, (
         root / "stderr"
@@ -144,6 +165,12 @@ def main():
         action="store_true",
         help="Isolate incidental host swap to affected direct pairs",
     )
+    parser.add_argument(
+        "--wait-limit",
+        type=int,
+        default=0,
+        help="Maximum one-second samples to wait for 60 swap-free seconds before launch",
+    )
     args = parser.parse_args()
     if args.direct and (
         args.mode != "observe"
@@ -164,7 +191,14 @@ def main():
     with (root / "host.jsonl").open("x") as log:
         print(json.dumps({"command": command}), file=log)
         try:
-            return run(root, command, schedule, log, direct=args.direct)
+            return run(
+                root,
+                command,
+                schedule,
+                log,
+                direct=args.direct,
+                wait_limit=args.wait_limit,
+            )
         except BaseException as exc:
             print(json.dumps({"invalid": repr(exc)}), file=log)
             raise
