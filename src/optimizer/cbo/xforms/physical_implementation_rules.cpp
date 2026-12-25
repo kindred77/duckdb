@@ -1,4 +1,5 @@
 #include "../engine/recursive_probe.hpp"
+#include "duckdb/execution/top_n_bucket.hpp"
 #include "../metadata/cost_metadata.hpp"
 #include "join_rules.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_scope.hpp"
@@ -410,7 +411,7 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 		    const auto &top = op.Cast<LogicalTopN>();
 		    if (arity != 1 || top.orders.size() != 2 || top.types.size() != 2 || top.offset < STANDARD_VECTOR_SIZE ||
 		        !top.limit || top.limit > NumericLimits<idx_t>::Maximum() - top.offset ||
-		        top.orders.front().expression->GetReturnType() != LogicalType::TINYINT ||
+		        !TopNBucket::Supports(top.orders.front().expression->GetReturnType()) ||
 		        top.orders.back().expression->GetReturnType() != LogicalType::INTEGER) {
 			    return false;
 		    }
@@ -423,7 +424,8 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 				    return false;
 			    }
 		    }
-		    return true;
+		    return top.orders.front().expression->Cast<BoundColumnRefExpression>().Binding() !=
+		           top.orders.back().expression->Cast<BoundColumnRefExpression>().Binding();
 	    },
 	    PhysicalOperatorId(native_family::BUCKET_TOP_N));
 	RegisterShapeRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(registry, "TopKeyFilterToTopKeyFilter",

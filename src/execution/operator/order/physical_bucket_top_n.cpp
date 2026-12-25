@@ -1,4 +1,5 @@
 #include "duckdb/execution/operator/order/physical_top_n.hpp"
+#include "duckdb/execution/top_n_bucket.hpp"
 #include "duckdb/common/sorting/sort.hpp"
 #include "duckdb/common/types/column/column_data_collection.hpp"
 #include "duckdb/common/types/column/column_data_scan_states.hpp"
@@ -14,34 +15,47 @@
 namespace duckdb {
 namespace {
 
-// Each TINYINT value and NULL have a separate rank in the requested order.
 struct BucketOrder {
 	explicit BucketOrder(const BoundOrderByNode &key)
 	    : column(key.expression->Cast<BoundReferenceExpression>().Index()),
+	      bucket_count(key.expression->GetReturnType() == LogicalType::TINYINT ? TopNBucket::TINY_COUNT
+	                                                                           : TopNBucket::INTEGER_COUNT),
 	      descending(key.type == OrderType::DESCENDING), nulls_first(key.null_order == OrderByNullType::NULLS_FIRST) {
 	}
 
-	template <class ENTRY>
-	idx_t Rank(const ENTRY &value) const {
-		if (!value.IsValid()) {
-			return nulls_first ? 0 : 256;
+	template <class FUNC>
+	void Visit(const DataChunk &chunk, FUNC callback) const {
+		auto visit = [&](auto &&values) {
+			for (auto value : values) {
+				if (!value.IsValid()) {
+					callback(nulls_first ? idx_t(0) : bucket_count);
+					continue;
+				}
+				const auto rank = TopNBucket::Rank(value.GetValue());
+				callback((descending ? bucket_count - 1 - rank : rank) + idx_t(nulls_first));
+			}
+		};
+		if (bucket_count == TopNBucket::TINY_COUNT) {
+			visit(chunk.data[column].Values<int8_t>());
+		} else {
+			visit(chunk.data[column].Values<int32_t>());
 		}
-		const auto rank = idx_t(int32_t(value.GetValue()) + 128);
-		return (descending ? 255 - rank : rank) + idx_t(nulls_first);
 	}
 
 	const idx_t column;
+	const idx_t bucket_count;
 	const bool descending;
 	const bool nulls_first;
 };
 
 struct BucketSink final : GlobalSinkState {
-	BucketSink(ClientContext &context, const PhysicalTopN &op) : order(op.orders.front()), data(context, op.types) {
+	BucketSink(ClientContext &context, const PhysicalTopN &op)
+	    : order(op.orders.front()), counts(order.bucket_count + 1, 0), data(context, op.types) {
 		data.InitializeAppend(append);
 	}
 
 	BucketOrder order;
-	idx_t counts[257] = {};
+	vector<idx_t> counts;
 	ColumnDataCollection data;
 	ColumnDataAppendState append;
 };
@@ -49,12 +63,12 @@ struct BucketSink final : GlobalSinkState {
 struct BucketSource final : GlobalSourceState {
 	BucketSource(const PhysicalTopN &op, const BucketSink &sink) : skip(op.offset), remaining(op.limit) {
 		// Subtract only whole groups. A page crossing a boundary must sort both endpoints.
-		while (first < 257 && skip >= sink.counts[first]) {
+		while (first < sink.counts.size() && skip >= sink.counts[first]) {
 			skip -= sink.counts[first++];
 		}
 		last = first;
 		idx_t covered = 0;
-		while (last < 257 && covered < skip + remaining) {
+		while (last < sink.counts.size() && covered < skip + remaining) {
 			covered += sink.counts[last++];
 		}
 		if (!covered) {
@@ -76,13 +90,12 @@ struct BucketSource final : GlobalSourceState {
 			context.client.InterruptCheck();
 			idx_t count = 0;
 			idx_t row = 0;
-			for (auto value : chunk.data[sink.order.column].Values<int8_t>()) {
-				const auto rank = sink.order.Rank(value);
+			sink.order.Visit(chunk, [&](idx_t rank) {
 				if (rank >= first && rank < last) {
 					selected.set_index(count++, row);
 				}
 				row++;
-			}
+			});
 			if (count) {
 				chunk.Slice(selected, count);
 				sort->Sink(context, chunk, input);
@@ -125,9 +138,7 @@ public:
 	}
 	SinkResultType Sink(ExecutionContext &, DataChunk &chunk, OperatorSinkInput &input) const override {
 		auto &sink = input.global_state.Cast<BucketSink>();
-		for (auto value : chunk.data[sink.order.column].Values<int8_t>()) {
-			sink.counts[sink.order.Rank(value)]++;
-		}
+		sink.order.Visit(chunk, [&](idx_t rank) { sink.counts[rank]++; });
 		sink.data.Append(sink.append, chunk);
 		return SinkResultType::NEED_MORE_INPUT;
 	}
@@ -190,7 +201,7 @@ public:
 PhysicalOperator &BuildBucketTopN(ClientContext &context, PhysicalPlanGenerator &generator, LogicalTopN &logical,
                                   PhysicalOperator &child) {
 	if (logical.orders.size() != 2 || child.types.size() != 2 || logical.dynamic_filter ||
-	    logical.orders.front().expression->GetReturnType() != LogicalType::TINYINT ||
+	    !TopNBucket::Supports(logical.orders.front().expression->GetReturnType()) ||
 	    logical.orders.back().expression->GetReturnType() != LogicalType::INTEGER) {
 		throw InternalException("Invalid bucket TopN input");
 	}

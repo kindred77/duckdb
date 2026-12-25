@@ -1,4 +1,5 @@
 #include "duckdb/common/no_destructor.hpp"
+#include "duckdb/execution/top_n_bucket.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "../engine/fixed_request.hpp"
 #include "order_cost.hpp"
@@ -191,13 +192,14 @@ public:
 		// Use the geometric mean of uniform and worst-case bucket occupancy for the sort estimate.
 		const auto sort_rows = std::sqrt(rows * selected);
 		LocalCost quote;
-		quote.cpu_work =
-		    input.expression_work + 3 * rows + sort_rows * words * (2 + std::log2(MaxValue(2.0, sort_rows)));
+		quote.cpu_work = input.expression_work + (3 + 2 * (words - 1)) * rows +
+		                 sort_rows * words * (2 + std::log2(MaxValue(2.0, sort_rows)));
 		quote.startup_cpu = quote.cpu_work;
 		quote.write_bytes = input.input_bytes + sort_rows * words * sizeof(uint64_t);
 		quote.read_bytes = input.input_bytes + quote.write_bytes;
 		// Keep space for the entire spillable input and a sort spanning every bucket.
-		quote.state_bytes = rows * (input.inputs[0].width_bytes + words * sizeof(uint64_t)) + 257 * sizeof(idx_t);
+		quote.state_bytes = rows * (input.inputs[0].width_bytes + words * sizeof(uint64_t)) +
+		                    ((words > 1 ? TopNBucket::INTEGER_COUNT : TopNBucket::TINY_COUNT) + 1) * sizeof(idx_t);
 		return quote;
 	}
 };
@@ -219,11 +221,16 @@ bool PriceBucketTopN(const RequestCostInputs &inputs, const LogicalTopN &top, Co
 		return false;
 	}
 	const auto &column = columns.GetColumn(bindings[0] == key ? 0 : 1);
-	if (column.type != LogicalType::TINYINT || !column.statistics || !NumericStats::HasMinMax(*column.statistics)) {
+	if (column.type != top.orders.front().expression->GetReturnType() || !TopNBucket::Supports(column.type) ||
+	    !column.statistics || !NumericStats::HasMinMax(*column.statistics)) {
 		return false;
 	}
-	const auto low = NumericStats::Min(*column.statistics).GetValue<int8_t>();
-	const auto high = NumericStats::Max(*column.statistics).GetValue<int8_t>();
+	auto rank = [&](const Value &value) {
+		return column.type == LogicalType::TINYINT ? TopNBucket::Rank(value.GetValue<int8_t>())
+		                                           : TopNBucket::Rank(value.GetValue<int32_t>());
+	};
+	const auto low = rank(NumericStats::Min(*column.statistics));
+	const auto high = rank(NumericStats::Max(*column.statistics));
 	if (high <= low) {
 		return false;
 	}

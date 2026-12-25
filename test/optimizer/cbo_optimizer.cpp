@@ -778,6 +778,32 @@ TEST_CASE("CBO bucket TopN counts complete leading key groups before paging", "[
 	}
 }
 
+TEST_CASE("CBO bucket TopN sorts colliding integer prefixes across page boundaries", "[cbo][cbo_bucket_topn]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE wide_bucket AS SELECT "
+	                          "CASE i%32 WHEN 0 THEN NULL WHEN 1 THEN -2147483648 WHEN 2 THEN 2147483647 "
+	                          "ELSE (i-65536)*30001 END::INTEGER k, (131072-i)::INTEGER v FROM range(131072) t(i)"));
+	Connection reference(db);
+	REQUIRE_NO_FAIL(reference.Query("SET threads=1; SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (auto order : {"k ASC NULLS FIRST, v DESC", "k DESC NULLS LAST, v ASC"}) {
+		for (idx_t offset : {4090, 30303, 65530, 126970}) {
+			const auto sql =
+			    "SELECT k,v FROM wide_bucket ORDER BY " + string(order) + " LIMIT 3100 OFFSET " + to_string(offset);
+			auto plan = con.Query("EXPLAIN " + sql);
+			REQUIRE_NO_FAIL(*plan);
+			REQUIRE(plan->ToString().find("Bucket") != string::npos);
+			auto expected = reference.Query(sql);
+			auto actual = con.Query(sql);
+			REQUIRE_NO_FAIL(*expected);
+			REQUIRE_NO_FAIL(*actual);
+			string error;
+			REQUIRE(ColumnDataCollection::ResultEquals(expected->Collection(), actual->Collection(), error));
+		}
+	}
+}
+
 TEST_CASE("CBO bucket TopN leaves shallow, parallel and unsupported orderings alone", "[cbo][cbo_bucket_topn]") {
 	DuckDB db(nullptr);
 	Connection con(db);
