@@ -2129,6 +2129,8 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i%10 k FROM range(10000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE wider AS SELECT i%20 k FROM range(10000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE shifted AS SELECT i%20+5 k FROM range(10000) t(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE dim AS SELECT i k, i%2 flag FROM range(10) t(i)"));
 	con.context->RunFunctionInTransaction([&]() {
 		auto estimate = [&](string input) {
@@ -2152,6 +2154,9 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 		CHECK(rows > 0);
 		CHECK(rows < 10000);
 		CHECK(estimate(filtered + " JOIN fact") == rows);
+		CHECK(estimate("wider fact JOIN " + filtered) == rows / 2);
+		CHECK(estimate(filtered + " JOIN wider fact") == rows / 2);
+		CHECK(estimate("shifted fact JOIN " + filtered) == 10000);
 	});
 }
 

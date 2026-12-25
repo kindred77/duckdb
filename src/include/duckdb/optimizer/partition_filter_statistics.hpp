@@ -13,9 +13,12 @@
 #include "duckdb/common/types.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/storage/storage_index.hpp"
+#include <functional>
 
 namespace duckdb {
 
+class CardinalityValue;
+struct ScanStatisticsInput;
 class LogicalGet;
 struct PartitionRowGroup;
 
@@ -28,6 +31,11 @@ public:
 	PartitionFilterStatistics(const Expression &expression, const LogicalGet &get,
 	                          array_ptr<const ProjectionIndex> columns);
 	FilterPropagateResult CheckRows(ClientContext &context, PartitionRowGroup &partition, MinMaxPolicy policy) const;
+
+	//! Estimate surviving rows using all partitions. External enumeration requires an explicit limit.
+	static optional_idx EstimateScanBound(const ScanStatisticsInput &input, ClientContext &context,
+	                                      const CardinalityValue &estimate, idx_t external_limit = 0,
+	                                      const std::function<void()> &checkpoint = {});
 
 private:
 	struct Input {

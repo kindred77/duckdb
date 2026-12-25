@@ -1382,6 +1382,40 @@ TEST_CASE("CBO plain file filter pushdown preserves shared scan identity", "[cbo
 	con.Rollback();
 }
 
+TEST_CASE("CBO bounds multi-column file filters by surviving row groups", "[cbo][cbo_scan_pushdown][cbo_file_bound]") {
+	DuckDB db(nullptr);
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto path = "'" + StringUtil::Replace(TestCreatePath("cbo_file_bound.parquet"), "'", "''") + "'";
+	REQUIRE_NO_FAIL(
+	    con.Query("COPY (SELECT i, i%2=0 flag, CASE WHEN i=0 THEN 100 ELSE 0 END k FROM range(20480) t(i)) TO " + path +
+	              " (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	for (bool disabled : {false, true}) {
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+		}
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con, "SELECT i FROM read_parquet(" + path + ") WHERE k>50 AND flag", binder);
+		CostBasedOptimizer optimizer(*binder, *con.context, CostBasedOptimizerOptions());
+		auto plan = optimizer.Optimize(std::move(logical));
+		reference<PhysicalOperator> current = plan->Root();
+		while (current.get().children.size() == 1) {
+			current = current.get().children[0].get();
+		}
+		REQUIRE(current.get().type == PhysicalOperatorType::TABLE_SCAN);
+		if (disabled) {
+			CHECK(current.get().estimated_cardinality > 2048);
+		} else {
+			CHECK(current.get().estimated_cardinality == 2048);
+		}
+		con.Rollback();
+	}
+}
+
 TEST_CASE("CBO prunes file view payload while preserving filter inputs", "[cbo][cbo_optimizer][cbo_scan_pushdown]") {
 	DuckDB db(nullptr);
 	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {

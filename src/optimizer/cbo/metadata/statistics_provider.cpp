@@ -8,6 +8,8 @@
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/optimizer/join_order/join_predicate.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
@@ -2297,12 +2299,28 @@ static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left
 	    !l->total_domain.CanEstimateCoverage() || !r->total_domain.CanEstimateCoverage()) {
 		return;
 	}
-	// Assume uniform key frequencies only for matching domains and a single estimated row per unfiltered key.
-	auto domain = l->total_domain.distinct_count;
-	if (domain > 0 && domain == r->total_domain.distinct_count && domain < probe.cardinality &&
-	    keys.cardinality == domain * keys.row_retention) {
-		RelationStatisticsHelper::ApplyCardinality(result, probe.cardinality * keys.row_retention);
+	auto &key_column = left_filtered ? *l : *r;
+	auto &probe_column = left_filtered ? *r : *l;
+	auto domain = key_column.total_domain.distinct_count;
+	auto probe_domain = probe_column.total_domain.distinct_count;
+	if (domain <= 0 || domain > probe_domain || probe_domain >= probe.cardinality ||
+	    keys.cardinality != domain * keys.row_retention) {
+		return;
 	}
+	if (domain < probe_domain) {
+		// Use a wider denominator only when both estimates span their full integer ranges.
+		auto &key_stats = *key_column.base_stats;
+		auto &probe_stats = *probe_column.base_stats;
+		auto key_range = RelationStatisticsHelper::NumericStatsDistinctCount(key_stats);
+		auto probe_range = RelationStatisticsHelper::NumericStatsDistinctCount(probe_stats);
+		if (!key_range.IsValid() || !probe_range.IsValid() || key_range.GetIndex() != domain ||
+		    probe_range.GetIndex() != probe_domain || NumericStats::Min(key_stats) < NumericStats::Min(probe_stats) ||
+		    NumericStats::Max(key_stats) > NumericStats::Max(probe_stats)) {
+			return;
+		}
+	}
+	auto selectivity = keys.row_retention * (domain / probe_domain);
+	RelationStatisticsHelper::ApplyCardinality(result, probe.cardinality * selectivity);
 }
 
 static void RefineCrossProductEquality(const Memo &memo, GroupId input, const LogicalOperator &filter,
@@ -2577,6 +2595,19 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			}
 			ScanStatisticsInput input {get, snapshot.GetOutputBindings(), bind_data, scan_table, true};
 			relation = RelationStatisticsHelper::ExtractGetStats(input, context, source_stats, partition_rows);
+			if (!scan_table && !partition && get.table_filters.ColumnFilterCount() > 1 &&
+			    !get.table_filters.HasMultiColumnFilters() && !get.dynamic_filters && !get.extra_info.sample_options &&
+			    relation->cardinality > 1 && get.function.get_partition_stats_bounded && bind_data &&
+			    TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *bind_data) &&
+			    !Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
+				static constexpr idx_t MAX_EXTERNAL_GROUPS = 1024;
+				auto bound = PartitionFilterStatistics::EstimateScanBound(input, context, relation->cardinality,
+				                                                          MAX_EXTERNAL_GROUPS,
+				                                                          [&]() { budget.RecordMandatoryWork(); });
+				if (bound.IsValid() && bound.GetIndex() > 0) {
+					RelationStatisticsHelper::ApplyCardinality(*relation, bound.GetIndex());
+				}
+			}
 		} else {
 			relation = RelationStatisticsHelper::ExtractGetStats(node->Cast<LogicalGet>(), context, source_stats,
 			                                                     partition_rows);

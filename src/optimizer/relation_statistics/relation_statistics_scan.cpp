@@ -760,11 +760,12 @@ static void ApplyDirectFilterDomains(RelationStats &stats, const Expression &exp
 //===--------------------------------------------------------------------===//
 // Zonemap bound
 //===--------------------------------------------------------------------===//
-//! An upper bound on the rows that a scan of a DuckDB table returns: the rows of the row groups whose zonemaps
+//! An upper bound on the rows that a scan returns: the rows of the row groups whose zonemaps
 //! can satisfy every table filter of the scan. A row group that cannot be skipped counts whole.
 //! Returns an invalid index if the bound is not below the estimate that the scan already has.
-static optional_idx ZonemapFilterBound(const ScanStatisticsInput &input, ClientContext &context,
-                                       CardinalityValue estimate) {
+optional_idx PartitionFilterStatistics::EstimateScanBound(const ScanStatisticsInput &input, ClientContext &context,
+                                                          const CardinalityValue &estimate, idx_t external_limit,
+                                                          const std::function<void()> &checkpoint) {
 	//! The work per plan is limited to the row groups of a table of this many row groups (2 billion rows at the
 	//! default row group size). A larger table keeps its estimate: checking only some of its row groups would not
 	//! give a bound, as the row groups that are not checked can hold all of the matching rows
@@ -772,7 +773,9 @@ static optional_idx ZonemapFilterBound(const ScanStatisticsInput &input, ClientC
 
 	auto &get = input.scan;
 	auto table = input.table;
-	if (!table || !table->IsDuckTable() || !get.function.get_partition_stats) {
+	const bool native = table && table->IsDuckTable();
+	if (native ? !get.function.get_partition_stats
+	           : (!external_limit || !get.function.get_partition_stats_bounded || !input.bind_data)) {
 		return optional_idx();
 	}
 	vector<PartitionFilterStatistics> filters;
@@ -785,25 +788,37 @@ static optional_idx ZonemapFilterBound(const ScanStatisticsInput &input, ClientC
 	if (filters.empty()) {
 		return optional_idx();
 	}
-	// the limit is checked before any row group is loaded or collected, and covers the row groups of the table
-	// and the ones that the transaction has added
-	auto &storage = table->Cast<DuckTableEntry>().GetStorage();
-	if (storage.GetRowGroupCountWithoutLoading(context) > ZONEMAP_MAX_ROW_GROUPS) {
-		return optional_idx();
-	}
-
 	GetPartitionStatsInput request(get.function, input.bind_data.get());
-	auto partitions = get.function.get_partition_stats(context, request);
-	if (partitions.empty() || partitions.size() > ZONEMAP_MAX_ROW_GROUPS) {
-		return optional_idx();
+	vector<PartitionStatistics> partitions;
+	if (native) {
+		auto &storage = table->Cast<DuckTableEntry>().GetStorage();
+		if (storage.GetRowGroupCountWithoutLoading(context) > ZONEMAP_MAX_ROW_GROUPS) {
+			return optional_idx();
+		}
+		partitions = get.function.get_partition_stats(context, request);
+		if (partitions.empty() || partitions.size() > ZONEMAP_MAX_ROW_GROUPS) {
+			return optional_idx();
+		}
+	} else {
+		auto bounded = get.function.get_partition_stats_bounded(context, request, external_limit, checkpoint);
+		if (!bounded || bounded->empty() || bounded->size() > external_limit) {
+			return optional_idx();
+		}
+		partitions = std::move(*bounded);
 	}
 	// the rows of the row groups that no filter skips
 	idx_t matching_rows = 0;
 	for (auto &partition : partitions) {
+		if (!native && partition.count_type != CountType::COUNT_EXACT) {
+			return optional_idx();
+		}
 		bool skipped = false;
 		for (auto &filter : filters) {
 			if (!partition.partition_row_group) {
 				break;
+			}
+			if (checkpoint) {
+				checkpoint();
 			}
 			auto pruning = filter.CheckRows(context, *partition.partition_row_group,
 			                                PartitionFilterStatistics::MinMaxPolicy::ALLOW_BOUNDS);
@@ -927,7 +942,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInpu
 		}
 		// an estimate of at most one row cannot be improved
 		if (current_estimate > 1) {
-			auto zonemap_bound = ZonemapFilterBound(input, context, current_estimate);
+			auto zonemap_bound = PartitionFilterStatistics::EstimateScanBound(input, context, current_estimate);
 			if (zonemap_bound.IsValid()) {
 				estimate.Combine({zonemap_bound.GetIndex(), true, zonemap_bound.GetIndex() == 0});
 			}
