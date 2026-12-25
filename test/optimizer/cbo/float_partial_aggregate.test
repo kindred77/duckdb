@@ -1,0 +1,38 @@
+# name: test/optimizer/cbo/float_partial_aggregate.test
+# description: Regrouping floating updates by join key must not change HAVING membership
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+# Every four consecutive inputs cancel exactly and leave two units.
+statement ok
+CREATE TABLE measurements AS
+SELECT CASE i%4 WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE i%4 END k,
+       CASE i%4 WHEN 0 THEN 1e16 WHEN 1 THEN -1e16 ELSE 1.0 END v
+FROM range(200000) t(i)
+
+statement ok
+CREATE TABLE categories AS SELECT i k, i//4 g FROM range(10000) t(i)
+
+statement ok
+SET debug_enable_cbo=true
+
+query I
+SELECT g FROM measurements JOIN categories USING(k) GROUP BY g HAVING avg(v) > 0.55
+----
+
+query IR
+SELECT g, avg(v) FROM measurements JOIN categories USING(k) GROUP BY g
+----
+0	0.5
+
+query II
+EXPLAIN SELECT g,avg(v) FROM measurements JOIN categories USING(k) GROUP BY g
+----
+physical_plan	<!REGEX>:.*combine_aggr.*
+
+query II
+EXPLAIN SELECT g,sum(measurements.k) FROM measurements JOIN categories USING(k) GROUP BY g
+----
+physical_plan	<REGEX>:.*combine_aggr.*
