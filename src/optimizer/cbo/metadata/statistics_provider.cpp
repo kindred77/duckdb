@@ -2670,7 +2670,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			}
 			ScanStatisticsInput input {get, snapshot.GetOutputBindings(), bind_data, scan_table, true};
 			relation = RelationStatisticsHelper::ExtractGetStats(input, context, source_stats, partition_rows);
-			if (!scan_table && !partition && get.table_filters.ColumnFilterCount() > 1 &&
+			if (!scan_table && !partition && get.table_filters.ColumnFilterCount() > 0 &&
 			    !get.table_filters.HasMultiColumnFilters() && !get.dynamic_filters && !get.extra_info.sample_options &&
 			    relation->cardinality > 1 && get.function.get_partition_stats_bounded && bind_data &&
 			    TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *bind_data) &&
