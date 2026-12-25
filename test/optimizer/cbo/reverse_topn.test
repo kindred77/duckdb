@@ -1,0 +1,81 @@
+# name: test/optimizer/cbo/reverse_topn.test
+# description: Exact Parquet counts allow deep offsets to compete from the opposite end
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT i, CASE WHEN i >= 65530 THEN NULL ELSE i END AS k FROM range(65536) t(i))
+TO '{TEST_DIR}/reverse_top.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i LIMIT 3 OFFSET 65531
+----
+physical_plan	<REGEX>:(?s).*Order By.*Top: 3.*Offset: 2.*
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY k NULLS LAST, i DESC LIMIT 3 OFFSET 65531
+----
+65534
+65533
+65532
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i DESC LIMIT 5 OFFSET 65534
+----
+1
+0
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') WHERE i > 1 ORDER BY i LIMIT 3 OFFSET 65531
+----
+65533
+65534
+65535
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i LIMIT 3 OFFSET 65536
+----
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY k DESC NULLS FIRST, i LIMIT 3 OFFSET 65531
+----
+4
+3
+2
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i LIMIT 3 OFFSET 65531
+----
+physical_plan	<REGEX>:(?s).*Offset: 65531.*
+
+statement ok
+SET disabled_optimizers='top_n'
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i LIMIT 3 OFFSET 65531
+----
+physical_plan	<REGEX>:(?s).*Offset: 65531.*
+
+statement ok
+RESET disabled_optimizers
+
+statement ok
+PREPARE tail_page AS SELECT i FROM read_parquet('{TEST_DIR}/reverse_top.parquet') ORDER BY i LIMIT 2 OFFSET 65531
+
+statement ok
+COPY (SELECT i, i AS k FROM range(65532) t(i)) TO '{TEST_DIR}/reverse_top.parquet' (FORMAT parquet)
+
+query I
+EXECUTE tail_page
+----
+65531

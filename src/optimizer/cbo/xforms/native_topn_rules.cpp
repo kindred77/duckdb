@@ -8,9 +8,125 @@
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/operator/logical_top_n.hpp"
 
+#include "duckdb/function/partition_stats.hpp"
+#include "duckdb/main/client_context.hpp"
+#include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+
 #include <limits>
 
 namespace duckdb {
+
+namespace {
+constexpr idx_t MAX_TAIL_PARTITIONS = 1024;
+
+bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
+	if (context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) || context.GetStatistics().HasRecursiveCTE()) {
+		return false;
+	}
+	auto &memo = context.memo;
+	reference<const MemoBinding> current = binding;
+	idx_t columns = 0;
+	for (idx_t depth = 0; depth < 64; depth++) {
+		context.budget.CheckInterrupt();
+		auto id = current.get().expression;
+		if (!id.IsValid() || memo.GetPartitionedSource(id).IsValid() || memo.GetAuxiliarySource(id).IsValid()) {
+			return false;
+		}
+		auto &snapshot = memo.GetOperatorSnapshot(id);
+		auto &op = snapshot.GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			auto &get = op.Cast<LogicalGet>();
+			if (!memo.GetChildGroups(id).empty() || memo.HasMergedScan(id) ||
+			    !get.function.get_partition_stats_bounded || !get.bind_data || get.bind_data->SupportStatementCache() ||
+			    get.GetTable() || get.table_filters.HasMultiColumnFilters() || get.table_filters.ColumnFilterCount() ||
+			    get.dynamic_filters || get.extra_info.sample_options || get.has_pushed_projection || get.at_clause ||
+			    !get.scan_partition_indices.empty() || get.row_group_order_options) {
+				return false;
+			}
+			// Charge the bounded metadata walk before entering the synchronous rewrite.
+			auto pay = [remaining = MAX_TAIL_PARTITIONS](NativeRuleContext &ctx) mutable {
+				while (remaining) {
+					if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
+						return false;
+					}
+					remaining--;
+				}
+				return true;
+			};
+			auto ready = pay(context);
+			if (context.resume_legal) {
+				*context.resume_legal = std::move(pay);
+			}
+			return ready;
+		}
+		if (current.get().children.size() != 1 || snapshot.RequiresSeparateEvaluation()) {
+			return false;
+		}
+		if (depth > 0) {
+			columns += op.expressions.size();
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || columns > 64) {
+				return false;
+			}
+			for (auto &expr : op.expressions) {
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return false;
+				}
+			}
+		}
+		current = current.get().children.front();
+	}
+	return false;
+}
+
+bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+	auto &top = plan->Cast<LogicalTopN>();
+	reference<LogicalOperator> input = *top.children.front();
+	while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		input = *input.get().children.front();
+	}
+	auto &get = input.get().Cast<LogicalGet>();
+	GetPartitionStatsInput stats(get.function, get.bind_data.get());
+	auto partitions = get.function.get_partition_stats_bounded(optimizer.context, stats, MAX_TAIL_PARTITIONS,
+	                                                           [&]() { optimizer.context.InterruptCheck(); });
+	if (!partitions || partitions->size() > MAX_TAIL_PARTITIONS) {
+		return false;
+	}
+	idx_t rows = 0;
+	for (auto &part : *partitions) {
+		if (part.count_type != CountType::COUNT_EXACT || part.count > std::numeric_limits<idx_t>::max() - rows) {
+			return false;
+		}
+		rows += part.count;
+	}
+	if (rows <= top.offset || rows - top.offset > STANDARD_VECTOR_SIZE) {
+		return false;
+	}
+	vector<BoundOrderByNode> reversed;
+	for (auto &key : top.orders) {
+		if (key.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    (key.type != OrderType::ASCENDING && key.type != OrderType::DESCENDING) ||
+		    (key.null_order != OrderByNullType::NULLS_FIRST && key.null_order != OrderByNullType::NULLS_LAST)) {
+			return false;
+		}
+		auto copy = key.Copy();
+		copy.type = key.type == OrderType::ASCENDING ? OrderType::DESCENDING : OrderType::ASCENDING;
+		copy.null_order =
+		    key.null_order == OrderByNullType::NULLS_FIRST ? OrderByNullType::NULLS_LAST : OrderByNullType::NULLS_FIRST;
+		reversed.push_back(std::move(copy));
+	}
+	// [offset, offset + take) becomes [tail - take, tail) in reverse order.
+	const auto tail = rows - top.offset;
+	auto restore = make_uniq<LogicalOrder>(std::move(top.orders));
+	top.orders = std::move(reversed);
+	top.limit = MinValue(top.limit, tail);
+	top.offset = tail - top.limit;
+	restore->children.push_back(std::move(plan));
+	plan = std::move(restore);
+	plan->ResolveOperatorTypes();
+	return true;
+}
+} // namespace
 
 void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
@@ -109,6 +225,20 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		top_key.generate = NativeCandidatePlan::GenerateTopKey;
 		registry.RegisterBuiltin(std::move(top_key));
 	}
+	NativeRuleDefinition reverse;
+	reverse.name = "reverse_top_n";
+	reverse.option = OptimizerType::TOP_N;
+	reverse.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	reverse.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N,
+	                                                     {MemoPattern::CreatePartitionInputPattern()});
+	reverse.root_predicate = [](const LogicalOperator &op) {
+		auto &top = op.Cast<LogicalTopN>();
+		return top.limit && top.offset > STANDARD_VECTOR_SIZE && !top.unpruned_offset.IsValid() &&
+		       !top.warn_unordered_offset && !top.dynamic_filter && !top.orders.empty() && top.orders.size() <= 64;
+	};
+	reverse.legal = CanReverseTopN;
+	reverse.generate = CreateFrozenFragmentGenerator(ReverseTopN, 64, 64);
+	registry.RegisterBuiltin(std::move(reverse));
 }
 
 void RegisterNativeLimitRules(NativeRuleRegistry &registry) {

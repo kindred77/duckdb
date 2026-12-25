@@ -145,13 +145,13 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	    "SecureViewToSecureView",
 	    "UnnestToUnnest",
 	    "ExpressionGetToRuntimeValues",
+	    "reverse_top_n",
 	};
 	static_assert(sizeof(names) / sizeof(names[0]) == idx_t(TransformId::BUILTIN_COUNT), "Incomplete transform names");
-	const auto boundary = idx_t(TransformId::GET_TO_SCAN);
-	const auto begin = kind == TransformKind::EXPLORE ? 0 : boundary;
-	const auto end = kind == TransformKind::EXPLORE ? boundary : idx_t(TransformId::BUILTIN_COUNT);
-	for (idx_t i = begin; i < end; i++) {
-		if (names[i] && name == names[i]) {
+	for (idx_t i = 0; i < idx_t(TransformId::BUILTIN_COUNT); i++) {
+		const bool implementation =
+		    i >= idx_t(TransformId::GET_TO_SCAN) && i <= idx_t(TransformId::EXPRESSION_GET_TO_RUNTIME_VALUES);
+		if (implementation == (kind == TransformKind::IMPLEMENT) && names[i] && name == names[i]) {
 			return TransformId(i);
 		}
 	}
@@ -229,6 +229,7 @@ TransformSet LogicalCandidates(LogicalOperatorType root) {
 		result.Include(TransformId::ORDER_TO_ORDER);
 		break;
 	case LogicalOperatorType::LOGICAL_TOP_N:
+		result.Include(TransformId::REVERSE_TOP_N);
 		result.Include(TransformId::GROUP_BY_TOP_KEY);
 		result.Include(TransformId::LATE_FETCH_TOP_N);
 		result.Include(TransformId::TOP_NTO_TOP_N);
