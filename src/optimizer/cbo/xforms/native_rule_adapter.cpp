@@ -70,38 +70,44 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	return true;
 }
 
-void NormalizeUnmatchedLeftJoin(LogicalOperator &plan, SearchBudget &budget) {
+bool PrepareLeftJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 	reference<LogicalOperator> current = plan;
 	while (current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
 		current = *current.get().children.front();
 	}
 	if (current.get().type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		return;
+		return false;
 	}
 	auto &join = current.get().Cast<LogicalComparisonJoin>();
 	if (join.join_type != JoinType::LEFT || join.children.size() != 2) {
-		return;
+		return false;
 	}
 	auto &right = join.children[1];
 	if (right->type != LogicalOperatorType::LOGICAL_GET || !right->children.empty() || right->HasSideEffects() ||
 	    right->HasVolatileExpressions() || right->Cast<LogicalGet>().table_filters.HasFilters()) {
-		return;
+		return false;
 	}
 	bool unmatched = false;
+	bool needs_bounds = false;
 	for (auto &condition : join.conditions) {
 		budget.RecordMandatoryWork();
 		if (condition.IsComparison()) {
 			if (condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 			    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-				return;
+				return false;
 			}
 			continue;
 		}
 		auto &expr = condition.GetJoinExpression();
+		if (expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL && !expr.CanThrow() && !expr.IsVolatile() &&
+		    !expr.HasParameter()) {
+			needs_bounds = true;
+			continue;
+		}
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
 		    expr.GetReturnType() != LogicalType::BOOLEAN) {
-			return;
+			return false;
 		}
 		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
 		unmatched |= value.IsNull() || !BooleanValue::Get(value);
@@ -111,6 +117,8 @@ void NormalizeUnmatchedLeftJoin(LogicalOperator &plan, SearchBudget &budget) {
 		right = make_uniq<LogicalEmptyResult>(std::move(right));
 		right->ResolveOperatorTypes();
 	}
+	return !unmatched && needs_bounds && join.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
+	       join.children[0]->children.empty();
 }
 
 optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {
@@ -167,6 +175,24 @@ bool IsScalarScanAggregate(const LogicalOperator &root, SearchBudget &budget) {
 		current = *op.children.front();
 	}
 	return aggregate && current.get().type == LogicalOperatorType::LOGICAL_GET;
+}
+
+bool HasDisjunctiveScan(const LogicalOperator &root, SearchBudget &budget) {
+	reference<const LogicalOperator> current = root;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		auto &op = current.get();
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+			auto &child = *op.children.front();
+			return child.type == LogicalOperatorType::LOGICAL_GET && child.children.empty();
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
+		    op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			break;
+		}
+		current = *op.children.front();
+	}
+	return false;
 }
 
 bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, SearchBudget &budget) {
@@ -368,6 +394,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_outer_join = false;
 	bool has_single_join = false;
 	bool has_single_filter = false;
+	bool has_disjunction = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
 	reference_set_t<TableCatalogEntry> grouped_inputs;
@@ -412,6 +439,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					has_volatile_join_filter |= expr->IsVolatile();
 				}
 			}
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.expressions.size() == 1) {
+			has_disjunction |= op.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
 		}
 		if (auto input = InputBelowFilter(op, budget)) {
 			has_single_filter |= input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
@@ -694,7 +724,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		budget.CheckInterrupt();
 	}
 	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) && !plan->CTEContainsDML()) {
-		NormalizeUnmatchedLeftJoin(*plan, budget);
+		needs_statistics |= PrepareLeftJoinStatistics(*plan, budget);
 	}
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
@@ -722,8 +752,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                           !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
 	                           IsScalarScanAggregate(*plan, budget) && ReserveInputPass(budget, nodes);
 	// A redundant filter can be the last reference to the reader's original column.
-	const bool propagate = copy_owner || normalize || needs_statistics || simplify_case || !views.empty() ||
-	                       eliminate_window || fuse_window;
+	const bool simplify_filter = has_disjunction && HasDisjunctiveScan(*plan, budget);
+	const bool propagate = copy_owner || normalize || simplify_filter || needs_statistics || simplify_case ||
+	                       !views.empty() || eliminate_window || fuse_window;
 	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
 	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {

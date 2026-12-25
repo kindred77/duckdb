@@ -1,0 +1,64 @@
+# name: test/optimizer/cbo/predicate_statistics.test
+# description: Simplify impossible disjuncts and nonmatching left join residuals using exact bounds
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE facts AS SELECT i, i%5 AS unused_key FROM range(10000) t(i)
+
+statement ok
+CREATE TABLE dim AS SELECT i AS j FROM range(100) t(i)
+
+query II
+EXPLAIN SELECT count(*) FROM facts WHERE i<10 OR unused_key>20
+----
+physical_plan	<!REGEX>:(?s).*unused_key.*
+
+query I
+SELECT count(*) FROM facts WHERE i<10 OR unused_key>20
+----
+10
+
+statement ok
+COPY facts TO '{TEST_DIR}/predicate_facts.parquet' (FORMAT parquet)
+
+statement ok
+COPY dim TO '{TEST_DIR}/predicate_dim.parquet' (FORMAT parquet)
+
+statement ok
+CREATE VIEW pf AS SELECT * FROM read_parquet('{TEST_DIR}/predicate_facts.parquet')
+
+statement ok
+CREATE VIEW pd AS SELECT * FROM read_parquet('{TEST_DIR}/predicate_dim.parquet')
+
+query II
+EXPLAIN SELECT i,j FROM pf LEFT JOIN pd ON i=j AND i=-1 WHERE i BETWEEN 1 AND 3
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query II rowsort
+SELECT i,j FROM pf LEFT JOIN pd ON i=j AND i=-1 WHERE i BETWEEN 1 AND 3
+----
+1	NULL
+2	NULL
+3	NULL
+
+statement ok
+INSERT INTO facts VALUES (NULL,21),(11,NULL),(-1,4)
+
+query I
+SELECT count(*) FROM facts WHERE i<10 OR unused_key>20
+----
+12
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+query II
+EXPLAIN SELECT count(*) FROM facts WHERE i<10 OR unused_key>50
+----
+physical_plan	<REGEX>:(?s).*unused_key.*
