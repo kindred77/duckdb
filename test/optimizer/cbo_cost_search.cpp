@@ -90,6 +90,29 @@ TEST_CASE("CBO TopN cost accounts for offset heap state and blocking startup", "
 	REQUIRE_THROWS(model.GetLowerBound(topn, resources));
 }
 
+TEST_CASE("CBO TopN charges retained payload and external key copies during combine",
+          "[cbo][cbo_topn][cbo_heap_copy]") {
+	NativeCostModel model;
+	CostInput input;
+	input.operation = CostOperation::TOP_N;
+	input.output = CostRows(5);
+	input.retained_rows = 100;
+	auto price = [&](idx_t width, idx_t key) {
+		input.inputs = {CostRows(10000, width)};
+		input.sort_key_bytes = key;
+		auto cost = model.Estimate(input, CostResources(), {CostEstimate()});
+		CHECK(model.GetLowerBound(input, CostResources()).total <= cost.total);
+		return cost;
+	};
+	auto narrow = price(8, 8);
+	auto wide = price(24, 8);
+	CHECK(wide.cpu_work > narrow.cpu_work);
+	CHECK(wide.write_bytes - narrow.write_bytes == 100 * 16);
+	auto external = price(24, 32);
+	CHECK(external.write_bytes == 100 * (24 + 32));
+	CHECK(external.startup == external.total);
+}
+
 TEST_CASE("CBO TopN charges fewer heap updates after the first boundary", "[cbo][cbo_topn][cbo_heap_boundary]") {
 	NativeCostModel model;
 	CostInput input;

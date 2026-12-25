@@ -654,10 +654,15 @@ cbo::LocalCost cbo::OrderingCostModel::Estimate(const LocalCostInput &input) con
 		const auto finalize = MultiplyCost(retained, comparisons);
 		const auto combine = MultiplyCost(retained, comparisons);
 		cpu = AddCost(cpu, AddCost(combine, MultiplyCost(2, finalize)));
-		quote.startup_cpu = cpu;
-		// The local heap remains live while Combine copies entries and payload into the global heap.
+		// Combine gathers the surviving payload and copies non-inline keys into the global heap.
 		const auto external_key = input.sort_key_bytes > string_t::INLINE_LENGTH ? input.sort_key_bytes : 0;
-		const auto entry_bytes = AddCost(input.inputs[0].width_bytes, AddCost(sizeof(TopNEntry), external_key));
+		const auto copied_width = AddCost(input.inputs[0].width_bytes, external_key);
+		write_bytes = MultiplyCost(retained, copied_width);
+		read_bytes = AddCost(read_bytes, write_bytes);
+		cpu = AddCost(cpu, MultiplyCost(retained, std::ceil(copied_width / sizeof(uint64_t))));
+		quote.startup_cpu = cpu;
+		// The local heap remains live while the global heap is built.
+		const auto entry_bytes = AddCost(copied_width, sizeof(TopNEntry));
 		quote.state_bytes = MultiplyCost(MultiplyCost(2, retained), entry_bytes);
 	} else if (operation == CostOperation::TOP_KEY_FILTER) {
 		const auto words = MaxValue(1.0, std::ceil(input.sort_key_bytes / double(sizeof(uint64_t))));
