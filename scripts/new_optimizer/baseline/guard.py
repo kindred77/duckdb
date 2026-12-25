@@ -64,6 +64,23 @@ def check(sample, initial, hot_seconds, *, isolate_host_swap=False):
         raise RuntimeError("Swap activity")
 
 
+def bounded_reads(first, sample):
+    pages = sample["pswpin"] - first["pswpin"]
+    return (
+        sample["pswpout"] == first["pswpout"]
+        and 0 <= pages * os.sysconf("SC_PAGE_SIZE") <= 256 * 1024
+        and sample["pressure_us"] == first["pressure_us"]
+    )
+
+
+def background_read(first, sample, consecutive):
+    return (
+        0 < consecutive < 3
+        and sample.get("VmSwap") == 0
+        and bounded_reads(first, sample)
+    )
+
+
 def wait_for_idle(record, idle, wait_limit, *, idle_reads=False):
     if idle_reads and not wait_limit:
         wait_limit = idle
@@ -79,17 +96,17 @@ def wait_for_idle(record, idle, wait_limit, *, idle_reads=False):
     if wait_limit < idle or idle <= 0:
         raise ValueError("Wait limit must cover the idle period")
     # Track the whole pre-launch window. Never carry its allowance into execution.
-    read_limit = 256 * 1024 // os.sysconf("SC_PAGE_SIZE") if idle_reads else 0
     quiet = 0
     for _ in range(wait_limit):
         time.sleep(1)
         sample = record()
         check(sample, None, 0)
-        if (
-            sample["pswpout"] != first["pswpout"]
-            or not 0 <= sample["pswpin"] - first["pswpin"] <= read_limit
-            or (idle_reads and sample["pressure_us"] != first["pressure_us"])
-        ):
+        stable = (
+            bounded_reads(first, sample)
+            if idle_reads
+            else all(sample[k] == first[k] for k in ("pswpin", "pswpout"))
+        )
+        if not stable:
             first = sample
             quiet = 0
         else:
@@ -109,10 +126,11 @@ def run(
     wait_limit=0,
     *,
     idle_reads=False,
+    diagnostic_reads=False,
 ):
     def record(pid=None):
         sample = snapshot(root, pid)
-        if idle_reads and pid is None:
+        if diagnostic_reads or (idle_reads and pid is None):
             some = Path("/proc/pressure/memory").read_text().splitlines()[0]
             sample["pressure_us"] = int(some.split("total=")[1])
         print(json.dumps(sample), file=log, flush=True)
@@ -143,7 +161,18 @@ def run(
                 current = output.stat().st_size
                 pages = sum(sample[k] - previous[k] for k in ("pswpin", "pswpout"))
                 swap_samples = swap_samples + 1 if pages else 0
-                if direct and pages:
+                tolerated = diagnostic_reads and background_read(
+                    first, sample, swap_samples
+                )
+                if tolerated:
+                    print(
+                        json.dumps(
+                            {"background_read_bytes": [before, current], "pages": pages}
+                        ),
+                        file=log,
+                        flush=True,
+                    )
+                elif direct and pages:
                     # Conservatively invalidate every pair overlapping this sampling interval.
                     print(
                         json.dumps({"invalid_bytes": [before, current]}),
@@ -156,7 +185,12 @@ def run(
                         or sample["SwapFree"] < 1024**2
                     ):
                         raise RuntimeError("Sustained host swap activity")
-                check(sample, first, now - hot if hot else 0, isolate_host_swap=direct)
+                check(
+                    sample,
+                    previous,
+                    now - hot if hot else 0,
+                    isolate_host_swap=direct or tolerated,
+                )
                 previous, before = sample, offset
                 if current != size:
                     size, progress = current, now
@@ -197,6 +231,11 @@ def main():
         action="store_true",
         help="Allow up to 256 KiB of host swap-ins during preflight only, with no memory stalls or swap-outs",
     )
+    parser.add_argument(
+        "--diagnostic-reads",
+        action="store_true",
+        help="Diagnostic batches only: log isolated host swap-ins up to 256 KiB total during execution",
+    )
     args = parser.parse_args()
     if args.direct and (
         args.mode != "observe"
@@ -215,7 +254,16 @@ def main():
         for p in (args.driver, args.yihudb, root / "tmp", args.extension)
     ] + [args.mode]
     with (root / "host.jsonl").open("x") as log:
-        print(json.dumps({"command": command, "idle_reads": args.idle_reads}), file=log)
+        print(
+            json.dumps(
+                {
+                    "command": command,
+                    "idle_reads": args.idle_reads,
+                    "diagnostic_reads": args.diagnostic_reads,
+                }
+            ),
+            file=log,
+        )
         try:
             return run(
                 root,
@@ -225,6 +273,7 @@ def main():
                 direct=args.direct,
                 wait_limit=args.wait_limit,
                 idle_reads=args.idle_reads,
+                diagnostic_reads=args.diagnostic_reads,
             )
         except BaseException as exc:
             print(json.dumps({"invalid": repr(exc)}), file=log)

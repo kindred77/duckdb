@@ -95,3 +95,59 @@ class GuardTest(unittest.TestCase):
                     guard.wait_for_idle(lambda: next(samples), 2, 2, idle_reads=True)
             with self.assertRaisesRegex(RuntimeError, "Swap activity"):
                 guard.check(dict(end, pswpin=72), end, 0)
+
+    def test_diagnostic_reads_require_quiet_host_and_unswapped_child(self):
+        start = dict(self.base, pressure_us=12)
+        sample = dict(start, VmSwap=0, pswpin=71)
+        with patch.object(guard.os, "sysconf", return_value=4096):
+            self.assertTrue(guard.background_read(start, sample, 2))
+            self.assertFalse(guard.background_read(start, sample, 3))
+            for update in (
+                dict(pswpin=72),
+                dict(pswpout=6),
+                dict(pressure_us=13),
+                dict(VmSwap=4),
+            ):
+                self.assertFalse(
+                    guard.background_read(start, dict(sample, **update), 1)
+                )
+            self.assertFalse(guard.background_read(start, dict(start, pswpin=8), 1))
+
+    def test_diagnostic_batch_logs_reads_and_still_aborts_on_sustained_activity(self):
+        for reads, abort in (([1, 1], False), ([1, 2, 3], True)):
+            with self.subTest(reads=reads), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                schedule = root / "schedule"
+                schedule.touch()
+                samples = [self.base.copy()] + [
+                    dict(self.base, pswpin=7 + n, VmSwap=0) for n in reads
+                ]
+                log = io.StringIO()
+                with patch.object(guard, "snapshot", side_effect=samples), patch.object(
+                    guard.subprocess, "Popen"
+                ) as launch, patch.object(
+                    Path, "read_text", return_value="some total=12"
+                ):
+                    child = launch.return_value
+                    child.poll.side_effect = [None] * len(reads) + (
+                        [None] if abort else [0, 0]
+                    )
+                    child.returncode = 0
+                    if abort:
+                        with self.assertRaisesRegex(RuntimeError, "Swap activity"):
+                            guard.run(
+                                root, [], schedule, log, idle=0, diagnostic_reads=True
+                            )
+                        child.kill.assert_called_once()
+                    else:
+                        self.assertEqual(
+                            guard.run(
+                                root, [], schedule, log, idle=0, diagnostic_reads=True
+                            ),
+                            0,
+                        )
+                        child.kill.assert_not_called()
+                    self.assertEqual(
+                        log.getvalue().count('"background_read_bytes"'),
+                        2 if abort else 1,
+                    )
