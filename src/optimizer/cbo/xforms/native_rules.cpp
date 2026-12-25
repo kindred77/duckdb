@@ -16,6 +16,8 @@
 #include "duckdb/optimizer/duplicate_eliminated_domain/domain_expression.hpp"
 #include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
+#include "duckdb/planner/operator/logical_any_join.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/optimizer/cbo/search/binding_prefix_index.hpp"
@@ -1473,6 +1475,15 @@ NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
 	return rule;
 }
 
+static bool IsUnconditionalInnerJoin(const LogicalAnyJoin &join) {
+	if (join.join_type != JoinType::INNER || !join.condition ||
+	    join.condition->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+		return false;
+	}
+	const auto &value = join.condition->Cast<BoundConstantExpression>().GetValue();
+	return value.type() == LogicalType::BOOLEAN && !value.IsNull() && BooleanValue::Get(value);
+}
+
 static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression, bool check_child_join = true) {
 	bool scan = false;
 	bool derived = false;
@@ -1486,6 +1497,9 @@ static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression, b
 			return true;
 		}
 		scan |= type == LogicalOperatorType::LOGICAL_GET;
+		if (check_child_join && type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
+			derived |= IsUnconditionalInnerJoin(memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalAnyJoin>());
+		}
 		// A single opaque leaf also prevents enumeration of the enclosing three-way join.
 		if (check_child_join && type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 		    memo.GetOperatorSnapshot(id).GetOperator().Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
