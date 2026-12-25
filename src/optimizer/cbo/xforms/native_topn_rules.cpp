@@ -90,7 +90,7 @@ bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
 void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<PartitionStatistics> &parts) {
 	auto &order = top.orders.front();
 	auto &type = order.expression->GetReturnType();
-	if (parts.size() < 2 || !type.IsIntegral() || type.HasAlias()) {
+	if (parts.size() < 2 || (!type.IsIntegral() && type.id() != LogicalTypeId::DATE) || type.HasAlias()) {
 		return;
 	}
 	auto binding = order.expression->Cast<BoundColumnRefExpression>().Binding();
