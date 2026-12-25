@@ -235,6 +235,7 @@ struct InputRuleEligibility {
 	bool has_mark = false;
 	bool grouped_join_graph = false;
 	bool grouped_inner_join = false;
+	bool conditional_join = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_scalar_outer_join = false;
 	bool multi_branch_distinct = false;
@@ -327,6 +328,21 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				eligible->grouped_inner_join = true;
 				for (auto &child : op.children.front()->children) {
 					eligible->grouped_join_graph |= inner_join(*child);
+				}
+				// Normalization leaves these CASE arguments intact for partial aggregation.
+				auto &inputs = op.children.front()->children;
+				if (eligible->grouped_aggregates == 1 && inputs.size() == 2 &&
+				    inputs[0]->type == LogicalOperatorType::LOGICAL_GET &&
+				    inputs[1]->type == LogicalOperatorType::LOGICAL_GET &&
+				    !op.Cast<LogicalAggregate>().preserve_input_order) {
+					for (auto &expression : op.expressions) {
+						context.InterruptCheck();
+						auto &args = expression->Cast<BoundAggregateExpression>().GetChildren();
+						if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+							eligible->conditional_join = true;
+							break;
+						}
+					}
 				}
 			}
 		}
@@ -1152,7 +1168,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
 	const bool grouped_cte = grouped_chain && incumbent && !grouped_graph && !filtered && !range_split &&
 	                         !sort_threshold && !build_threshold;
-	const bool bounded_expansion = range_split || sort_threshold || distinct_split || grouped_cte || build_threshold;
+	const bool conditional_join = default_search && !reuse && !expanding && partial && eligible.conditional_join &&
+	                              eligible.grouped_aggregates == 1 && !eligible.multi_branch_distinct && !filtered &&
+	                              !range_split && !sort_threshold && !build_threshold &&
+	                              !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE);
+	const bool bounded_expansion =
+	    range_split || sort_threshold || distinct_split || grouped_cte || build_threshold || conditional_join;
 	if (reuse || expanding || filtered || bounded_expansion) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
@@ -1166,7 +1187,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 					early_rules.emplace_back(i);
 				}
 			}
-		} else if (reuse || expanding) {
+		} else if (reuse || expanding || conditional_join) {
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {
 				early_rules.emplace_back(i);
 			}

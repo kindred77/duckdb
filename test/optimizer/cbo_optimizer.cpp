@@ -4057,6 +4057,41 @@ TEST_CASE("CBO reserves hash sink startup memory before admitting partial aggreg
 	con.Commit();
 }
 
+TEST_CASE("CBO prices conditional aggregates before expanding the join", "[cbo][cbo_case_pricing]") {
+	const bool prune = GENERATE(false, true);
+	const bool disabled = GENERATE(false, true);
+	const bool nested = GENERATE(false, true);
+	CAPTURE(prune, disabled, nested);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE dim AS SELECT i, (i%4)::INTEGER region FROM range(1000) t(i);"
+	              "CREATE TABLE fact AS SELECT i%1000 k, i::INTEGER v FROM range(200000) t(i); ANALYZE"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='case_to_filter_aggregate'"));
+	}
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	const string sql =
+	    "SELECT region, sum(CASE WHEN v>10 THEN 1 ELSE 0 END) s FROM dim JOIN fact ON i=k GROUP BY region";
+	auto plan = BindOptimizerQuery(
+	    con, nested ? "SELECT region,max(s) FROM (" + sql + ") q GROUP BY region" : sql + " ORDER BY s", binder);
+	CostBasedOptimizerOptions options;
+	options.enable_pruning = prune;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(plan));
+	const auto &info = optimizer.GetInfo();
+	REQUIRE(info.stages.size() == (disabled || nested ? 3 : 4));
+	CHECK(info.stages.back().outcome == SearchOutcome::COMPLETED);
+	if (!disabled && !nested) {
+		CHECK(info.stages[1].best_cost < info.incumbent_cost);
+		CHECK(info.selected_cost <= info.stages[1].best_cost);
+	}
+	CHECK(info.optional_work < options.optional_work_limit);
+	CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO reserves pricing work for a grouped two-way join", "[cbo][cbo_grouped_join_pricing]") {
 	const bool prune = GENERATE(false, true);
 	DuckDB db(nullptr);
