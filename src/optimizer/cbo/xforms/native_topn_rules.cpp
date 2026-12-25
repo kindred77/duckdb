@@ -13,6 +13,12 @@
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 
+#include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+
 #include <limits>
 
 namespace duckdb {
@@ -45,7 +51,7 @@ bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
 				return false;
 			}
 			// Charge the bounded metadata walk before entering the synchronous rewrite.
-			auto pay = [remaining = MAX_TAIL_PARTITIONS](NativeRuleContext &ctx) mutable {
+			auto pay = [remaining = 2 * MAX_TAIL_PARTITIONS](NativeRuleContext &ctx) mutable {
 				while (remaining) {
 					if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return false;
@@ -77,6 +83,65 @@ bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
 		current = current.get().children.front();
 	}
 	return false;
+}
+
+// A single non-null partition with K rows certifies a conservative boundary for the first K.
+// Inclusive comparisons preserve ties on the leading key, irrespective of secondary keys.
+void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<PartitionStatistics> &parts) {
+	auto &order = top.orders.front();
+	auto &type = order.expression->GetReturnType();
+	if (parts.size() < 2 || !type.IsIntegral() || type.HasAlias()) {
+		return;
+	}
+	auto binding = order.expression->Cast<BoundColumnRefExpression>().Binding();
+	reference<unique_ptr<LogicalOperator>> slot = top.children.front();
+	while (slot.get()->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto &project = slot.get()->Cast<LogicalProjection>();
+		auto index = binding.column_index.GetIndex();
+		if (project.table_index != binding.table_index || index >= project.expressions.size()) {
+			return;
+		}
+		binding = project.expressions[index]->Cast<BoundColumnRefExpression>().Binding();
+		slot = project.children.front();
+	}
+	auto &scan = slot.get()->Cast<LogicalGet>();
+	StorageIndex storage;
+	if (scan.table_index != binding.table_index || binding.column_index.GetIndex() >= scan.GetColumnIds().size() ||
+	    !scan.TryGetStorageIndex(scan.GetColumnIndex(binding), storage)) {
+		return;
+	}
+	const bool ascending = order.type == OrderType::ASCENDING;
+	Value bound, opposite;
+	for (auto &part : parts) {
+		context.InterruptCheck();
+		auto &group = part.partition_row_group;
+		if (!group || group->HasPendingWrites()) {
+			return;
+		}
+		auto stats = group->GetColumnStatistics(storage);
+		if (!stats || stats->GetType() != type || stats->CanHaveNull() ||
+		    stats->GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(*stats)) {
+			return;
+		}
+		auto lower = NumericStats::Min(*stats);
+		auto upper = NumericStats::Max(*stats);
+		if (part.count >= top.limit + top.offset && (bound.IsNull() || (ascending ? upper < bound : lower > bound))) {
+			bound = ascending ? upper : lower;
+		}
+		if (opposite.IsNull() || (ascending ? lower > opposite : upper < opposite)) {
+			opposite = ascending ? lower : upper;
+		}
+	}
+	// Require proof that the predicate excludes at least one whole partition.
+	if (bound.IsNull() || !(ascending ? bound < opposite : bound > opposite)) {
+		return;
+	}
+	auto comparison =
+	    ascending ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
+	auto filter = make_uniq<LogicalFilter>(BoundComparisonExpression::Create(
+	    comparison, make_uniq<BoundColumnRefExpression>(type, binding), make_uniq<BoundConstantExpression>(bound)));
+	filter->children.push_back(std::move(slot.get()));
+	slot.get() = std::move(filter);
 }
 
 bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
@@ -121,6 +186,7 @@ bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 	top.orders = std::move(reversed);
 	top.limit = MinValue(top.limit, tail);
 	top.offset = tail - top.limit;
+	BoundTopNInput(optimizer.context, top, *partitions);
 	restore->children.push_back(std::move(plan));
 	plan = std::move(restore);
 	plan->ResolveOperatorTypes();
