@@ -2097,6 +2097,81 @@ static void DeriveExtremumDomains(const LogicalAggregate &aggregate, const Relat
 	}
 }
 
+// Combining global column domains invents pairs across disjoint row groups.
+static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId input,
+                             const vector<ColumnBinding> &bindings, const LogicalAggregate &aggregate,
+                             RelationStats &relation, vector<CardinalityValue> &set_rows, SearchBudget &budget) {
+	if (aggregate.groups.size() < 2 || aggregate.groups.size() > 8 || aggregate.grouping_sets.size() > 1 ||
+	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().size() != aggregate.groups.size()) ||
+	    Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
+		return;
+	}
+	auto source = memo.GetRepresentativeExpressionId(input);
+	auto &snapshot = memo.GetOperatorSnapshot(source);
+	if (memo.GetExpressionGroup(source) != input || snapshot.GetOutputBindings() != bindings) {
+		return;
+	}
+	optional_ptr<const LogicalProjection> project;
+	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		project = snapshot.GetOperator().Cast<LogicalProjection>();
+		if (memo.GetChildGroups(source).size() != 1) {
+			return;
+		}
+		auto child = memo.GetChildGroups(source).front();
+		source = memo.GetRepresentativeExpressionId(child);
+		if (memo.GetExpressionGroup(source) != child ||
+		    memo.GetOperatorSnapshot(source).GetOutputBindings() != snapshot.GetChildOutputBindings().front()) {
+			return;
+		}
+	}
+	auto &scan = memo.GetOperatorSnapshot(source).GetOperator();
+	if (scan.type != LogicalOperatorType::LOGICAL_GET || !memo.GetChildGroups(source).empty()) {
+		return;
+	}
+	auto &get = scan.Cast<LogicalGet>();
+	if (!get.bind_data || !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
+		return;
+	}
+	vector<idx_t> indices;
+	for (auto &key : aggregate.groups) {
+		budget.RecordMandatoryWork();
+		if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key->Cast<BoundColumnRefExpression>().Depth()) {
+			return;
+		}
+		auto binding = key->Cast<BoundColumnRefExpression>().Binding();
+		if (project) {
+			auto index = binding.column_index.GetIndex();
+			if (binding.table_index != project->table_index || index >= project->expressions.size()) {
+				return;
+			}
+			auto &expr = project->expressions[index];
+			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    expr->Cast<BoundColumnRefExpression>().Depth()) {
+				return;
+			}
+			binding = expr->Cast<BoundColumnRefExpression>().Binding();
+		}
+		if (binding.table_index != get.table_index || binding.column_index.GetIndex() >= get.GetColumnIds().size()) {
+			return;
+		}
+		auto &column = get.GetColumnIndex(binding);
+		if (!column.HasPrimaryIndex() || column.HasChildren() || IsVirtualColumn(column.GetPrimaryIndex())) {
+			return;
+		}
+		indices.push_back(column.GetPrimaryIndex());
+	}
+	auto data = get.bind_data->Copy();
+	auto upper = TableFunctionMultiFileWrapper::DistinctUpperBound(context, get.function, *data, indices,
+	                                                               [&]() { budget.RecordMandatoryWork(); });
+	if (upper.IsValid() && upper.GetIndex() && relation.cardinality > upper.GetIndex()) {
+		RelationStatisticsHelper::ApplyCardinality(relation, upper.GetIndex());
+		if (set_rows.size() == 1) {
+			set_rows.front() = relation.cardinality;
+		}
+	}
+}
+
 static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
 	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
 	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
@@ -2623,7 +2698,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					continue;
 				}
 				auto upper = TableFunctionMultiFileWrapper::DistinctUpperBound(
-				    context, get.function, *bind_data, id.GetPrimaryIndex(), [&]() { budget.RecordMandatoryWork(); });
+				    context, get.function, *bind_data, {id.GetPrimaryIndex()}, [&]() { budget.RecordMandatoryWork(); });
 				if (upper.IsValid() && domain.distinct_count > upper.GetIndex()) {
 					domain = DistinctCount(upper.GetIndex(), DistinctCountSource::COMBINED);
 				}
@@ -2641,6 +2716,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		                                                             &result.grouping_set_rows, group_key_nullable);
 		if (relation) {
 			RefineCaseGroups(aggregate, *relation, budget);
+			if (!partition) {
+				RefineScanGroups(context, memo, groups.front(), snapshot.GetChildOutputBindings().front(), aggregate,
+				                 *relation, result.grouping_set_rows, budget);
+			}
 			DeriveExtremumDomains(aggregate, children[0].relation, *relation, budget);
 		}
 		for (auto &metadata : aggregate.group_stats) {
