@@ -54,3 +54,41 @@ query II
 EXPLAIN SELECT i FROM ranked ORDER BY i DESC LIMIT 3
 ----
 physical_plan	<!REGEX>:(?s).*i >= 63488.*
+
+statement ok
+RESET disabled_optimizers
+
+statement ok
+COPY (SELECT i, IF(i % 2048 = 0 AND i < 63488, 1, 0) AS flag,
+             IF(i % 2048 = 0 AND i < 63488, 'urgent delivery', 'a') AS note FROM range(65536) t(i))
+TO '{TEST_DIR}/filtered_top.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW sparse AS SELECT * FROM read_parquet('{TEST_DIR}/filtered_top.parquet')
+
+query II
+EXPLAIN SELECT i FROM sparse WHERE flag > 0 ORDER BY i DESC LIMIT 2 OFFSET 1
+----
+physical_plan	<REGEX>:(?s).*i >= 57344.*
+
+query I
+SELECT i FROM sparse WHERE contains(note, 'urgent') ORDER BY i DESC LIMIT 2 OFFSET 1
+----
+59392
+57344
+
+query II
+EXPLAIN SELECT i FROM sparse WHERE contains(note, 'urgent') ORDER BY i DESC LIMIT 2 OFFSET 1
+----
+physical_plan	<REGEX>:(?s).*i >= 57344.*
+
+query I
+SELECT i FROM sparse WHERE flag > 0 ORDER BY i DESC LIMIT 2 OFFSET 30
+----
+0
+
+query I
+SELECT i FROM sparse WHERE flag > 0 AND i < 3000 ORDER BY i DESC LIMIT 2
+----
+2048
+0

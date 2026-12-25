@@ -20,6 +20,12 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/storage/storage_info.hpp"
 
+#include "duckdb/function/scalar/string_common.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/storage/statistics/string_stats.hpp"
+
+#include <algorithm>
 #include <limits>
 
 namespace duckdb {
@@ -32,6 +38,7 @@ bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
 		return false;
 	}
 	auto &memo = context.memo;
+	auto &top = memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalTopN>();
 	reference<const MemoBinding> current = binding;
 	idx_t columns = 0;
 	for (idx_t depth = 0; depth < 64; depth++) {
@@ -46,13 +53,17 @@ bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
 			auto &get = op.Cast<LogicalGet>();
 			if (!memo.GetChildGroups(id).empty() || memo.HasMergedScan(id) ||
 			    !get.function.get_partition_stats_bounded || !get.bind_data || get.bind_data->SupportStatementCache() ||
-			    get.GetTable() || get.table_filters.HasMultiColumnFilters() || get.table_filters.ColumnFilterCount() ||
+			    get.GetTable() || get.table_filters.HasMultiColumnFilters() ||
+			    get.table_filters.ColumnFilterCount() > 1 ||
+			    (get.table_filters.ColumnFilterCount() &&
+			     (top.offset > STANDARD_VECTOR_SIZE || top.limit + top.offset > MAX_TOPN_PARTITIONS)) ||
 			    get.dynamic_filters || get.extra_info.sample_options || get.has_pushed_projection || get.at_clause ||
 			    !get.scan_partition_indices.empty() || get.row_group_order_options) {
 				return false;
 			}
 			// Charge the bounded metadata walk before entering the synchronous rewrite.
-			auto pay = [remaining = 2 * MAX_TOPN_PARTITIONS](NativeRuleContext &ctx) mutable {
+			auto pay = [remaining = (2 + 2 * get.table_filters.ColumnFilterCount()) *
+			                        MAX_TOPN_PARTITIONS](NativeRuleContext &ctx) mutable {
 				while (remaining) {
 					if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return false;
@@ -86,7 +97,64 @@ bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
 	return false;
 }
 
-// A single non-null partition with K rows certifies a conservative boundary for the first K.
+// An attained filter maximum can certify one qualifying row, never the entire group.
+struct TopNWitness {
+	StorageIndex column;
+	Value constant;
+
+	bool Bind(const Expression &expr) {
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
+			return false;
+		}
+		auto &fn = expr.Cast<BoundFunctionExpression>();
+		auto &args = fn.GetChildren();
+		if (args.size() != 2 || args[0]->GetExpressionClass() != ExpressionClass::BOUND_REF ||
+		    args[0]->Cast<BoundReferenceExpression>().Index() != 0 ||
+		    args[1]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT || expr.CanThrow() || expr.IsVolatile()) {
+			return false;
+		}
+		constant = args[1]->Cast<BoundConstantExpression>().GetValue();
+		auto &type = args[0]->GetReturnType();
+		if (constant.IsNull() || type.HasAlias() || type != constant.type()) {
+			return false;
+		}
+		if (type != LogicalType::VARCHAR) {
+			return (type.IsNumeric() || type.id() == LogicalTypeId::DATE) &&
+			       expr.GetExpressionType() == ExpressionType::COMPARE_GREATERTHAN &&
+			       BoundComparisonExpression::IsComparison(expr);
+		}
+		if (fn.BindInfo() || fn.Function().GetName() != "contains" || StringValue::Get(constant).size() > 256) {
+			return false;
+		}
+		using Callback = void (*)(DataChunk &, ExpressionState &, Vector &);
+		auto callback = fn.Function().GetFunctionCallback();
+		auto builtin = GetStringContains().GetFunctionCallback();
+		auto actual = callback.target<Callback>();
+		auto expected = builtin.target<Callback>();
+		return actual && expected && *actual == *expected;
+	}
+
+	bool Matches(PartitionRowGroup &group) const {
+		if (!group.MinMaxIsExact(column)) {
+			return false;
+		}
+		auto stats = group.GetColumnStatistics(column);
+		if (!stats || stats->GetType() != constant.type() || !stats->CanHaveNoNull()) {
+			return false;
+		}
+		if (constant.type() == LogicalType::VARCHAR) {
+			if (StringStats::GetMaxType(*stats) != StringStatsType::EXACT_STATS) {
+				return false;
+			}
+			auto maximum = StringStats::Max(*stats);
+			return maximum.size() <= 4096 &&
+			       FindStrInStr(string_t(maximum), string_t(StringValue::Get(constant))) != DConstants::INVALID_INDEX;
+		}
+		return stats->GetStatsType() == StatisticsType::NUMERIC_STATS && NumericStats::HasMinMax(*stats) &&
+		       NumericStats::Max(*stats) > constant;
+	}
+};
+
 // Inclusive comparisons preserve ties on the leading key, irrespective of secondary keys.
 bool BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<PartitionStatistics> &parts) {
 	auto &order = top.orders.front();
@@ -112,6 +180,18 @@ bool BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 		return false;
 	}
 	const bool ascending = order.type == OrderType::ASCENDING;
+	const auto required = top.limit + top.offset;
+	const bool filtered = scan.table_filters.ColumnFilterCount() != 0;
+	TopNWitness witness;
+	for (auto &entry : scan.table_filters.ColumnFilters()) {
+		auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "BoundTopNInput");
+		if (required > parts.size() || entry.GetIndex() == binding.column_index ||
+		    !scan.TryGetStorageIndex(scan.GetColumnIndex(entry.GetIndex()), witness.column) ||
+		    !witness.Bind(*filter.expr)) {
+			return false;
+		}
+	}
+	vector<Value> witnesses;
 	Value bound, opposite;
 	for (auto &part : parts) {
 		context.InterruptCheck();
@@ -126,12 +206,26 @@ bool BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 		}
 		auto lower = NumericStats::Min(*stats);
 		auto upper = NumericStats::Max(*stats);
-		if (part.count >= top.limit + top.offset && (bound.IsNull() || (ascending ? upper < bound : lower > bound))) {
+		if (filtered) {
+			if (part.count && witness.Matches(*group)) {
+				witnesses.push_back(ascending ? upper : lower);
+			}
+		} else if (part.count >= required && (bound.IsNull() || (ascending ? upper < bound : lower > bound))) {
 			bound = ascending ? upper : lower;
 		}
 		if (opposite.IsNull() || (ascending ? lower > opposite : upper < opposite)) {
 			opposite = ascending ? lower : upper;
 		}
+	}
+	// The qualifying row may be anywhere in its group. Use the Kth best worst-case key.
+	if (filtered) {
+		if (witnesses.size() < required) {
+			return false;
+		}
+		auto kth = witnesses.begin() + (required - 1);
+		std::nth_element(witnesses.begin(), kth, witnesses.end(),
+		                 [ascending](const Value &a, const Value &b) { return ascending ? a < b : a > b; });
+		bound = *kth;
 	}
 	// Require proof that the predicate excludes at least one whole partition.
 	if (bound.IsNull() || !(ascending ? bound < opposite : bound > opposite)) {
