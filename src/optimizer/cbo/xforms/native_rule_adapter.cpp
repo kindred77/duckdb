@@ -6,6 +6,8 @@
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/window_fusion.hpp"
 #include "duckdb/optimizer/scalar_fn_pushdown.hpp"
@@ -66,6 +68,49 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 		}
 	}
 	return true;
+}
+
+void NormalizeUnmatchedLeftJoin(LogicalOperator &plan, SearchBudget &budget) {
+	reference<LogicalOperator> current = plan;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		current = *current.get().children.front();
+	}
+	if (current.get().type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return;
+	}
+	auto &join = current.get().Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::LEFT || join.children.size() != 2) {
+		return;
+	}
+	auto &right = join.children[1];
+	if (right->type != LogicalOperatorType::LOGICAL_GET || !right->children.empty() || right->HasSideEffects() ||
+	    right->HasVolatileExpressions() || right->Cast<LogicalGet>().table_filters.HasFilters()) {
+		return;
+	}
+	bool unmatched = false;
+	for (auto &condition : join.conditions) {
+		budget.RecordMandatoryWork();
+		if (condition.IsComparison()) {
+			if (condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return;
+			}
+			continue;
+		}
+		auto &expr = condition.GetJoinExpression();
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    expr.GetReturnType() != LogicalType::BOOLEAN) {
+			return;
+		}
+		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
+		unmatched |= value.IsNull() || !BooleanValue::Get(value);
+	}
+	if (unmatched) {
+		// Keep the join and its bindings for NULL extension of every preserved row.
+		right = make_uniq<LogicalEmptyResult>(std::move(right));
+		right->ResolveOperatorTypes();
+	}
 }
 
 optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {
@@ -647,6 +692,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		// Pruning alone can change a UNION ALL layout before the prepared input check.
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
+	}
+	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) && !plan->CTEContainsDML()) {
+		NormalizeUnmatchedLeftJoin(*plan, budget);
 	}
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
