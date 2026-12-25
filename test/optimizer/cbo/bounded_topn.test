@@ -1,0 +1,56 @@
+# name: test/optimizer/cbo/bounded_topn.test
+# description: Derive a necessary leading key bound without reversing a shallow TopN
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT i, i // 3 AS k, nullif(i, 1) AS n FROM range(65536) t(i))
+TO '{TEST_DIR}/bounded_top.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW ranked AS SELECT * FROM read_parquet('{TEST_DIR}/bounded_top.parquet')
+
+query II
+EXPLAIN SELECT i FROM ranked ORDER BY i DESC LIMIT 3
+----
+physical_plan	<REGEX>:(?s).*Filters:.*i >= 63488.*
+
+query I
+SELECT i FROM ranked ORDER BY i DESC LIMIT 3 OFFSET 1
+----
+65534
+65533
+65532
+
+query I
+SELECT i FROM ranked ORDER BY k DESC, i LIMIT 2 OFFSET 2046
+----
+63491
+63486
+
+query I
+SELECT i FROM ranked WHERE i < 40 ORDER BY i DESC LIMIT 2
+----
+39
+38
+
+query I
+SELECT i FROM ranked ORDER BY n DESC NULLS FIRST LIMIT 2
+----
+1
+65535
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+query II
+EXPLAIN SELECT i FROM ranked ORDER BY i DESC LIMIT 3
+----
+physical_plan	<!REGEX>:(?s).*i >= 63488.*

@@ -18,15 +18,16 @@
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/storage/storage_info.hpp"
 
 #include <limits>
 
 namespace duckdb {
 
 namespace {
-constexpr idx_t MAX_TAIL_PARTITIONS = 1024;
+constexpr idx_t MAX_TOPN_PARTITIONS = 1024;
 
-bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
+bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
 	if (context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) || context.GetStatistics().HasRecursiveCTE()) {
 		return false;
 	}
@@ -51,7 +52,7 @@ bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
 				return false;
 			}
 			// Charge the bounded metadata walk before entering the synchronous rewrite.
-			auto pay = [remaining = 2 * MAX_TAIL_PARTITIONS](NativeRuleContext &ctx) mutable {
+			auto pay = [remaining = 2 * MAX_TOPN_PARTITIONS](NativeRuleContext &ctx) mutable {
 				while (remaining) {
 					if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
 						return false;
@@ -87,11 +88,11 @@ bool CanReverseTopN(const MemoBinding &binding, NativeRuleContext &context) {
 
 // A single non-null partition with K rows certifies a conservative boundary for the first K.
 // Inclusive comparisons preserve ties on the leading key, irrespective of secondary keys.
-void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<PartitionStatistics> &parts) {
+bool BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<PartitionStatistics> &parts) {
 	auto &order = top.orders.front();
 	auto &type = order.expression->GetReturnType();
 	if (parts.size() < 2 || (!type.IsIntegral() && type.id() != LogicalTypeId::DATE) || type.HasAlias()) {
-		return;
+		return false;
 	}
 	auto binding = order.expression->Cast<BoundColumnRefExpression>().Binding();
 	reference<unique_ptr<LogicalOperator>> slot = top.children.front();
@@ -99,7 +100,7 @@ void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 		auto &project = slot.get()->Cast<LogicalProjection>();
 		auto index = binding.column_index.GetIndex();
 		if (project.table_index != binding.table_index || index >= project.expressions.size()) {
-			return;
+			return false;
 		}
 		binding = project.expressions[index]->Cast<BoundColumnRefExpression>().Binding();
 		slot = project.children.front();
@@ -108,7 +109,7 @@ void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 	StorageIndex storage;
 	if (scan.table_index != binding.table_index || binding.column_index.GetIndex() >= scan.GetColumnIds().size() ||
 	    !scan.TryGetStorageIndex(scan.GetColumnIndex(binding), storage)) {
-		return;
+		return false;
 	}
 	const bool ascending = order.type == OrderType::ASCENDING;
 	Value bound, opposite;
@@ -116,12 +117,12 @@ void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 		context.InterruptCheck();
 		auto &group = part.partition_row_group;
 		if (!group || group->HasPendingWrites()) {
-			return;
+			return false;
 		}
 		auto stats = group->GetColumnStatistics(storage);
 		if (!stats || stats->GetType() != type || stats->CanHaveNull() ||
 		    stats->GetStatsType() != StatisticsType::NUMERIC_STATS || !NumericStats::HasMinMax(*stats)) {
-			return;
+			return false;
 		}
 		auto lower = NumericStats::Min(*stats);
 		auto upper = NumericStats::Max(*stats);
@@ -134,7 +135,7 @@ void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 	}
 	// Require proof that the predicate excludes at least one whole partition.
 	if (bound.IsNull() || !(ascending ? bound < opposite : bound > opposite)) {
-		return;
+		return false;
 	}
 	auto comparison =
 	    ascending ? ExpressionType::COMPARE_LESSTHANOREQUALTO : ExpressionType::COMPARE_GREATERTHANOREQUALTO;
@@ -142,9 +143,22 @@ void BoundTopNInput(ClientContext &context, LogicalTopN &top, const vector<Parti
 	    comparison, make_uniq<BoundColumnRefExpression>(type, binding), make_uniq<BoundConstantExpression>(bound)));
 	filter->children.push_back(std::move(slot.get()));
 	slot.get() = std::move(filter);
+	return true;
 }
 
-bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+template <bool reverse>
+bool MatchesPartitionTopN(const LogicalOperator &op) {
+	auto &top = op.Cast<LogicalTopN>();
+	if (!top.limit || top.unpruned_offset.IsValid() || top.warn_unordered_offset || top.dynamic_filter ||
+	    top.orders.empty() || top.orders.size() > 64) {
+		return false;
+	}
+	return reverse ? top.offset > STANDARD_VECTOR_SIZE
+	               : top.offset <= STANDARD_VECTOR_SIZE && top.limit <= DEFAULT_ROW_GROUP_SIZE - top.offset;
+}
+
+template <bool reverse>
+bool RewritePartitionTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 	auto &top = plan->Cast<LogicalTopN>();
 	reference<LogicalOperator> input = *top.children.front();
 	while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
@@ -152,9 +166,9 @@ bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 	}
 	auto &get = input.get().Cast<LogicalGet>();
 	GetPartitionStatsInput stats(get.function, get.bind_data.get());
-	auto partitions = get.function.get_partition_stats_bounded(optimizer.context, stats, MAX_TAIL_PARTITIONS,
+	auto partitions = get.function.get_partition_stats_bounded(optimizer.context, stats, MAX_TOPN_PARTITIONS,
 	                                                           [&]() { optimizer.context.InterruptCheck(); });
-	if (!partitions || partitions->size() > MAX_TAIL_PARTITIONS) {
+	if (!partitions || partitions->size() > MAX_TOPN_PARTITIONS) {
 		return false;
 	}
 	idx_t rows = 0;
@@ -164,16 +178,25 @@ bool ReverseTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 		}
 		rows += part.count;
 	}
-	if (rows <= top.offset || rows - top.offset > STANDARD_VECTOR_SIZE) {
-		return false;
-	}
-	vector<BoundOrderByNode> reversed;
 	for (auto &key : top.orders) {
 		if (key.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 		    (key.type != OrderType::ASCENDING && key.type != OrderType::DESCENDING) ||
 		    (key.null_order != OrderByNullType::NULLS_FIRST && key.null_order != OrderByNullType::NULLS_LAST)) {
 			return false;
 		}
+	}
+	if (!reverse) {
+		if (!BoundTopNInput(optimizer.context, top, *partitions)) {
+			return false;
+		}
+		plan->ResolveOperatorTypes();
+		return true;
+	}
+	if (rows <= top.offset || rows - top.offset > STANDARD_VECTOR_SIZE) {
+		return false;
+	}
+	vector<BoundOrderByNode> reversed;
+	for (auto &key : top.orders) {
 		auto copy = key.Copy();
 		copy.type = key.type == OrderType::ASCENDING ? OrderType::DESCENDING : OrderType::ASCENDING;
 		copy.null_order =
@@ -291,20 +314,19 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		top_key.generate = NativeCandidatePlan::GenerateTopKey;
 		registry.RegisterBuiltin(std::move(top_key));
 	}
-	NativeRuleDefinition reverse;
-	reverse.name = "reverse_top_n";
-	reverse.option = OptimizerType::TOP_N;
-	reverse.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
-	reverse.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N,
-	                                                     {MemoPattern::CreatePartitionInputPattern()});
-	reverse.root_predicate = [](const LogicalOperator &op) {
-		auto &top = op.Cast<LogicalTopN>();
-		return top.limit && top.offset > STANDARD_VECTOR_SIZE && !top.unpruned_offset.IsValid() &&
-		       !top.warn_unordered_offset && !top.dynamic_filter && !top.orders.empty() && top.orders.size() <= 64;
-	};
-	reverse.legal = CanReverseTopN;
-	reverse.generate = CreateFrozenFragmentGenerator(ReverseTopN, 64, 64);
-	registry.RegisterBuiltin(std::move(reverse));
+	for (bool reverse : {false, true}) {
+		NativeRuleDefinition partition;
+		partition.name = reverse ? "reverse_top_n" : "bound_top_n";
+		partition.option = OptimizerType::TOP_N;
+		partition.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+		partition.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N,
+		                                                       {MemoPattern::CreatePartitionInputPattern()});
+		partition.root_predicate = reverse ? MatchesPartitionTopN<true> : MatchesPartitionTopN<false>;
+		partition.legal = CanBoundTopN;
+		partition.generate =
+		    CreateFrozenFragmentGenerator(reverse ? RewritePartitionTopN<true> : RewritePartitionTopN<false>, 64, 64);
+		registry.RegisterBuiltin(std::move(partition));
+	}
 }
 
 void RegisterNativeLimitRules(NativeRuleRegistry &registry) {

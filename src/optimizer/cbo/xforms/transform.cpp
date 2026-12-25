@@ -146,6 +146,7 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	    "UnnestToUnnest",
 	    "ExpressionGetToRuntimeValues",
 	    "reverse_top_n",
+	    "bound_top_n",
 	};
 	static_assert(sizeof(names) / sizeof(names[0]) == idx_t(TransformId::BUILTIN_COUNT), "Incomplete transform names");
 	for (idx_t i = 0; i < idx_t(TransformId::BUILTIN_COUNT); i++) {
@@ -230,6 +231,7 @@ TransformSet LogicalCandidates(LogicalOperatorType root) {
 		break;
 	case LogicalOperatorType::LOGICAL_TOP_N:
 		result.Include(TransformId::REVERSE_TOP_N);
+		result.Include(TransformId::BOUND_TOP_N);
 		result.Include(TransformId::GROUP_BY_TOP_KEY);
 		result.Include(TransformId::LATE_FETCH_TOP_N);
 		result.Include(TransformId::TOP_NTO_TOP_N);
