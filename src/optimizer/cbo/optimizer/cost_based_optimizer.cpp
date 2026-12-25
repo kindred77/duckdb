@@ -586,22 +586,58 @@ static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBud
 	return root.cost.total - local;
 }
 
-static optional<double> DominantConsumerSort(const CostContext &root, SearchBudget &budget) {
+static const CostContext &CTEConsumer(const CostContext &root, vector<reference<const CostContext>> &producers,
+                                      SearchBudget &budget) {
 	reference<const CostContext> current = root;
-	idx_t producers = 0;
 	while (current.get().input.operation == CostOperation::CTE && current.get().children.size() == 2) {
 		budget.RecordMandatoryWork();
+		producers.emplace_back(*current.get().children.front());
 		current = *current.get().children.back();
-		producers++;
 		while (current.get().input.operation == CostOperation::PASS_THROUGH && current.get().children.size() == 1) {
 			budget.RecordMandatoryWork();
 			current = *current.get().children.front();
 		}
 	}
-	if (producers < 2 || current.get().input.operation != CostOperation::LIMIT || current.get().children.size() != 1) {
+	return current.get();
+}
+
+static optional<double> ProducerBuildThreshold(const CostContext &root, const Memo &memo, SearchBudget &budget,
+                                               vector<reference<const CostContext>> &pending) {
+	double savings = 0;
+	while (!pending.empty()) {
+		auto &node = pending.back().get();
+		pending.pop_back();
+		budget.RecordMandatoryWork();
+		for (auto &child : node.children) {
+			pending.emplace_back(*child);
+		}
+		if (node.input.operation != CostOperation::HASH_JOIN || node.children.size() != 2 ||
+		    node.cost.build_rows <= node.cost.probe_rows || node.children[0]->input.output.has_unknown_rows ||
+		    node.children[1]->input.output.has_unknown_rows) {
+			continue;
+		}
+		auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
+		    memo.GetOperatorSnapshot(node.children[0]->expression).GetOperator().type ==
+		        LogicalOperatorType::LOGICAL_CTE_REF &&
+		    memo.GetOperatorSnapshot(node.children[1]->expression).GetOperator().type ==
+		        LogicalOperatorType::LOGICAL_GET) {
+			// Require the whole plan to save one pass over the excess build rows.
+			savings += (node.cost.build_rows - node.cost.probe_rows) / node.cost.threads;
+		}
+	}
+	if (savings >= root.cost.total || root.cost.total - savings >= root.cost.total) {
 		return nullopt;
 	}
-	auto &sort = *current.get().children.front();
+	return root.cost.total - savings;
+}
+
+static optional<double> DominantConsumerSort(const CostContext &root, const CostContext &consumer) {
+	if (consumer.input.operation != CostOperation::LIMIT || consumer.children.size() != 1) {
+		return nullopt;
+	}
+	auto &sort = *consumer.children.front();
 	if (sort.input.operation != CostOperation::SORT) {
 		return nullopt;
 	}
@@ -1088,23 +1124,35 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    default_search && eligible.filtered_aggregate_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
 	const bool range_split = default_search && ordered_scan == OrderedScanSearch::STAGED;
 	optional<double> sort_threshold;
-	if (default_search && incumbent && !reuse && !expanding && !filtered && !range_split &&
-	    !policy.disabled.count(OptimizerType::TOP_N)) {
-		sort_threshold = DominantConsumerSort(*incumbent, budget);
+	optional<double> build_threshold;
+	if (default_search && incumbent && !reuse && !expanding && !range_split &&
+	    incumbent->input.operation == CostOperation::CTE) {
+		vector<reference<const CostContext>> producers;
+		auto &consumer = CTEConsumer(*incumbent, producers, budget);
+		if (producers.size() >= 2) {
+			if (!filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
+				sort_threshold = DominantConsumerSort(*incumbent, consumer);
+			}
+			if (!sort_threshold && !distinct_split && !statistics.HasRecursiveCTE() &&
+			    !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) {
+				build_threshold = ProducerBuildThreshold(*incumbent, memo, budget, producers);
+			}
+		}
 	}
 	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
-	const bool grouped_cte =
-	    grouped_chain && incumbent && !grouped_graph && !filtered && !range_split && !sort_threshold;
-	const bool bounded_expansion = range_split || sort_threshold || distinct_split || grouped_cte;
+	const bool grouped_cte = grouped_chain && incumbent && !grouped_graph && !filtered && !range_split &&
+	                         !sort_threshold && !build_threshold;
+	const bool bounded_expansion = range_split || sort_threshold || distinct_split || grouped_cte || build_threshold;
 	if (reuse || expanding || filtered || bounded_expansion) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
-		optional<double> threshold = sort_threshold;
-		if (!distinct_split && (range_split || sort_threshold)) {
+		optional<double> threshold = build_threshold ? build_threshold : sort_threshold;
+		if (!distinct_split && (range_split || threshold)) {
+			auto option = build_threshold ? OptimizerType::BUILD_SIDE_PROBE_SIDE : OptimizerType::TOP_N;
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (sort_threshold ? (rule.option && *rule.option == OptimizerType::TOP_N)
-				                   : (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION)) {
+				if (threshold ? (rule.option && *rule.option == option)
+				              : (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION)) {
 					early_rules.emplace_back(i);
 				}
 			}
@@ -1130,7 +1178,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				}
 			}
 		}
-		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8, threshold};
+		stages[1] = {SearchStageId(1), std::move(early_rules), build_threshold ? remaining / 2 : remaining / 8,
+		             threshold};
 		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
 		stages.push_back({SearchStageId(2), nullopt,
 		                  bounded_expansion ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});

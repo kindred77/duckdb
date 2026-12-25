@@ -1473,7 +1473,9 @@ NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
 	return rule;
 }
 
-static bool HasBoundedJoinInput(const Memo &memo, GroupExpressionId expression) {
+static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression) {
+	bool scan = false;
+	bool derived = false;
 	for (auto child : memo.GetChildGroups(expression)) {
 		auto id = memo.TryGetOriginalRepresentativeExpressionId(child);
 		if (!id.IsValid()) {
@@ -1483,8 +1485,19 @@ static bool HasBoundedJoinInput(const Memo &memo, GroupExpressionId expression) 
 		if (type == LogicalOperatorType::LOGICAL_LIMIT || type == LogicalOperatorType::LOGICAL_TOP_N) {
 			return true;
 		}
+		scan |= type == LogicalOperatorType::LOGICAL_GET;
+		// A derived table can retain its output projection above the aggregate.
+		if (type == LogicalOperatorType::LOGICAL_PROJECTION && memo.GetChildGroups(id).size() == 1) {
+			id = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(id).front());
+			if (!id.IsValid()) {
+				continue;
+			}
+			type = memo.GetOperatorSnapshot(id).GetOperator().type;
+		}
+		derived |=
+		    type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || type == LogicalOperatorType::LOGICAL_CTE_REF;
 	}
-	return false;
+	return scan && derived;
 }
 
 NativeRuleDefinition CreateJoinOrientationRule() {
@@ -1499,8 +1512,8 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 		if (join.join_type != JoinType::INNER) {
 			return true;
 		}
-		// A bounded input is opaque to join graph enumeration. Exchange the whole group.
-		if (HasBoundedJoinInput(memo, expression)) {
+		// Exchange opaque inputs as whole groups without reordering their descendants.
+		if (HasOpaqueJoinInput(memo, expression)) {
 			return true;
 		}
 		// Ordinary inner joins already compete through the join graph.
@@ -1558,7 +1571,7 @@ NativeRuleDefinition CreateJoinOrientationRule() {
 			return false;
 		}
 		if (!context.GetStatistics().HasRecursiveCTE()) {
-			return HasBoundedJoinInput(memo, binding.expression);
+			return HasOpaqueJoinInput(memo, binding.expression);
 		}
 		// A recurring reader must be on the indexed side.
 		auto recurring = [&](GroupId group) {

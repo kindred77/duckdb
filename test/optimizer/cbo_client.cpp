@@ -2032,6 +2032,37 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 	});
 }
 
+TEST_CASE("CBO prices producer hash builds before expanding CTE alternatives", "[cbo][cbo_cte_build]") {
+	const bool filtered = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	for (bool disabled : {false, true}) {
+		if (disabled) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
+		}
+		con.context->RunFunctionInTransaction([&]() {
+			Parser parser(*con.context);
+			const string consumer =
+			    filtered ? "SELECT count(*) FROM b JOIN a ON b.i=a.i WHERE b.i+a.i>2" : "SELECT count(*) FROM b";
+			parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i)), "
+			                  "b AS MATERIALIZED (SELECT a.i FROM a JOIN range(1000000) t(i) ON t.i=a.i) " +
+			                  consumer);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			CHECK(info.optional_work <= options.optional_work_limit);
+			CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == !disabled);
+			if (!disabled) {
+				CHECK(info.selected_cost < info.incumbent_cost);
+			}
+		});
+	}
+}
+
 TEST_CASE("CBO prices dominant consumer sorts before expanding CTE alternatives", "[cbo][cbo_cte_sort]") {
 	DuckDB db(nullptr);
 	Connection con(db);
