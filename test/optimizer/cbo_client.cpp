@@ -2240,6 +2240,39 @@ TEST_CASE("CBO prices multi-branch distinct before expanding branch inputs", "[c
 	});
 }
 
+TEST_CASE("CBO prices ordered DISTINCT and its layouts before general scan rewrites", "[cbo][cbo_distinct_pricing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
+	auto first_rules = [&](const string &sql) {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.stages.size() == 4);
+		REQUIRE(info.stages[1].had_plan);
+		REQUIRE(info.stages.back().had_plan);
+		return info.stages[1].exploration_rules;
+	};
+	con.context->RunFunctionInTransaction([&]() {
+		auto mixed = first_rules("SELECT count(DISTINCT i),count(DISTINCT k) FROM fact WHERE i<500");
+		auto grouped = first_rules("SELECT k,count(DISTINCT i) FROM fact WHERE i<500 GROUP BY k ORDER BY k");
+		auto ordered = first_rules("SELECT k,count(*) FROM fact WHERE i<500 GROUP BY k ORDER BY k");
+		REQUIRE(mixed.size() == grouped.size());
+		REQUIRE(ordered.size() == grouped.size());
+		CHECK(mixed != grouped);
+		CHECK(grouped != ordered);
+		for (idx_t i = 0; i < grouped.size(); i++) {
+			CHECK_FALSE((mixed[i] && !grouped[i]));
+			CHECK_FALSE((grouped[i] && !ordered[i]));
+		}
+	});
+}
+
 TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_client][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);

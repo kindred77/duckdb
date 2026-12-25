@@ -473,7 +473,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
 
-enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED };
+enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT };
 
 static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget, bool distinct_enabled) {
 	reference<const LogicalOperator> current = plan;
@@ -541,6 +541,9 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 			}
 			if (limited && small && !grouped) {
 				return OrderedScanSearch::SMALL;
+			}
+			if (split_distinct && !limited && plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+				return OrderedScanSearch::DISTINCT;
 			}
 			return limited || filtered || split_distinct ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
 		}
@@ -1170,9 +1173,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool default_search = !options.stages && policy.enabled && remaining / 8 > 0;
 	const bool grouped_chain =
 	    default_search && eligible.grouped_aggregates >= 2 && !eligible.has_mark && IsGroupedCTEChain(*plan, budget);
-	const bool distinct_split = default_search && eligible.multi_branch_distinct &&
-	                            !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE) &&
-	                            HasSimpleDistinctInput(*plan, budget);
+	const bool distinct_split = default_search && !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE) &&
+	                            (ordered_scan == OrderedScanSearch::DISTINCT ||
+	                             (eligible.multi_branch_distinct && HasSimpleDistinctInput(*plan, budget)));
 	mark(0);
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
@@ -1279,6 +1282,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				if (rule.option &&
 				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
 				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
+				     (ordered_scan == OrderedScanSearch::DISTINCT &&
+				      *rule.option == OptimizerType::COMPRESSED_MATERIALIZATION) ||
 				     (grouped_cte && *rule.option == OptimizerType::COLUMN_LIFETIME) ||
 				     ((threshold || grouped_cte) && (*rule.option == OptimizerType::JOIN_ORDER ||
 				                                     *rule.option == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
