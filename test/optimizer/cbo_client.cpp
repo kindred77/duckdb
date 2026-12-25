@@ -2004,6 +2004,34 @@ TEST_CASE("CBO evaluates checked equality keys on their own hash join inputs", "
 	CHECK(overflow->GetError().find("Overflow") != string::npos);
 }
 
+TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternatives", "[cbo][cbo_cte_pricing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE orders AS SELECT i, i%100 k FROM range(10000) t(i)"));
+	const bool grouped = GENERATE(true, false);
+	const string producer = grouped ? "SELECT k, min(i) v FROM orders WHERE i<8000 GROUP BY k"
+	                                : "SELECT k, i AS v FROM orders WHERE i<8000";
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("WITH a AS (SELECT k, sum(i) v FROM orders WHERE i>1 GROUP BY k), "
+		                  "b AS (" +
+		                  producer +
+		                  ") "
+		                  "SELECT a.v, count(*) FROM a JOIN b USING(k) GROUP BY a.v ORDER BY a.v");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		auto &info = optimizer.GetInfo();
+		REQUIRE(info.stages.size() == (grouped ? 4 : 3));
+		CHECK(info.stages[1].had_plan);
+		CHECK(info.stages.back().had_plan);
+		CHECK(info.selected_cost <= info.incumbent_cost);
+		CHECK(info.optional_work <= options.optional_work_limit);
+	});
+}
+
 TEST_CASE("CBO prices dominant consumer sorts before expanding CTE alternatives", "[cbo][cbo_cte_sort]") {
 	DuckDB db(nullptr);
 	Connection con(db);
