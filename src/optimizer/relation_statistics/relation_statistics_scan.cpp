@@ -183,35 +183,48 @@ static CardinalityValue RangeCardinality(CardinalityValue rows, double fraction)
 	                     : FilterFraction(rows, MaxValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY, fraction));
 }
 
-optional_idx EstimateNumericRangeRows(const RelationStats &input, const Expression &predicate) {
-	auto type = predicate.GetExpressionType();
-	switch (type) {
-	case ExpressionType::COMPARE_LESSTHAN:
-	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
-	case ExpressionType::COMPARE_GREATERTHAN:
-	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
-		break;
-	default:
+optional_idx EstimateNumericRangeRows(const RelationStats &input, const LogicalFilter &filter) {
+	if (filter.expressions.empty()) {
 		return {};
 	}
-	auto &args = predicate.Cast<BoundFunctionExpression>().GetChildren();
-	const idx_t key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ? 0 : 1;
-	if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    args[1 - key]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-		return {};
+	RelationColumnStatsLookup columns(input);
+	column_binding_map_t<NumericRangeEstimate> ranges;
+	for (auto &expression : filter.expressions) {
+		auto &predicate = *expression;
+		auto type = predicate.GetExpressionType();
+		switch (type) {
+		case ExpressionType::COMPARE_LESSTHAN:
+		case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		case ExpressionType::COMPARE_GREATERTHAN:
+		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+			break;
+		default:
+			return {};
+		}
+		auto &args = predicate.Cast<BoundFunctionExpression>().GetChildren();
+		const idx_t key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ? 0 : 1;
+		if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    args[1 - key]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+			return {};
+		}
+		auto &ref = args[key]->Cast<BoundColumnRefExpression>();
+		auto column = columns.Find(ref.Binding());
+		if (ref.Depth() || !column || !column->base_stats ||
+		    !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
+			return {};
+		}
+		auto entry = ranges.try_emplace(ref.Binding(), *column->base_stats, filter.expressions.size() == 1);
+		if (!entry.first->second.AddBound(key ? FlipComparisonExpression(type) : type,
+		                                  args[1 - key]->Cast<BoundConstantExpression>().GetValue())) {
+			return {};
+		}
 	}
-	auto &ref = args[key]->Cast<BoundColumnRefExpression>();
-	auto column = input.GetColumnStats(ref.Binding());
-	if (ref.Depth() || !column || !column->base_stats ||
-	    !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
-		return {};
+	// Match scan costing: intersect each column's bounds without assuming independence across columns.
+	auto rows = input.cardinality;
+	for (auto &entry : ranges) {
+		rows = MinValue(rows, RangeCardinality(input.cardinality, *entry.second.Fraction()));
 	}
-	NumericRangeEstimate range(*column->base_stats, true);
-	if (!range.AddBound(key ? FlipComparisonExpression(type) : type,
-	                    args[1 - key]->Cast<BoundConstantExpression>().GetValue())) {
-		return {};
-	}
-	return RangeCardinality(input.cardinality, *range.Fraction()).GetIndex();
+	return rows.GetIndex();
 }
 
 static optional_ptr<const RelationColumnStats> FilterColumn(const Expression &expr,

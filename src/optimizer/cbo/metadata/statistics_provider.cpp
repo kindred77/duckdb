@@ -2577,10 +2577,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
 		relation =
 		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);
-	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && !partition && node->expressions.size() == 1 &&
+	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && !partition &&
 	           memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(groups[0])).GetOperator().type ==
 	               LogicalOperatorType::LOGICAL_GET) {
-		auto rows = EstimateNumericRangeRows(children[0].relation, *node->expressions.front());
+		auto rows = EstimateNumericRangeRows(children[0].relation, node->Cast<LogicalFilter>());
 		relation = RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], rows);
 	} else if (shape.type == LogicalOperatorType::LOGICAL_UNION || shape.type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	           shape.type == LogicalOperatorType::LOGICAL_INTERSECT) {

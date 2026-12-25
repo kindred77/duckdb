@@ -21,6 +21,16 @@ EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORD
 ----
 physical_plan	<REGEX>:(?s).*Filter.*~80,000 rows.*
 
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 AND i>=50000
+----
+physical_plan	<REGEX>:(?s).*Filter.*~50,000 rows.*
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE 1<k AND k<8
+----
+physical_plan	<REGEX>:(?s).*Filter.*~60,000 rows.*
+
 query I
 SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORDER BY i LIMIT 3 OFFSET 5000
 ----

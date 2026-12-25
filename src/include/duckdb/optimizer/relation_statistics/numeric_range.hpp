@@ -12,10 +12,10 @@
 
 namespace duckdb {
 
-class Expression;
+class LogicalFilter;
 struct RelationStats;
 
-//! Estimate a single column-literal inequality with the same bounds as a pushed numeric range.
-optional_idx EstimateNumericRangeRows(const RelationStats &input, const Expression &predicate);
+//! Estimate direct column-literal inequalities with the same bounds as a pushed numeric range.
+optional_idx EstimateNumericRangeRows(const RelationStats &input, const LogicalFilter &filter);
 
 } // namespace duckdb
