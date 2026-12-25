@@ -64,7 +64,9 @@ def check(sample, initial, hot_seconds, *, isolate_host_swap=False):
         raise RuntimeError("Swap activity")
 
 
-def wait_for_idle(record, idle, wait_limit):
+def wait_for_idle(record, idle, wait_limit, *, idle_reads=False):
+    if idle_reads and not wait_limit:
+        wait_limit = idle
     first = record()
     check(first, None, 0)
     if not wait_limit:
@@ -76,12 +78,18 @@ def wait_for_idle(record, idle, wait_limit):
         return first
     if wait_limit < idle or idle <= 0:
         raise ValueError("Wait limit must cover the idle period")
+    # Track the whole pre-launch window. Never carry its allowance into execution.
+    read_limit = 256 * 1024 // os.sysconf("SC_PAGE_SIZE") if idle_reads else 0
     quiet = 0
     for _ in range(wait_limit):
         time.sleep(1)
         sample = record()
         check(sample, None, 0)
-        if any(sample[k] != first[k] for k in ("pswpin", "pswpout")):
+        if (
+            sample["pswpout"] != first["pswpout"]
+            or not 0 <= sample["pswpin"] - first["pswpin"] <= read_limit
+            or (idle_reads and sample["pressure_us"] != first["pressure_us"])
+        ):
             first = sample
             quiet = 0
         else:
@@ -91,13 +99,26 @@ def wait_for_idle(record, idle, wait_limit):
     raise RuntimeError("Swap activity prevented a full idle period")
 
 
-def run(root, command, schedule, log, idle=60, direct=False, wait_limit=0):
+def run(
+    root,
+    command,
+    schedule,
+    log,
+    idle=60,
+    direct=False,
+    wait_limit=0,
+    *,
+    idle_reads=False,
+):
     def record(pid=None):
         sample = snapshot(root, pid)
+        if idle_reads and pid is None:
+            some = Path("/proc/pressure/memory").read_text().splitlines()[0]
+            sample["pressure_us"] = int(some.split("total=")[1])
         print(json.dumps(sample), file=log, flush=True)
         return sample
 
-    first = wait_for_idle(record, idle, wait_limit)
+    first = wait_for_idle(record, idle, wait_limit, idle_reads=idle_reads)
     output = root / "records.tsv"
     with schedule.open("rb") as source, output.open("xb") as out, (
         root / "stderr"
@@ -169,7 +190,12 @@ def main():
         "--wait-limit",
         type=int,
         default=0,
-        help="Maximum one-second samples to wait for 60 swap-free seconds before launch",
+        help="Maximum one-second samples to wait for 60 idle seconds before launch",
+    )
+    parser.add_argument(
+        "--idle-reads",
+        action="store_true",
+        help="Allow up to 256 KiB of host swap-ins during preflight only, with no memory stalls or swap-outs",
     )
     args = parser.parse_args()
     if args.direct and (
@@ -189,7 +215,7 @@ def main():
         for p in (args.driver, args.yihudb, root / "tmp", args.extension)
     ] + [args.mode]
     with (root / "host.jsonl").open("x") as log:
-        print(json.dumps({"command": command}), file=log)
+        print(json.dumps({"command": command, "idle_reads": args.idle_reads}), file=log)
         try:
             return run(
                 root,
@@ -198,6 +224,7 @@ def main():
                 log,
                 direct=args.direct,
                 wait_limit=args.wait_limit,
+                idle_reads=args.idle_reads,
             )
         except BaseException as exc:
             print(json.dumps({"invalid": repr(exc)}), file=log)

@@ -74,3 +74,24 @@ class GuardTest(unittest.TestCase):
             samples = iter([self.base, dict(self.base, temps={"core": 90000})])
             with self.assertRaisesRegex(RuntimeError, "temperature"):
                 guard.wait_for_idle(lambda: next(samples), 2, 5)
+
+    def test_idle_reads_are_bounded_and_excluded_from_execution(self):
+        start = dict(self.base, pressure_us=100)
+        end = dict(start, pswpin=71)
+        with patch.object(guard.time, "sleep"), patch.object(
+            guard.os, "sysconf", return_value=4096
+        ):
+            samples = iter([start, dict(start, pswpin=20), end])
+            self.assertEqual(
+                guard.wait_for_idle(lambda: next(samples), 2, 2, idle_reads=True), end
+            )
+            for bad in (
+                dict(end, pswpin=72),
+                dict(end, pswpout=6),
+                dict(end, pressure_us=101),
+            ):
+                samples = iter([start, end, bad])
+                with self.assertRaisesRegex(RuntimeError, "Swap activity"):
+                    guard.wait_for_idle(lambda: next(samples), 2, 2, idle_reads=True)
+            with self.assertRaisesRegex(RuntimeError, "Swap activity"):
+                guard.check(dict(end, pswpin=72), end, 0)
