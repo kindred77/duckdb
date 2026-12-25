@@ -507,6 +507,31 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 	return OrderedScanSearch::DEFAULT;
 }
 
+static bool HasSimpleDistinctInput(const LogicalOperator &plan, SearchBudget &budget) {
+	reference<const LogicalOperator> current = plan;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		auto &op = current.get();
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			auto &input = *op.children.front();
+			auto scan = [](const LogicalOperator &child) {
+				return child.type == LogicalOperatorType::LOGICAL_GET && child.children.empty();
+			};
+			if (input.type == LogicalOperatorType::LOGICAL_FILTER && input.children.size() == 1) {
+				return scan(*input.children.front());
+			}
+			return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+			       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && input.children.size() == 2 &&
+			       scan(*input.children[0]) && scan(*input.children[1]);
+		}
+		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION && op.type != LogicalOperatorType::LOGICAL_ORDER_BY) {
+			break;
+		}
+		current = *op.children.front();
+	}
+	return false;
+}
+
 static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
 	auto skip_unary = [&](const CostContext &input) -> const CostContext & {
 		reference<const CostContext> current = input;
@@ -992,6 +1017,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
 		}
 	}
+	const bool distinct_split =
+	    !options.stages && policy.enabled && remaining / 8 > 0 && eligible.multi_branch_distinct &&
+	    !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE) && HasSimpleDistinctInput(*plan, budget);
 	mark(0);
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
@@ -1034,11 +1062,11 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    !policy.disabled.count(OptimizerType::TOP_N)) {
 		sort_threshold = DominantConsumerSort(*incumbent, budget);
 	}
-	if (reuse || expanding || filtered || range_split || sort_threshold) {
+	if (reuse || expanding || filtered || range_split || sort_threshold || distinct_split) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
 		optional<double> threshold = sort_threshold;
-		if (range_split || sort_threshold) {
+		if (!distinct_split && (range_split || sort_threshold)) {
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (sort_threshold ? (rule.option && *rule.option == OptimizerType::TOP_N)
@@ -1058,6 +1086,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (rule.option && (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
+				                    (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
 				                    (threshold && (*rule.option == OptimizerType::JOIN_ORDER ||
 				                                   *rule.option == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
 				                                   *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE)))) {
@@ -1067,9 +1096,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		}
 		stages[1] = {SearchStageId(1), std::move(early_rules), remaining / 8, threshold};
 		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
-		stages.push_back(
-		    {SearchStageId(2), nullopt,
-		     (range_split || sort_threshold) ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
+		stages.push_back({SearchStageId(2), nullopt,
+		                  (range_split || sort_threshold || distinct_split) ? MinValue<idx_t>(4096, expansion_budget)
+		                                                                    : expansion_budget});
 		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph ||

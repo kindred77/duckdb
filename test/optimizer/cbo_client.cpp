@@ -2083,6 +2083,34 @@ TEST_CASE("CBO reserves pricing for filtered outer joins under scalar aggregates
 	});
 }
 
+TEST_CASE("CBO prices multi-branch distinct before expanding branch inputs", "[cbo][cbo_distinct_pricing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
+	string input;
+	SECTION("filtered scan") {
+		input = "fact a WHERE a.i < 500";
+	}
+	SECTION("binary join") {
+		input = "fact a JOIN fact b ON a.i=b.i";
+	}
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(DISTINCT a.i),count(DISTINCT a.k) FROM " + input);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		auto &info = optimizer.GetInfo();
+		REQUIRE(info.stages.size() == 4);
+		CHECK(info.stages[1].had_plan);
+		CHECK(info.stages.back().had_plan);
+		CHECK(info.aggregate_candidates > 0);
+		CHECK(info.optional_work <= options.optional_work_limit);
+	});
+}
+
 TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_client][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);
