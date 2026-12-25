@@ -2038,14 +2038,17 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 
 TEST_CASE("CBO prices dominant conditional CTE producers against their join input", "[cbo][cbo_cte_case]") {
 	const auto disabled = GENERATE(false, true);
+	const auto keep_keys = GENERATE(false, true);
 	const auto dominant = GENERATE(false, true);
-	CAPTURE(disabled, dominant);
+	CAPTURE(disabled, dominant, keep_keys);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, i%4 g FROM range(100) t(i); "
 	                          "CREATE TABLE f AS SELECT i%100 k, i v FROM range(200000) t(i); ANALYZE"));
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='case_to_filter_aggregate'"));
+	} else if (keep_keys) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='column_lifetime'"));
 	}
 	const string other = dominant ? "100" : "50000000";
 	const string sql = "WITH a AS MATERIALIZED (SELECT i%4 g, sum(i) s FROM range(" + other +
@@ -2064,6 +2067,21 @@ TEST_CASE("CBO prices dominant conditional CTE producers against their join inpu
 		if (dominant && !disabled) {
 			CHECK(info.selected_cost < info.incumbent_cost);
 			CHECK(info.stages.size() == 2);
+			vector<reference<const PhysicalOperator>> pending {plan->Root()};
+			idx_t producers = 0;
+			while (!pending.empty()) {
+				auto &node = pending.back().get();
+				pending.pop_back();
+				if (node.type == PhysicalOperatorType::HASH_JOIN && node.children.size() == 2 &&
+				    node.children[0].get().type == PhysicalOperatorType::TABLE_SCAN) {
+					CHECK(node.types.size() == (keep_keys ? 4 : 2));
+					producers++;
+				}
+				for (auto &child : node.children) {
+					pending.emplace_back(child.get());
+				}
+			}
+			CHECK(producers == 1);
 		}
 	});
 }

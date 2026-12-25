@@ -1336,6 +1336,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		bool price_join_layouts = false;
 		auto threshold = cte_threshold;
 		if (!distinct_split && (range_split || threshold)) {
+			price_join_layouts = threshold && cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
 			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (threshold ? (rule.option && *rule.option == cte_option)
