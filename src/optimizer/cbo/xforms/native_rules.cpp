@@ -388,6 +388,9 @@ struct PartitionAggregateGeneration {
 
 namespace {
 struct AggregateStatisticsGeneration : PartitionAggregateGeneration {
+	explicit AggregateStatisticsGeneration(GroupId input_group) : input_group(input_group) {
+	}
+	GroupId input_group;
 	AggregateProofProgress proof;
 	optional<NativeStatisticsColumns> scan_columns;
 
@@ -413,11 +416,14 @@ struct AggregateStatisticsGeneration : PartitionAggregateGeneration {
 		if (bindings.empty()) {
 			bindings = input.GetColumnBindings();
 			// Expose filters proven true before common aggregate matching, not just during physical costing.
-			if (input.type == LogicalOperatorType::LOGICAL_GET) {
-				auto group = fragment.GetInputGroup(input);
-				if (group && bindings == context.memo.GetOriginalOutputBindings(*group)) {
-					scan_columns.emplace(context.GetStatistics().GetGroupColumns(*group));
-				}
+			const bool projected_scan = input.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+			                            input.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
+			                            std::all_of(input.expressions.begin(), input.expressions.end(), [](auto &expr) {
+				                            return expr->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+			                            });
+			if ((input.type == LogicalOperatorType::LOGICAL_GET || projected_scan) &&
+			    bindings == context.memo.GetOriginalOutputBindings(input_group)) {
+				scan_columns.emplace(context.GetStatistics().GetGroupColumns(input_group));
 			}
 		}
 		NotNullExpressionAnalyzer nonnull(context.optimizer.context, plan,
@@ -460,6 +466,11 @@ struct AggregateStatisticsGeneration : PartitionAggregateGeneration {
 			changed |= !Expression::Equals(*expr, *rewritten);
 			removed |= propagator.HasRemovedExpressions();
 			expr = std::move(rewritten);
+		}
+		// A statistics rewrite can turn COUNT(non-null column) into a foldable COUNT(*).
+		if (changed && removed && FoldPartitions(context, fragment.GetPlan(), checkpoint)) {
+			folded = true;
+			return true;
 		}
 		return changed && removed;
 	}
@@ -2324,7 +2335,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	statistics.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		GenerateUnaryAggregate(binding, context, emit, AggregateStatisticsGeneration());
+		GenerateUnaryAggregate(binding, context, emit, AggregateStatisticsGeneration(binding.children.at(0).group));
 	};
 	registry.RegisterBuiltin(std::move(statistics));
 

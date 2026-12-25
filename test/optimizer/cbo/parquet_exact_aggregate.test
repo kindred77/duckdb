@@ -14,6 +14,25 @@ statement ok
 COPY (SELECT CASE WHEN i%3=0 THEN NULL ELSE (i%5)::VARCHAR END AS k, i FROM range(8192) r(i))
 TO '{TEST_DIR}/extrema.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
 
+statement ok
+CREATE VIEW mixed_input AS SELECT * FROM read_parquet('{TEST_DIR}/extrema.parquet')
+
+# A proven non-null argument lets COUNT participate in the same exact reduction.
+query II
+EXPLAIN SELECT min(i),max(i),count(i) FROM mixed_input
+----
+physical_plan	<!REGEX>:(?s).*READ_PARQUET.*
+
+query III
+SELECT min(i),max(i),count(i) FROM mixed_input
+----
+0	8191	8192
+
+query III
+SELECT min(i),max(i),count(k) FROM mixed_input
+----
+0	8191	5461
+
 query II
 EXPLAIN SELECT min(k),count(*),max(k) FROM read_parquet('{TEST_DIR}/extrema.parquet')
 ----
