@@ -475,7 +475,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 
 enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED };
 
-static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget) {
+static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget, bool distinct_enabled) {
 	reference<const LogicalOperator> current = plan;
 	optional_ptr<const LogicalMaterializedCTE> producer;
 	if (plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && plan.children.size() == 2) {
@@ -511,6 +511,7 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 	}
 	current = *current.get().children.front();
 	bool grouped = false;
+	bool split_distinct = false;
 	bool filtered = false;
 	while (true) {
 		budget.RecordMandatoryWork();
@@ -528,6 +529,9 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 		if (!grouped && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && op.children.size() == 1 &&
 		    !op.Cast<LogicalAggregate>().groups.empty()) {
 			grouped = true;
+			// The extra grouping on DISTINCT arguments can itself trigger range expansion.
+			split_distinct = distinct_enabled && op.expressions.size() == 1 &&
+			                 op.expressions.front()->Cast<BoundAggregateExpression>().IsDistinct();
 		} else if (!PartitionedExecution::CanTraceInput(op.type, op.children.size())) {
 			break;
 		}
@@ -538,7 +542,7 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 			if (limited && small && !grouped) {
 				return OrderedScanSearch::SMALL;
 			}
-			return limited || filtered ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
+			return limited || filtered || split_distinct ? OrderedScanSearch::STAGED : OrderedScanSearch::DEFAULT;
 		}
 		filtered |= op.type == LogicalOperatorType::LOGICAL_FILTER;
 		current = *op.children.front();
@@ -1156,7 +1160,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION)) {
 		if (plan->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 		    !policy.disabled.count(OptimizerType::CTE_INLINING)) {
-			ordered_scan = ClassifyOrderedScan(*plan, budget);
+			ordered_scan =
+			    ClassifyOrderedScan(*plan, budget, !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
 		}
 		if (ordered_scan == OrderedScanSearch::SMALL) {
 			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);

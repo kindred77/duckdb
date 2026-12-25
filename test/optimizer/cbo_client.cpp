@@ -2390,6 +2390,11 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		staged = true;
 		topn = false;
 	}
+	SECTION("price distinct alternatives before splitting their grouped inputs") {
+		sql = "SELECT k % 10 AS g, count(DISTINCT k) FROM ordered_keys GROUP BY g ORDER BY g";
+		staged = true;
+		topn = false;
+	}
 	SECTION("ordered groups without a filter") {
 		sql = "SELECT k,count(*) FROM ordered_keys GROUP BY k ORDER BY count(*) DESC,k LIMIT 10";
 		staged = true;
