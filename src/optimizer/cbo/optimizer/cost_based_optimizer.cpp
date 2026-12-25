@@ -238,12 +238,47 @@ struct InputRuleEligibility {
 	bool conditional_join = false;
 	bool price_conditional_layouts = false;
 	bool filtered_aggregate_join = false;
+	bool filtered_set_join = false;
 	bool filtered_scalar_outer_join = false;
 	bool simple_outer_aggregate = false;
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
 };
+
+// DISTINCT set operations bind as grouping over a null-safe semi or anti join.
+static bool IsFilteredSetJoin(ClientContext &context, const LogicalOperator &input) {
+	if (input.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || input.children.size() != 2) {
+		return false;
+	}
+	auto &join = input.Cast<LogicalComparisonJoin>();
+	if ((join.join_type != JoinType::SEMI && join.join_type != JoinType::ANTI) || join.conditions.empty()) {
+		return false;
+	}
+	for (auto &condition : join.conditions) {
+		context.InterruptCheck();
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+			return false;
+		}
+	}
+	for (auto &child : input.children) {
+		reference<const LogicalOperator> side = *child;
+		if (side.get().type == LogicalOperatorType::LOGICAL_PROJECTION && side.get().children.size() == 1) {
+			for (auto &expr : side.get().expressions) {
+				context.InterruptCheck();
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return false;
+				}
+			}
+			side = *side.get().children.front();
+		}
+		if (side.get().type != LogicalOperatorType::LOGICAL_FILTER || side.get().children.size() != 1 ||
+		    side.get().children.front()->type != LogicalOperatorType::LOGICAL_GET) {
+			return false;
+		}
+	}
+	return true;
+}
 
 static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &aggregate, TableIndex left,
                              TableIndex right) {
@@ -346,6 +381,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 						}
 					}
 				}
+			}
+			if (grouped && op.expressions.empty() && op.children.size() == 1 && !entry.cte_scope.IsValid()) {
+				eligible->filtered_set_join |= IsFilteredSetJoin(context, *op.children.front());
 			}
 			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
 				eligible->grouped_inner_join = true;
@@ -1328,7 +1366,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	    (ordered_scan == OrderedScanSearch::FILTERED_JOIN ||
 	     (eligible.simple_outer_aggregate && incumbent && !eligible.multi_branch_distinct &&
 	      !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE) && HasSmallJoinInputs(*incumbent, budget)));
-	const bool bounded_expansion = early_join || range_split || distinct_split || grouped_cte || conditional_join ||
+	const bool set_join = default_search && eligible.filtered_set_join && eligible.grouped_aggregates == 1 &&
+	                      !eligible.has_mark && !eligible.multi_branch_distinct && !filtered && !cte_threshold &&
+	                      !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN) &&
+	                      !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE);
+	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
+	                               conditional_join ||
 	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
 	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
@@ -1360,10 +1403,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (rule.option &&
 				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
+				     ((early_join || set_join) && (*rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
+				                                   *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
 				     (early_join &&
-				      (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER ||
-				       *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
-				       *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
+				      (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER)) ||
 				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
 				     (distinct_join && (*rule.option == OptimizerType::MARK_JOIN_SIMPLIFIER ||
 				                        *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||

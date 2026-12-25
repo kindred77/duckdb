@@ -4126,6 +4126,37 @@ TEST_CASE("CBO prices conditional aggregates before expanding the join", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO prices filtered set joins before layout expansion", "[cbo][cbo_set_pricing]") {
+	const bool anti = GENERATE(false, true);
+	const bool prune = GENERATE(false, true);
+	const auto scenario = GENERATE(0, 1, 2);
+	CAPTURE(anti, prune, scenario);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE x AS SELECT i, nullif(i%31,0) k FROM range(10000) t(i);"
+	                          "CREATE TABLE y AS SELECT i, nullif(i%31,0) k FROM range(10000) t(i); ANALYZE"));
+	if (scenario == 1) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	}
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	const string operation = anti ? " EXCEPT " : " INTERSECT ";
+	const string predicate = scenario == 2 ? "" : " WHERE i>9000";
+	auto plan = BindOptimizerQuery(
+	    con, "SELECT count(*) FROM (SELECT k FROM x WHERE i<1000" + operation + "SELECT k FROM y" + predicate + ") t",
+	    binder);
+	CostBasedOptimizerOptions options;
+	options.enable_pruning = prune;
+	CostBasedOptimizer optimizer(*binder, *con.context, options);
+	auto physical = optimizer.Optimize(std::move(plan));
+	const auto &info = optimizer.GetInfo();
+	REQUIRE(info.stages.size() == (scenario == 0 ? 4 : 2));
+	CHECK(info.stages.back().outcome == SearchOutcome::COMPLETED);
+	CHECK(info.selected_cost <= info.incumbent_cost);
+	CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO reserves pricing work for a grouped two-way join", "[cbo][cbo_grouped_join_pricing]") {
 	const bool prune = GENERATE(false, true);
 	DuckDB db(nullptr);
