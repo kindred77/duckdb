@@ -4,6 +4,7 @@
 #include "duckdb/common/smaller_binary.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/function/aggregate/minmax_n_helpers.hpp"
+#include "duckdb/function/aggregate/update_cost.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/function/create_sort_key.hpp"
 #include "duckdb/function/function_set.hpp"
@@ -990,6 +991,9 @@ void AddArgMinMaxNFunction(AggregateFunctionSet &set) {
 	    .AddParameter("val", LogicalTypeId::ANY)
 	    .AddParameter("N", LogicalType::BIGINT);
 	function.SetStructStateExport(ArgMinMaxNGetStateType);
+	// Allow for the generic representation when the bound payload needs a sort key.
+	using Entry = pair<HeapEntry<string_t>, HeapEntry<string_t>>;
+	function.GetProperties().SetProperty(BINARY_HEAP_ENTRY_BYTES_PROPERTY, Value::UBIGINT(sizeof(Entry)));
 	function.SetCombineSourceRetention(AggregateCombineSourceRetention::NEVER_RETAINS);
 	function.SetFallible(); // the update callback rejects NULL and out-of-range n values at runtime
 

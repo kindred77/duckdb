@@ -1,0 +1,58 @@
+# name: test/optimizer/cbo/composite_window.test
+# description: Cost a per-partition TopN over a pair of nullable integer sort keys
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE events AS SELECT i%10 AS k, nullif(i%7, 0) AS v, i AS id FROM range(200000) t(i)
+
+statement ok
+SET debug_enable_cbo=true
+
+query II
+EXPLAIN SELECT k,v,rn FROM (SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v DESC,id DESC) rn FROM events) t WHERE rn<4 ORDER BY k,rn LIMIT 5
+----
+physical_plan	<REGEX>:.*arg_min_nulls_last.*
+
+query IIII
+SELECT k,v,id,rn FROM (SELECT k,v,id,row_number() OVER (PARTITION BY k ORDER BY v NULLS FIRST,id DESC) rn FROM events) t WHERE rn<=2 ORDER BY k,rn LIMIT 4
+----
+0	NULL	199990	1
+0	NULL	199920	2
+1	NULL	199941	1
+1	NULL	199871	2
+
+query II
+EXPLAIN SELECT k,v,rn FROM (SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v DESC,id DESC) rn FROM events) t WHERE rn>3 ORDER BY k,rn LIMIT 5
+----
+physical_plan	<!REGEX>:.*arg_min_nulls_last.*
+
+statement ok
+CREATE TABLE nullable_events(k INTEGER, a INTEGER, b INTEGER)
+
+statement ok
+INSERT INTO nullable_events VALUES (NULL,5,NULL),(NULL,NULL,4),(NULL,5,2),(1,NULL,NULL),(1,NULL,1),(1,NULL,1),(2,3,1)
+
+query IIII
+SELECT k,a,b,rn FROM (SELECT *,row_number() OVER (PARTITION BY k ORDER BY a DESC NULLS LAST,b ASC NULLS FIRST) rn FROM nullable_events) t WHERE rn<3 ORDER BY k NULLS FIRST,rn
+----
+NULL	5	NULL	1
+NULL	5	2	2
+1	NULL	NULL	1
+1	NULL	1	2
+2	3	1	1
+
+query II
+EXPLAIN SELECT k,v,rn FROM (SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v DESC,id DESC) rn FROM events) t WHERE rn<4 AND v=2 ORDER BY k,rn LIMIT 5
+----
+physical_plan	<!REGEX>:.*arg_min_nulls_last.*
+
+statement ok
+SET disabled_optimizers='top_n_window_elimination'
+
+query II
+EXPLAIN SELECT k,v,rn FROM (SELECT k,v,row_number() OVER (PARTITION BY k ORDER BY v DESC,id DESC) rn FROM events) t WHERE rn<4 ORDER BY k,rn LIMIT 5
+----
+physical_plan	<!REGEX>:.*arg_min_nulls_last.*

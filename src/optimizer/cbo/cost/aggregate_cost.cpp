@@ -28,6 +28,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -187,6 +188,28 @@ struct AggregateEstimator {
 	};
 
 	struct AggregateHashProgress {
+		double heap_bytes_per_group = 0;
+		double heap_comparisons = 0;
+		idx_t binary_heaps = 0;
+
+		void AddHeap(const BoundAggregateExpression &bound, double input_width) {
+			const auto entry = bound.Function().GetProperties().GetProperty(BINARY_HEAP_ENTRY_BYTES_PROPERTY);
+			if (!entry || bound.IsDistinct() || bound.GetChildren().size() != 3 ||
+			    bound.GetChildren()[2]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+				return;
+			}
+			const auto &limit = bound.GetChildren()[2]->Cast<BoundConstantExpression>().GetValue();
+			if (limit.IsNull() || limit.type() != LogicalType::BIGINT || limit.GetValue<int64_t>() <= 0) {
+				return;
+			}
+			const auto n = double(limit.GetValue<int64_t>());
+			// Include encoded key and argument storage in addition to the generic heap slots.
+			const auto bytes = double(entry->GetValue<uint64_t>()) + input_width;
+			heap_bytes_per_group = NativeCandidateAdd(heap_bytes_per_group, n * bytes);
+			heap_comparisons += std::log2(n + 1);
+			binary_heaps++;
+		}
+
 		TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
 		vector<idx_t> state_sizes;
 		vector<AggregateObject> objects;
@@ -357,6 +380,10 @@ struct AggregateEstimator {
 			};
 			const auto heap_width = layout.AllConstant() ? 0 : cost.inputs[0].width_bytes;
 			const bool fixed = state.kind == AggregateStateMemoryKind::FIXED;
+			const auto slot_bytes = distinct ? 0.0 : cursor.heap_bytes_per_group;
+			const bool heap_only = slot_bytes > 0 && state.export_plan && layout.AllConstant() &&
+			                       cursor.binary_heaps == layout.GetAggregates().size() &&
+			                       !cost.inputs[0].has_variable_width;
 			auto peak_for = [&](double rows) {
 				auto peak = NativeCandidateAdd(
 				    row_bytes(rows),
@@ -364,6 +391,8 @@ struct AggregateEstimator {
 				if (heap_width > 0 && fixed && buffer_manager.HasTemporaryDirectory()) {
 					peak = NativeCandidateAdd(peak, rows * heap_width);
 				}
+				// ArenaDemand reserves up to twice the live arena before state export.
+				peak = NativeCandidateAdd(peak, 2 * slot_bytes * rows);
 				return MaxValue(peak, double(memory.RequiredSinkReservation(demand)));
 			};
 			auto available = budget;
@@ -378,7 +407,7 @@ struct AggregateEstimator {
 			                        : MaxValue(groups, MinValue(cost.inputs[0].local_rows, groups * double(threads)));
 			auto peak = peak_for(materialized);
 			// A serial sink keeps its groups across resizes if UpdateSinkReservation can reserve twice the demand.
-			if (threads == 1 && !force_external && fixed && !has_distinct && !distinct && count == 1 &&
+			if (threads == 1 && !force_external && (fixed || heap_only) && !has_distinct && !distinct && count == 1 &&
 			    materialized > groups && (layout.AllConstant() || buffer_manager.HasTemporaryDirectory()) &&
 			    peak_for(groups) <= available / 2) {
 				materialized = groups;
@@ -446,6 +475,10 @@ struct AggregateEstimator {
 			// Keep room for variable data in the active partitions even when other blocks are evictable.
 			const auto heap = source_workers * partition_rows * heap_width;
 			const auto resident = MaxValue(double(sink_floor), NativeCandidateAdd(source_floor, heap));
+			if (!distinct && cursor.heap_bytes_per_group > 0) {
+				cost.extra_cpu_work =
+				    NativeCandidateAdd(cost.extra_cpu_work, cursor.heap_comparisons * cost.inputs[0].local_rows);
+			}
 			cost.fixed_memory_bytes = NativeCandidateAdd(cost.fixed_memory_bytes, resident);
 			cost.aggregate_memory_bytes = NativeCandidateAdd(*cost.aggregate_memory_bytes, MaxValue(peak, resident));
 		};
@@ -1092,6 +1125,7 @@ struct AggregateEstimator {
 				const auto size = bound.Function().GetStateSize(bound.BindInfo().get());
 				if (hash) {
 					cursor.hash->state_sizes.push_back(size);
+					cursor.hash->AddHeap(bound, cost.inputs[0].width_bytes);
 				}
 				cost.group_state_bytes = NativeCandidateAdd(cost.group_state_bytes, double(size));
 			}

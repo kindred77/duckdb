@@ -3,6 +3,10 @@
 #include "duckdb/optimizer/cbo/xforms/native_rule_fragment.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/limit_pushdown.hpp"
+#include "duckdb/optimizer/topn_window_elimination.hpp"
+#include "duckdb/function/builtin_function_lookup.hpp"
+#include "duckdb/planner/operator/logical_window.hpp"
+#include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_limit.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
@@ -31,6 +35,48 @@
 namespace duckdb {
 
 namespace {
+// A composite sort key lets the native per-group heap compare both keys, including NULL placement.
+bool RewriteCompositeWindow(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+	auto &window = plan->children.front()->Cast<LogicalWindow>();
+	if (window.expressions.size() != 1 || window.children.front()->types.size() > 16) {
+		return false;
+	}
+	auto &expr = window.expressions[0]->Cast<BoundWindowExpression>();
+	if (expr.GetExpressionType() != ExpressionType::WINDOW_ROW_NUMBER || expr.Partitions().size() != 1 ||
+	    expr.OrderBy().size() != 2 || !expr.ArgOrders().empty() || expr.StartExpr() || expr.EndExpr()) {
+		return false;
+	}
+	for (auto &type : window.children.front()->types) {
+		if (!type.IsIntegral() || type.HasAlias()) {
+			return false;
+		}
+	}
+	vector<unique_ptr<Expression>> arguments;
+	for (auto &order : expr.OrderBy()) {
+		auto &key = *order.expression;
+		if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || !key.GetReturnType().IsIntegral() ||
+		    key.GetReturnType().HasAlias() ||
+		    (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING) ||
+		    (order.null_order != OrderByNullType::NULLS_FIRST && order.null_order != OrderByNullType::NULLS_LAST)) {
+			return false;
+		}
+		arguments.push_back(key.Copy());
+		arguments.push_back(make_uniq<BoundConstantExpression>(Value(order.GetOrderModifier())));
+	}
+	auto packed = BindBuiltinScalarFunction(optimizer.context, "create_sort_key", std::move(arguments));
+	auto &orders = expr.OrderByMutable();
+	orders.clear();
+	orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST, std::move(packed));
+	const auto n = TopNWindowElimination::CanOptimize(*plan, optimizer.context);
+	if (!n.IsValid() || n.GetIndex() < 2 || n.GetIndex() > STANDARD_VECTOR_SIZE ||
+	    (window.partition_limit.IsValid() && n.GetIndex() > window.partition_limit.GetIndex())) {
+		return false;
+	}
+	TopNWindowElimination elimination(optimizer.context, optimizer, nullptr);
+	plan = elimination.Optimize(std::move(plan));
+	return !elimination.UsedLateMaterialization() && plan->type == LogicalOperatorType::LOGICAL_PROJECTION;
+}
+
 constexpr idx_t MAX_TOPN_PARTITIONS = 1024;
 
 bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
@@ -421,6 +467,26 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 		    CreateFrozenFragmentGenerator(reverse ? RewritePartitionTopN<true> : RewritePartitionTopN<false>, 64, 64);
 		registry.RegisterBuiltin(std::move(partition));
 	}
+	NativeRuleDefinition composite;
+	composite.name = "composite_window_top_n";
+	composite.option = OptimizerType::TOP_N_WINDOW_ELIMINATION;
+	composite.dependency = NativeRuleDependency::BINDING_REGION;
+	auto window =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_WINDOW, {MemoPattern::CreateGroupPattern()});
+	composite.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {std::move(window)});
+	composite.root_predicate = [](const LogicalOperator &op) {
+		if (op.expressions.size() != 1 || !BoundComparisonExpression::IsComparison(*op.expressions[0])) {
+			return false;
+		}
+		auto type = op.expressions[0]->GetExpressionType();
+		return type == ExpressionType::COMPARE_LESSTHAN || type == ExpressionType::COMPARE_LESSTHANOREQUALTO;
+	};
+	composite.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		return !context.memo.GetOperatorSnapshot(binding.expression).RequiresSeparateEvaluation() &&
+		       !context.memo.GetOperatorSnapshot(binding.children[0].expression).RequiresSeparateEvaluation();
+	};
+	composite.generate = CreateFrozenFragmentGenerator(RewriteCompositeWindow, 32, 32);
+	registry.RegisterBuiltin(std::move(composite));
 }
 
 void RegisterNativeLimitRules(NativeRuleRegistry &registry) {

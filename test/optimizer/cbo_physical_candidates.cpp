@@ -3246,6 +3246,44 @@ TEST_CASE("CBO prices one growing hash table for serial in-memory groups", "[cbo
 	CHECK(peaks[0] < peaks[1]);
 }
 
+TEST_CASE("CBO charges per-group binary heap capacity and retained serial groups", "[cbo][cbo_aggregate_memory]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE heap_input AS "
+	                          "SELECT (i%250000)::INTEGER k,i FROM range(1000000) t(i)"));
+	auto price = [&](idx_t n, bool external) {
+		REQUIRE_NO_FAIL(con.Query(external ? "SET debug_force_external=true" : "SET debug_force_external=false"));
+		con.BeginTransaction();
+		Memo memo;
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT k,arg_min(i,i,2) FROM heap_input GROUP BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &aggregate = planner.plan->children.at(0)->Cast<LogicalAggregate>();
+		auto &heap = aggregate.expressions.at(0)->Cast<BoundAggregateExpression>();
+		// Window elimination emits a BIGINT constant directly, before physical costing.
+		heap.GetChildrenMutable().at(2) = make_uniq<BoundConstantExpression>(Value::BIGINT(int64_t(n)));
+		auto group = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
+		RequiredProperties required;
+		required.columns = provider.GetOutputColumns(group, budget);
+		auto seed = FirstSeedForTest(provider, group, required, {}, budget);
+		REQUIRE(seed);
+		REQUIRE(seed->cost.operation == CostOperation::HASH_AGGREGATE);
+		REQUIRE(seed->cost.aggregate_memory_bytes);
+		auto result = make_pair(*seed->cost.aggregate_memory_bytes, seed->cost.extra_cpu_work);
+		con.Rollback();
+		return result;
+	};
+	const auto small = price(2, false);
+	const auto large = price(8, false);
+	CHECK(small.first < large.first);
+	CHECK(small.second < large.second);
+	CHECK(large.first < price(8, true).first);
+}
+
 TEST_CASE("CBO native projection registration work grows linearly with column count",
           "[cbo][cbo_physical_candidates]") {
 	DuckDB db(nullptr);

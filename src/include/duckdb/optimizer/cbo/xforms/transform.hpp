@@ -134,6 +134,7 @@ enum class TransformId : idx_t {
 	REVERSE_TOP_N = 121,
 	BOUND_TOP_N = 122,
 	TOP_N_TO_BUCKET_TOP_N = 123,
+	COMPOSITE_WINDOW_TOP_N = 124,
 	BUILTIN_COUNT
 };
 
