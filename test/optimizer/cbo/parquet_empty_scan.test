@@ -5,6 +5,9 @@
 require parquet
 
 statement ok
+SET threads=1
+
+statement ok
 SET debug_enable_cbo=true
 
 statement ok
@@ -20,6 +23,26 @@ query I
 SELECT i FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE k > 4094
 ----
 4095
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE i<2048 AND k>5000
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE i BETWEEN 5000.5 AND 6000.5
+----
+physical_plan	<REGEX>:(?s).*Empty Result.*
+
+query I
+SELECT count(*) FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE i<2048 AND k>=2048
+----
+0
+
+query I
+SELECT i FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE i<=2048 AND k>=2048
+----
+2048
 
 statement ok
 PREPARE check_file AS SELECT count(*) FROM read_parquet('{TEST_DIR}/empty_scan.parquet') WHERE k > 5000

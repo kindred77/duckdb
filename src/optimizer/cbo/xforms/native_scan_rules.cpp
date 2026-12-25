@@ -37,8 +37,9 @@ bool ProvesEmptyScan(const MemoBinding &binding, NativeRuleContext &context) {
 		}
 		for (auto &entry : get.table_filters.ColumnFilters()) {
 			auto &filter = ExpressionFilter::GetExpressionFilter(entry.Filter(), "ProvesEmptyScan");
-			if (!BoundComparisonExpression::IsComparison(*filter.expr) || filter.expr->HasParameter() ||
-			    filter.expr->IsVolatile() || filter.expr->CanThrow()) {
+			if ((!BoundComparisonExpression::IsComparison(*filter.expr) &&
+			     filter.expr->GetExpressionType() != ExpressionType::COMPARE_BETWEEN) ||
+			    filter.expr->HasParameter() || filter.expr->IsVolatile() || filter.expr->CanThrow()) {
 				return false;
 			}
 		}
@@ -150,7 +151,7 @@ void RegisterNativeScanRules(NativeRuleRegistry &registry) {
 		auto &get = op.Cast<LogicalGet>();
 		return !get.dynamic_filters && !get.at_clause && get.table_filters.ColumnFilterCount() != 0 &&
 		       (TableScanFunction::SupportsBindDataCopy(get.function) ||
-		        (get.function.get_partition_stats_bounded && get.table_filters.ColumnFilterCount() == 1 &&
+		        (get.function.get_partition_stats_bounded && get.table_filters.ColumnFilterCount() <= 2 &&
 		         !get.table_filters.HasMultiColumnFilters()));
 	};
 	empty.legal = ProvesEmptyScan;
