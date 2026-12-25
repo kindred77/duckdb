@@ -2196,6 +2196,35 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 	});
 }
 
+TEST_CASE("CBO prices shallow filtered join TopN before broad expansion", "[cbo][cbo_join_topn]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i, i%13 k FROM range(10000) t(i)"));
+	auto disabled = GENERATE(false, true);
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
+	}
+	con.context->RunFunctionInTransaction([&]() {
+		auto stages = [&](const string &from, const string &limit) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT a.i,b.i FROM f a JOIN f b ON a.k=b.k " + from + " ORDER BY a.i,b.i LIMIT " +
+			                  limit);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			const auto &info = optimizer.GetInfo();
+			CHECK(info.stages.back().had_plan);
+			CHECK(info.selected_cost <= info.incumbent_cost);
+			return info.stages.size();
+		};
+		string filter = "WHERE a.i<100 AND b.i<100";
+		CHECK(stages(filter, "10") == (disabled ? 2 : 4));
+		CHECK(stages(filter, "10 OFFSET 500000") == 2);
+		CHECK(stages("JOIN f c ON c.i=a.k " + filter, "10") == 2);
+	});
+}
+
 TEST_CASE("CBO reserves pricing for filtered outer joins under scalar aggregates", "[cbo][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);

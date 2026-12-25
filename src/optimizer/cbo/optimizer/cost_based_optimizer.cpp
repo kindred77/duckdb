@@ -479,7 +479,29 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
 
-enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT };
+static bool IsBinaryScanJoin(const LogicalOperator &join, SearchBudget &budget, bool allow_mark) {
+	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join.children.size() != 2) {
+		return false;
+	}
+	auto type = join.Cast<LogicalComparisonJoin>().join_type;
+	if (type != JoinType::INNER && !(allow_mark && type == JoinType::MARK)) {
+		return false;
+	}
+	for (auto &child : join.children) {
+		reference<const LogicalOperator> input = *child;
+		while (input.get().children.size() == 1 && (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+		                                            input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
+			budget.RecordMandatoryWork();
+			input = *input.get().children.front();
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_GET || !input.get().children.empty()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT, FILTERED_JOIN };
 
 static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget, bool distinct_enabled) {
 	reference<const LogicalOperator> current = plan;
@@ -522,6 +544,10 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 	while (true) {
 		budget.RecordMandatoryWork();
 		auto &op = current.get();
+		if (small && filtered && !grouped && plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
+		    IsBinaryScanJoin(op, budget, false)) {
+			return OrderedScanSearch::FILTERED_JOIN;
+		}
 		// A unary consumer can expose the producer scan after single-use inlining.
 		if (producer && op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
@@ -587,28 +613,6 @@ static bool IsGroupedCTEChain(const LogicalOperator &plan, SearchBudget &budget)
 	return plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && grouped(current.get());
 }
 
-static bool IsFilteredDistinctJoin(const LogicalOperator &join, SearchBudget &budget) {
-	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join.children.size() != 2) {
-		return false;
-	}
-	auto type = join.Cast<LogicalComparisonJoin>().join_type;
-	if (type != JoinType::INNER && type != JoinType::MARK) {
-		return false;
-	}
-	for (auto &child : join.children) {
-		reference<const LogicalOperator> input = *child;
-		while (input.get().children.size() == 1 && (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
-		                                            input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
-			budget.RecordMandatoryWork();
-			input = *input.get().children.front();
-		}
-		if (input.get().type != LogicalOperatorType::LOGICAL_GET || !input.get().children.empty()) {
-			return false;
-		}
-	}
-	return true;
-}
-
 enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
 static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBudget &budget) {
@@ -626,7 +630,7 @@ static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBu
 				if (scan(child)) {
 					return DistinctInput::SIMPLE;
 				}
-				if (IsFilteredDistinctJoin(child, budget)) {
+				if (IsBinaryScanJoin(child, budget, true)) {
 					for (auto &expr : op.expressions) {
 						budget.RecordMandatoryWork();
 						if (expr->Cast<BoundAggregateExpression>().IsDistinct()) {
@@ -1299,7 +1303,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	                              eligible.grouped_aggregates == 1 && !eligible.multi_branch_distinct && !filtered &&
 	                              !range_split && !cte_threshold &&
 	                              !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE);
-	const bool bounded_expansion = range_split || distinct_split || grouped_cte || conditional_join ||
+	const bool join_topn =
+	    ordered_scan == OrderedScanSearch::FILTERED_JOIN && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
+	const bool bounded_expansion = join_topn || range_split || distinct_split || grouped_cte || conditional_join ||
 	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
 	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
@@ -1330,6 +1336,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (rule.option &&
 				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
+				     (join_topn && (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER ||
+				                    *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
+				                    *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
 				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
 				     (distinct_join && (*rule.option == OptimizerType::MARK_JOIN_SIMPLIFIER ||
 				                        *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||
