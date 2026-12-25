@@ -786,21 +786,33 @@ FilterPropagateResult StringStats::CheckZonemap(string_t min, StringStatsType mi
 		}
 		return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 	case ExpressionType::COMPARE_GREATERTHAN:
+		if (min_comp < 0) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
 		if (max_comp < 0 || (max_comp == 0 && max_type != StringStatsType::EXACT_STATS)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		if (min_comp < 0) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
 		if (max_comp <= 0) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	case ExpressionType::COMPARE_LESSTHAN:
+		if (max_comp > 0) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
 		if (min_comp > 0 || (min_comp == 0 && min_type != StringStatsType::EXACT_STATS)) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}
 		return FilterPropagateResult::FILTER_ALWAYS_FALSE;
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		if (max_comp > 0) {
+			return FilterPropagateResult::FILTER_ALWAYS_TRUE;
+		}
 		if (min_comp >= 0) {
 			return FilterPropagateResult::NO_PRUNING_POSSIBLE;
 		}

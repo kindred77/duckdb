@@ -150,3 +150,40 @@ statement error
 SELECT count(*) FROM read_parquet('{TEST_DIR}/overflow_filter.parquet') WHERE k::INTEGER > 0
 ----
 <REGEX>:.*out of range.*
+
+statement ok
+COPY (SELECT 'prefix-common-' || i::VARCHAR AS s, nullif(i, 1)::VARCHAR AS n FROM range(4096) t(i))
+TO '{TEST_DIR}/string_range.parquet' (FORMAT parquet, ROW_GROUP_SIZE 2048)
+
+statement ok
+CREATE VIEW string_range AS SELECT * FROM read_parquet('{TEST_DIR}/string_range.parquet')
+
+query II
+EXPLAIN SELECT count(*) FROM string_range WHERE s <= 'z'
+----
+physical_plan	<!REGEX>:(?s).*READ_PARQUET.*
+
+query I
+SELECT count(*) FROM string_range WHERE s < 'z'
+----
+4096
+
+query I
+SELECT count(*) FROM string_range WHERE s > 'a'
+----
+4096
+
+query I
+SELECT count(*) FROM string_range WHERE s >= 'a'
+----
+4096
+
+query I
+SELECT count(*) FROM string_range WHERE n <= 'z'
+----
+4095
+
+query I
+SELECT count(*) FROM string_range WHERE s <= 'prefix-common-1'
+----
+2
