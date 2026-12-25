@@ -2092,6 +2092,37 @@ TEST_CASE("CBO prices dominant consumer sorts before expanding CTE alternatives"
 	}
 }
 
+TEST_CASE("CBO estimates grouped extrema against the source key domain", "[cbo][cbo_extrema_domain]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i%10 k,i id,i%100 bucket FROM range(10000) t(i)"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto estimate = [&](string expression) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT * FROM (SELECT k," + expression +
+			                  " v FROM fact GROUP BY k) d JOIN fact f ON d.v=f." +
+			                  (expression == "min(bucket)" ? "bucket" : "id"));
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			double rows = 0;
+			optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &, const SearchEngine &, const CostContext &best) {
+				    rows = best.input.output.local_rows;
+			    });
+			return rows;
+		};
+		auto rows = estimate("min(id)");
+		CHECK(rows > 0);
+		CHECK(rows < 100);
+		CHECK(estimate("max(id)") == rows);
+		CHECK(estimate("min(bucket)") > rows);
+		CHECK(estimate("sum(id)") == 10000);
+	});
+}
+
 TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[cbo][cbo_filter_stage]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -1,5 +1,6 @@
 #include "duckdb/common/multi_file/table_function_multi_file.hpp"
 #include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/optimizer/cbo/base/native_type_width.hpp"
@@ -2059,6 +2060,41 @@ static bool BindOuterStatistics(LogicalOperator &node, vector<NativeStatisticsVi
 	return true;
 }
 
+static void DeriveExtremumDomains(const LogicalAggregate &aggregate, const RelationStats &input, RelationStats &result,
+                                  SearchBudget &budget) {
+	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
+	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
+		return;
+	}
+	RelationColumnStatsLookup columns(input);
+	for (idx_t i = 0; i < aggregate.expressions.size(); i++) {
+		budget.RecordMandatoryWork();
+		auto &expr = *aggregate.expressions[i];
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE || !expr.GetReturnType().IsIntegral()) {
+			continue;
+		}
+		auto &agg = expr.Cast<BoundAggregateExpression>();
+		auto &name = agg.Function().GetName();
+		if ((name != "min" && name != "max") || !agg.Function().HasSingleValueIdentity() || agg.GetFilter() ||
+		    agg.GetChildren().size() != 1 || agg.StateExportMode() != AggregateStateExportMode::NONE) {
+			continue;
+		}
+		auto &arg = *agg.GetChildren().front();
+		if (arg.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    arg.GetReturnType() != expr.GetReturnType()) {
+			continue;
+		}
+		auto source = columns.Find(arg.Cast<BoundColumnRefExpression>().Binding());
+		auto &domain = result.columns[aggregate.groups.size() + i].total_domain;
+		if (source && source->base_stats && !source->base_stats->CanHaveNull() &&
+		    source->total_domain.CanEstimateCoverage() && domain.source == DistinctCountSource::CARDINALITY &&
+		    source->total_domain.distinct_count > result.cardinality) {
+			// An extremum selects an input value, without proving coverage of its source domain.
+			domain = DistinctCount(source->total_domain.distinct_count, DistinctCountSource::COMBINED);
+		}
+	}
+}
+
 static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
 	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
 	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
@@ -2216,8 +2252,8 @@ static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJo
 	return members;
 }
 
-static void RefineFilteredKeyJoin(LogicalComparisonJoin &join, const RelationStats &left, const RelationStats &right,
-                                  RelationStats &result) {
+static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left, const RelationStats &right,
+                          RelationStats &result) {
 	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.expressions.empty()) {
 		return;
 	}
@@ -2232,6 +2268,24 @@ static void RefineFilteredKeyJoin(LogicalComparisonJoin &join, const RelationSta
 	if (lhs.Depth() || rhs.Depth() || !lhs.GetReturnType().IsIntegral() || lhs.GetReturnType() != rhs.GetReturnType()) {
 		return;
 	}
+	auto l = left.GetColumnStats(lhs.Binding());
+	auto r = right.GetColumnStats(rhs.Binding());
+	if (!l || !r) {
+		return;
+	}
+	if (left.row_retention == 1 && right.row_retention == 1) {
+		const bool left_smaller = left.cardinality < right.cardinality;
+		auto &small = left_smaller ? *l : *r;
+		auto &large = left_smaller ? *r : *l;
+		auto rows = MaxValue(left.cardinality, right.cardinality);
+		auto domain = large.total_domain.distinct_count;
+		if (result.cardinality == rows && small.total_domain.source == DistinctCountSource::COMBINED &&
+		    large.total_domain.CanEstimateCoverage() && large.base_stats && !large.base_stats->CanHaveNull() &&
+		    domain == small.total_domain.distinct_count && domain > MinValue(left.cardinality, right.cardinality)) {
+			RelationStatisticsHelper::ApplyCardinality(result, left.cardinality * right.cardinality / domain);
+		}
+		return;
+	}
 	const bool left_filtered = left.row_retention < 1;
 	auto &keys = left_filtered ? left : right;
 	auto &probe = left_filtered ? right : left;
@@ -2239,9 +2293,7 @@ static void RefineFilteredKeyJoin(LogicalComparisonJoin &join, const RelationSta
 	    result.cardinality != probe.cardinality) {
 		return;
 	}
-	auto l = left.GetColumnStats(lhs.Binding());
-	auto r = right.GetColumnStats(rhs.Binding());
-	if (!l || !r || !l->base_stats || !r->base_stats || l->base_stats->CanHaveNull() || r->base_stats->CanHaveNull() ||
+	if (!l->base_stats || !r->base_stats || l->base_stats->CanHaveNull() || r->base_stats->CanHaveNull() ||
 	    !l->total_domain.CanEstimateCoverage() || !r->total_domain.CanEstimateCoverage()) {
 		return;
 	}
@@ -2558,6 +2610,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		                                                             &result.grouping_set_rows, group_key_nullable);
 		if (relation) {
 			RefineCaseGroups(aggregate, *relation, budget);
+			DeriveExtremumDomains(aggregate, children[0].relation, *relation, budget);
 		}
 		for (auto &metadata : aggregate.group_stats) {
 			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
@@ -2596,8 +2649,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	if (relation && shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2 &&
 	    !bound_outer && scoped_join.expressions.empty()) {
-		RefineFilteredKeyJoin(node->Cast<LogicalComparisonJoin>(), children[0].relation, children[1].relation,
-		                      *relation);
+		RefineKeyJoin(node->Cast<LogicalComparisonJoin>(), children[0].relation, children[1].relation, *relation);
 	}
 	if (relation && shape.type == LogicalOperatorType::LOGICAL_FILTER && !bound_outer && !partition) {
 		RefineCrossProductEquality(memo, groups[0], shape, children[0].relation, *relation, budget);
