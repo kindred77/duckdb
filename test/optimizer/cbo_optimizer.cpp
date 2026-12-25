@@ -742,6 +742,61 @@ TEST_CASE("CBO TopN rejects an overflowing heap size before native construction"
 	con.Rollback();
 }
 
+TEST_CASE("CBO bucket TopN counts complete leading key groups before paging", "[cbo][cbo_bucket_topn]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE bucket_input(k TINYINT, v INTEGER); "
+	                          "INSERT INTO bucket_input SELECT nullif(i % 32, 0) - 16, nullif(i % 4101, 0) "
+	                          "FROM range(131072) t(i)"));
+	Connection reference(db);
+	REQUIRE_NO_FAIL(reference.Query("SET threads=1; SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (auto order : {"k ASC NULLS FIRST, v DESC NULLS LAST", "k DESC NULLS LAST, v ASC NULLS FIRST"}) {
+		for (idx_t offset : {4090, 65530, 126970, 131073}) {
+			const auto sql =
+			    "SELECT v,k FROM bucket_input ORDER BY " + string(order) + " LIMIT 25 OFFSET " + to_string(offset);
+			auto expected = reference.Query(sql);
+			REQUIRE_NO_FAIL(*expected);
+			auto prepared = con.Prepare(sql);
+			REQUIRE_FALSE(prepared->HasError());
+			auto &config = ClientConfig::GetConfig(*con.context);
+			idx_t calls = 0;
+			config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
+				calls++;
+				REQUIRE(data.physical_plan->Root().ToString().find("Bucket") != string::npos);
+				return PhysicalResultCollector::GetResultCollector(context, data);
+			};
+			for (idx_t repeat = 0; repeat < 2; repeat++) {
+				auto actual = prepared->Execute();
+				REQUIRE_NO_FAIL(*actual);
+				string error;
+				REQUIRE(ColumnDataCollection::ResultEquals(expected->Collection(), actual->Collection(), error));
+			}
+			config.get_result_collector = nullptr;
+			REQUIRE(calls == 2);
+		}
+	}
+}
+
+TEST_CASE("CBO bucket TopN leaves shallow, parallel and unsupported orderings alone", "[cbo][cbo_bucket_topn]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE bucket_controls AS SELECT (i%32)::TINYINT k, "
+	                          "i::INTEGER v FROM range(131072) t(i); SET debug_enable_cbo=true"));
+	auto check = [&](const string &keys, idx_t offset) {
+		auto result = con.Query("EXPLAIN SELECT k,v FROM bucket_controls ORDER BY " + keys + " LIMIT 5 OFFSET " +
+		                        to_string(offset));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->ToString().find("Bucket") == string::npos);
+	};
+	check("k,v", 1);
+	check("v,k", 65536);
+	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
+	check("k,v", 65536);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET disabled_optimizers='top_n'"));
+	check("k,v", 65536);
+}
+
 TEST_CASE("CBO full sorting remains competitive with a large TopN heap", "[cbo][cbo_topn]") {
 	DuckDB db(nullptr);
 	Connection con(db);

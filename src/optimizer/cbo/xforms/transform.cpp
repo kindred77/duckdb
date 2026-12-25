@@ -147,11 +147,13 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	    "ExpressionGetToRuntimeValues",
 	    "reverse_top_n",
 	    "bound_top_n",
+	    "TopNToBucketTopN",
 	};
 	static_assert(sizeof(names) / sizeof(names[0]) == idx_t(TransformId::BUILTIN_COUNT), "Incomplete transform names");
 	for (idx_t i = 0; i < idx_t(TransformId::BUILTIN_COUNT); i++) {
 		const bool implementation =
-		    i >= idx_t(TransformId::GET_TO_SCAN) && i <= idx_t(TransformId::EXPRESSION_GET_TO_RUNTIME_VALUES);
+		    (i >= idx_t(TransformId::GET_TO_SCAN) && i <= idx_t(TransformId::EXPRESSION_GET_TO_RUNTIME_VALUES)) ||
+		    i == idx_t(TransformId::TOP_N_TO_BUCKET_TOP_N);
 		if (implementation == (kind == TransformKind::IMPLEMENT) && names[i] && name == names[i]) {
 			return TransformId(i);
 		}
@@ -235,6 +237,7 @@ TransformSet LogicalCandidates(LogicalOperatorType root) {
 		result.Include(TransformId::GROUP_BY_TOP_KEY);
 		result.Include(TransformId::LATE_FETCH_TOP_N);
 		result.Include(TransformId::TOP_NTO_TOP_N);
+		result.Include(TransformId::TOP_N_TO_BUCKET_TOP_N);
 		break;
 	case LogicalOperatorType::LOGICAL_SAMPLE:
 		result.Include(TransformId::SAMPLE_TO_SCAN);

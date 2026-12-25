@@ -403,6 +403,29 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	RegisterShapeRule<cbo::PhysicalOrder, LogicalOrder>(registry, "OrderToOrder", NativePhysicalImplementation::ORDER,
 	                                                    1);
 	RegisterShapeRule<cbo::PhysicalTopN, LogicalTopN>(registry, "TopNToTopN", NativePhysicalImplementation::TOP_N, 1);
+	RegisterPhysicalRule<cbo::PhysicalBucketTopN>(
+	    registry, "TopNToBucketTopN", NativePhysicalImplementation::TOP_N,
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N, {MemoPattern::CreateGroupPattern()}),
+	    [](const LogicalOperator &op, idx_t arity) {
+		    const auto &top = op.Cast<LogicalTopN>();
+		    if (arity != 1 || top.orders.size() != 2 || top.types.size() != 2 || top.offset < STANDARD_VECTOR_SIZE ||
+		        !top.limit || top.limit > NumericLimits<idx_t>::Maximum() - top.offset ||
+		        top.orders.front().expression->GetReturnType() != LogicalType::TINYINT ||
+		        top.orders.back().expression->GetReturnType() != LogicalType::INTEGER) {
+			    return false;
+		    }
+		    for (auto &order : top.orders) {
+			    if (order.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			        order.expression->Cast<BoundColumnRefExpression>().Depth() ||
+			        (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING) ||
+			        (order.null_order != OrderByNullType::NULLS_FIRST &&
+			         order.null_order != OrderByNullType::NULLS_LAST)) {
+				    return false;
+			    }
+		    }
+		    return true;
+	    },
+	    PhysicalOperatorId(native_family::BUCKET_TOP_N));
 	RegisterShapeRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(registry, "TopKeyFilterToTopKeyFilter",
 	                                                                  NativePhysicalImplementation::TOP_KEY_FILTER, 1);
 	RegisterShapeRule<cbo::PhysicalStreamingLimit, LogicalLimit>(registry, "LimitToStreamingLimit",

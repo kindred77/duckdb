@@ -11,10 +11,15 @@ class PhysicalOperator;
 class PhysicalPlanGenerator;
 struct DynamicFilterData;
 
+enum class TopNStrategy : uint8_t { HEAP, BUCKET };
+
+PhysicalOperator &BuildBucketTopN(ClientContext &context, PhysicalPlanGenerator &generator, LogicalTopN &logical,
+                                  PhysicalOperator &child);
+
 //! Frozen native TopN program for one selected input and planning scope.
 class NativeTopNRecipe {
 public:
-	NativeTopNRecipe(ClientContext &context, LogicalTopN &logical);
+	NativeTopNRecipe(ClientContext &context, LogicalTopN &logical, TopNStrategy strategy = TopNStrategy::HEAP);
 	~NativeTopNRecipe();
 	NativeTopNRecipe(const NativeTopNRecipe &) = delete;
 	NativeTopNRecipe &operator=(const NativeTopNRecipe &) = delete;
@@ -29,6 +34,7 @@ private:
 	void ValidateSignature(const LogicalTopN &logical, const vector<LogicalType> &actual_input, bool bound) const;
 
 	NativeFrozenPlanScope scope;
+	TopNStrategy strategy;
 	vector<BoundOrderByNode> orders;
 	vector<LogicalType> input_types;
 	vector<LogicalType> output_types;

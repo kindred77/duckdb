@@ -193,8 +193,10 @@ optional_idx PhysicalDistinctLimit(const LogicalLimit &limit);
 
 shared_ptr<const CostProgram> OrderingCost(CostOperation operation, const NativeScalarProperties &scalar);
 
-template <class LOGICAL, CostOperation OPERATION>
-class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL> {
+const LocalCostModel &BucketTopNCost();
+
+template <class LOGICAL, CostOperation OPERATION, bool BUCKET = false>
+class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION, BUCKET>, LOGICAL> {
 public:
 	ExchangeFlow ExchangeInput() const override {
 		return OPERATION == CostOperation::SORT    ? ExchangeFlow::BARRIER
@@ -210,7 +212,7 @@ public:
 		if constexpr (LOGICAL::TYPE == LogicalLimit::TYPE) {
 			return LimitMapping();
 		} else if constexpr (OPERATION == CostOperation::TOP_N) {
-			return TopNMapping();
+			return BUCKET ? BucketTopNMapping() : TopNMapping();
 		} else if constexpr (OPERATION == CostOperation::TOP_KEY_FILTER) {
 			return TopKeyMapping();
 		} else {
@@ -225,7 +227,7 @@ public:
 		}
 		return OrderingCost(OPERATION, scalar);
 	}
-	using SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION>, LOGICAL>::SnapshotOperator;
+	using SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION, BUCKET>, LOGICAL>::SnapshotOperator;
 
 	bool AcceptsArity(idx_t arity) const override {
 		return arity == 1;
@@ -270,6 +272,9 @@ public:
 	}
 
 	optional_ptr<const LocalCostModel> CostModel() const override {
+		if constexpr (BUCKET) {
+			return BucketTopNCost();
+		}
 		if (PassThrough()) {
 			return pass_through;
 		}
@@ -289,6 +294,7 @@ private:
 };
 
 using PhysicalOrder = PhysicalOrdering<LogicalOrder, CostOperation::SORT>;
+using PhysicalBucketTopN = PhysicalOrdering<LogicalTopN, CostOperation::TOP_N, true>;
 using PhysicalTopN = PhysicalOrdering<LogicalTopN, CostOperation::TOP_N>;
 using PhysicalTopKeyFilter = PhysicalOrdering<LogicalTopKeyFilter, CostOperation::TOP_KEY_FILTER>;
 using PhysicalStreamingLimit = PhysicalOrdering<LogicalLimit, CostOperation::LIMIT>;

@@ -25,6 +25,7 @@ namespace {
 struct SelectedBoundaryNode {
 	reference<cbo::PhysicalExpression> selected;
 	reference<LogicalOperator> logical;
+	TopNStrategy strategy = TopNStrategy::HEAP;
 };
 
 struct SelectedBounds final : TypedPhysicalBinding<SelectedBounds> {
@@ -48,7 +49,7 @@ struct SelectedBounds final : TypedPhysicalBinding<SelectedBounds> {
 		for (auto &entry : top_ns) {
 			checkpoint();
 			auto &top = entry.logical.get().Cast<LogicalTopN>();
-			auto program = make_shared_ptr<NativeTopNRecipe>(context, top);
+			auto program = make_shared_ptr<NativeTopNRecipe>(context, top, entry.strategy);
 			program->Bind(context, top);
 			NativeBinding(entry.selected.get()).Set(std::move(program));
 		}
@@ -130,7 +131,7 @@ public:
 	}
 };
 
-template <class LOGICAL, class RECIPE>
+template <class LOGICAL, class RECIPE, TopNStrategy STRATEGY = TopNStrategy::HEAP>
 class TopEmitter final : public NativeExecutionMapping {
 public:
 	void Extract(const ExtractedOccurrence &occurrence) const override {
@@ -140,7 +141,7 @@ public:
 		if constexpr (std::is_same<LOGICAL, LogicalTopKeyFilter>::value) {
 			bounds.top_keys.emplace(logical.Cast<LogicalTopKeyFilter>(), SelectedBoundaryNode {node, logical});
 		} else {
-			bounds.top_ns.push_back({node, logical});
+			bounds.top_ns.push_back({node, logical, STRATEGY});
 			node.warn_unordered_offset = logical.Cast<LogicalTopN>().warn_unordered_offset;
 		}
 	}
@@ -230,6 +231,10 @@ const ExecutionMapping &OrderMapping() {
 }
 const ExecutionMapping &TopNMapping() {
 	static const NoDestructor<TopEmitter<LogicalTopN, NativeTopNRecipe>> mapping;
+	return *mapping;
+}
+const ExecutionMapping &BucketTopNMapping() {
+	static const NoDestructor<TopEmitter<LogicalTopN, NativeTopNRecipe, TopNStrategy::BUCKET>> mapping;
 	return *mapping;
 }
 const ExecutionMapping &TopKeyMapping() {

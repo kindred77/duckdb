@@ -5500,9 +5500,9 @@ TEST_CASE("CBO logical candidate declarations cover built-in transforms regardle
 	RegisterNativeRowNumberRules(registry);
 	registry.Freeze();
 	const auto count = registry.GetRuleCount();
-	const auto implementations =
-	    idx_t(TransformId::EXPRESSION_GET_TO_RUNTIME_VALUES) - idx_t(TransformId::GET_TO_SCAN) + 1;
-	REQUIRE(count == idx_t(TransformId::BUILTIN_COUNT) - implementations);
+	// The two ordered sample variants retain reserved IDs but share their base implementation rules.
+	const auto registered = count + registry.Implementations().size();
+	REQUIRE(registered + 2 == idx_t(TransformId::BUILTIN_COUNT));
 	auto stage = registry.ExplorationStage(vector<bool>(count, true));
 	for (idx_t t = 0; t < 256; t++) {
 		const auto root = LogicalOperatorType(t);

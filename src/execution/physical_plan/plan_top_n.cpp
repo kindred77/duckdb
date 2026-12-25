@@ -18,8 +18,8 @@
 
 namespace duckdb {
 
-NativeTopNRecipe::NativeTopNRecipe(ClientContext &context, LogicalTopN &logical)
-    : scope(context, logical),
+NativeTopNRecipe::NativeTopNRecipe(ClientContext &context, LogicalTopN &logical, TopNStrategy strategy_p)
+    : scope(context, logical), strategy(strategy_p),
       input_types(logical.children.size() == 1 ? logical.children[0]->types : vector<LogicalType>()),
       output_types(logical.types), limit(logical.limit), offset(logical.offset),
       unpruned_offset(logical.unpruned_offset), warn_unordered_offset(logical.warn_unordered_offset) {
@@ -30,7 +30,9 @@ NativeTopNRecipe::NativeTopNRecipe(ClientContext &context, LogicalTopN &logical)
 		context.InterruptCheck();
 		orders.push_back(order.Copy());
 	}
-	dynamic_program = TopN::DescribeDynamicFilters(context, logical);
+	if (strategy == TopNStrategy::HEAP) {
+		dynamic_program = TopN::DescribeDynamicFilters(context, logical);
+	}
 }
 
 NativeTopNRecipe::~NativeTopNRecipe() = default;
@@ -110,6 +112,9 @@ PhysicalOperator &NativeTopNRecipe::Build(ClientContext &context, PhysicalPlanGe
 	ValidateSignature(logical, child.types, true);
 	if (bool(logical.dynamic_filter) != bool(dynamic_program)) {
 		throw InternalException("Frozen TopN physical input schema or construction mode changed");
+	}
+	if (strategy == TopNStrategy::BUCKET) {
+		return BuildBucketTopN(context, generator, logical, child);
 	}
 	return BuildNativeTopN(context, generator, child, logical.types, std::move(logical.orders), limit, offset,
 	                       std::move(logical.dynamic_filter), logical.estimated_cardinality, warn_unordered_offset);

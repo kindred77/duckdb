@@ -1,3 +1,5 @@
+#include "duckdb/common/no_destructor.hpp"
+#include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "../engine/fixed_request.hpp"
 #include "order_cost.hpp"
 #include "duckdb/common/sorting/sort_key.hpp"
@@ -176,6 +178,60 @@ private:
 	TopKeySourceProgress progress;
 	shared_ptr<const NativeTopKeyMemory> memory;
 };
+class BucketTopNModel final : public LocalCostModel {
+public:
+	LocalCost Estimate(const LocalCostInput &input) const override {
+		if (input.operation != CostOperation::TOP_N || input.inputs.size() != 1 || input.allocated_groups < 1) {
+			throw InvalidInputException("Invalid CBO bucket TopN input");
+		}
+		const auto rows = input.inputs[0].local_rows;
+		// Charge both boundary groups and all interior rows. Skew can concentrate the page in one large group.
+		const auto selected = MinValue(rows, input.output.local_rows + 2 * rows / input.allocated_groups);
+		const auto words = std::ceil(input.sort_key_bytes / sizeof(uint64_t));
+		// Use the geometric mean of uniform and worst-case bucket occupancy for the sort estimate.
+		const auto sort_rows = std::sqrt(rows * selected);
+		LocalCost quote;
+		quote.cpu_work =
+		    input.expression_work + 3 * rows + sort_rows * words * (2 + std::log2(MaxValue(2.0, sort_rows)));
+		quote.startup_cpu = quote.cpu_work;
+		quote.write_bytes = input.input_bytes + sort_rows * words * sizeof(uint64_t);
+		quote.read_bytes = input.input_bytes + quote.write_bytes;
+		// Keep space for the entire spillable input and a sort spanning every bucket.
+		quote.state_bytes = rows * (input.inputs[0].width_bytes + words * sizeof(uint64_t)) + 257 * sizeof(idx_t);
+		return quote;
+	}
+};
+
+bool PriceBucketTopN(const RequestCostInputs &inputs, const LogicalTopN &top, CostInput &cost) {
+	if (inputs.sources.native_threads != 1 || inputs.environment.topology.hosts != 1 ||
+	    inputs.environment.topology.workers_per_host != 1 || inputs.sources.verify_parallelism ||
+	    !inputs.sources.statistics_enabled) {
+		return false;
+	}
+	const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
+	const auto &bindings = snapshot.GetChildOutputBindings().at(0);
+	if (bindings.size() != 2 || cost.inputs.at(0).has_unknown_rows) {
+		return false;
+	}
+	const auto key = top.orders[0].expression->Cast<BoundColumnRefExpression>().Binding();
+	const auto columns = inputs.statistics.GetGroupColumns(inputs.memo.GetChildGroups(inputs.expression).at(0));
+	if (columns.GetColumnCount() != bindings.size() || (bindings[0] != key && bindings[1] != key)) {
+		return false;
+	}
+	const auto &column = columns.GetColumn(bindings[0] == key ? 0 : 1);
+	if (column.type != LogicalType::TINYINT || !column.statistics || !NumericStats::HasMinMax(*column.statistics)) {
+		return false;
+	}
+	const auto low = NumericStats::Min(*column.statistics).GetValue<int8_t>();
+	const auto high = NumericStats::Max(*column.statistics).GetValue<int8_t>();
+	if (high <= low) {
+		return false;
+	}
+	const auto domain = idx_t(high - low) + 1;
+	cost.allocated_groups =
+	    double(column.distinct_count.IsValid() ? MinValue(domain, column.distinct_count.GetIndex()) : domain);
+	return cost.allocated_groups > 2;
+}
 class OrderRequest final : public RequestCostTask {
 public:
 	explicit OrderRequest(idx_t nodes) : nodes(nodes) {
@@ -222,6 +278,9 @@ public:
 			EstimateEncodedKeys(keys, inputs.work, progress);
 			cost.sort_key_bytes = progress.encoded_bytes;
 			cost.variable_state |= progress.variable_key;
+			if (inputs.definition.TryCast<PhysicalBucketTopN>()) {
+				return PriceBucketTopN(inputs, op.Cast<LogicalTopN>(), cost);
+			}
 		} else if (progress.ready) {
 			ApplySortCost(inputs.context, progress, cost);
 		}
@@ -300,6 +359,10 @@ shared_ptr<const CostProgram> TopKeyRequest::Bind() const {
 	return make_shared_ptr<const OrderProgram>(nodes, true, top_key);
 }
 } // namespace
+const LocalCostModel &BucketTopNCost() {
+	static const NoDestructor<BucketTopNModel> model;
+	return *model;
+}
 shared_ptr<const CostProgram> OrderingCost(CostOperation operation, const NativeScalarProperties &scalar) {
 	return make_shared_ptr<const OrderProgram>(scalar.node_count, operation == CostOperation::TOP_KEY_FILTER);
 }

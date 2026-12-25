@@ -6,6 +6,7 @@
 namespace duckdb {
 // Native family IDs are stable within the built-in registry. Published operators supply their own IDs.
 namespace native_family {
+constexpr idx_t BUCKET_TOP_N = 31;
 constexpr idx_t ORDERED_SAMPLE = 53;
 constexpr idx_t ORDERED_SAMPLE_SCAN = 55;
 constexpr idx_t MATERIALIZED = 59;
