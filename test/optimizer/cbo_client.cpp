@@ -2032,6 +2032,38 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 	});
 }
 
+TEST_CASE("CBO prices dominant conditional CTE producers against their join input", "[cbo][cbo_cte_case]") {
+	const auto disabled = GENERATE(false, true);
+	const auto dominant = GENERATE(false, true);
+	CAPTURE(disabled, dominant);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, i%4 g FROM range(100) t(i); "
+	                          "CREATE TABLE f AS SELECT i%100 k, i v FROM range(200000) t(i); ANALYZE"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='case_to_filter_aggregate'"));
+	}
+	const string other = dominant ? "100" : "50000000";
+	const string sql = "WITH a AS MATERIALIZED (SELECT i%4 g, sum(i) s FROM range(" + other +
+	                   ") t(i) GROUP BY 1), "
+	                   "b AS MATERIALIZED (SELECT g, sum(CASE WHEN v>10 THEN 1 ELSE 0 END) n "
+	                   "FROM f JOIN d ON k=i GROUP BY g) SELECT * FROM a JOIN b USING(g)";
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == (dominant && !disabled));
+		if (dominant && !disabled) {
+			CHECK(info.selected_cost < info.incumbent_cost);
+			CHECK(info.stages.size() == 2);
+		}
+	});
+}
+
 TEST_CASE("CBO prices CTE hash builds before expanding CTE alternatives", "[cbo][cbo_cte_build]") {
 	const auto shape = GENERATE(0, 1, 2);
 	DuckDB db(nullptr);
