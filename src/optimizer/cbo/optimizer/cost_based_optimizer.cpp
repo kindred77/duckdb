@@ -581,7 +581,31 @@ static bool IsGroupedCTEChain(const LogicalOperator &plan, SearchBudget &budget)
 	return plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && grouped(current.get());
 }
 
-static bool HasSimpleDistinctInput(const LogicalOperator &plan, SearchBudget &budget) {
+static bool IsFilteredDistinctJoin(const LogicalOperator &join, SearchBudget &budget) {
+	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join.children.size() != 2) {
+		return false;
+	}
+	auto type = join.Cast<LogicalComparisonJoin>().join_type;
+	if (type != JoinType::INNER && type != JoinType::MARK) {
+		return false;
+	}
+	for (auto &child : join.children) {
+		reference<const LogicalOperator> input = *child;
+		while (input.get().children.size() == 1 && (input.get().type == LogicalOperatorType::LOGICAL_FILTER ||
+		                                            input.get().type == LogicalOperatorType::LOGICAL_PROJECTION)) {
+			budget.RecordMandatoryWork();
+			input = *input.get().children.front();
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_GET || !input.get().children.empty()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
+
+static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBudget &budget) {
 	reference<const LogicalOperator> current = plan;
 	while (current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
@@ -592,18 +616,32 @@ static bool HasSimpleDistinctInput(const LogicalOperator &plan, SearchBudget &bu
 				return child.type == LogicalOperatorType::LOGICAL_GET && child.children.empty();
 			};
 			if (input.type == LogicalOperatorType::LOGICAL_FILTER && input.children.size() == 1) {
-				return scan(*input.children.front());
+				auto &child = *input.children.front();
+				if (scan(child)) {
+					return DistinctInput::SIMPLE;
+				}
+				if (IsFilteredDistinctJoin(child, budget)) {
+					for (auto &expr : op.expressions) {
+						budget.RecordMandatoryWork();
+						if (expr->Cast<BoundAggregateExpression>().IsDistinct()) {
+							return DistinctInput::FILTERED_JOIN;
+						}
+					}
+				}
+				return DistinctInput::OTHER;
 			}
 			return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-			       input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER && input.children.size() == 2 &&
-			       scan(*input.children[0]) && scan(*input.children[1]);
+			               input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
+			               input.children.size() == 2 && scan(*input.children[0]) && scan(*input.children[1])
+			           ? DistinctInput::SIMPLE
+			           : DistinctInput::OTHER;
 		}
 		if (op.type != LogicalOperatorType::LOGICAL_PROJECTION && op.type != LogicalOperatorType::LOGICAL_ORDER_BY) {
 			break;
 		}
 		current = *op.children.front();
 	}
-	return false;
+	return DistinctInput::OTHER;
 }
 
 static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
@@ -1173,9 +1211,15 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool default_search = !options.stages && policy.enabled && remaining / 8 > 0;
 	const bool grouped_chain =
 	    default_search && eligible.grouped_aggregates >= 2 && !eligible.has_mark && IsGroupedCTEChain(*plan, budget);
-	const bool distinct_split = default_search && !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE) &&
-	                            (ordered_scan == OrderedScanSearch::DISTINCT ||
-	                             (eligible.multi_branch_distinct && HasSimpleDistinctInput(*plan, budget)));
+	const bool price_distinct = default_search && !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	auto distinct_input = price_distinct && (eligible.multi_branch_distinct || eligible.has_mark)
+	                          ? ClassifyDistinctInput(*plan, budget)
+	                          : DistinctInput::OTHER;
+	const bool distinct_join =
+	    distinct_input == DistinctInput::FILTERED_JOIN && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
+	const bool distinct_split =
+	    price_distinct && (ordered_scan == OrderedScanSearch::DISTINCT || distinct_join ||
+	                       (eligible.multi_branch_distinct && distinct_input == DistinctInput::SIMPLE));
 	mark(0);
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
@@ -1272,7 +1316,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				early_rules.emplace_back(i);
 			}
 		} else {
-			if (filtered && incumbent && !eligible.multi_branch_distinct) {
+			if (filtered && incumbent && !eligible.multi_branch_distinct && !distinct_join) {
 				threshold = FilteredJoinThreshold(*incumbent, budget);
 				price_join_layouts = !threshold && eligible.grouped_aggregates == 1 && !eligible.has_mark;
 			}
@@ -1282,6 +1326,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				if (rule.option &&
 				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
 				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
+				     (distinct_join && (*rule.option == OptimizerType::MARK_JOIN_SIMPLIFIER ||
+				                        *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||
 				     (ordered_scan == OrderedScanSearch::DISTINCT &&
 				      *rule.option == OptimizerType::COMPRESSED_MATERIALIZATION) ||
 				     (grouped_cte && *rule.option == OptimizerType::COLUMN_LIFETIME) ||

@@ -2240,6 +2240,37 @@ TEST_CASE("CBO prices multi-branch distinct before expanding branch inputs", "[c
 	});
 }
 
+TEST_CASE("CBO stages filtered DISTINCT over two scans before general join exploration",
+          "[cbo][cbo_distinct_pricing]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE VIEW src AS SELECT * FROM fact"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto first_rules = [&](const string &query) {
+			Parser parser(*con.context);
+			parser.ParseQuery(query);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			auto &info = optimizer.GetInfo();
+			REQUIRE(info.stages.size() == 4);
+			REQUIRE(info.stages.back().had_plan);
+			CHECK(info.optional_work <= options.optional_work_limit);
+			return info.stages[1].exploration_rules;
+		};
+		string mixed = "SELECT count(DISTINCT a.k),sum(a.i) FROM src a JOIN src b ON a.i=b.i ";
+		auto binary = first_rules(mixed + "WHERE b.i<500");
+		auto multi = first_rules(mixed + "JOIN src c ON c.i=b.i WHERE b.i<500");
+		CHECK(binary != multi);
+		auto mark = first_rules("SELECT count(DISTINCT k) FROM src WHERE i<500 AND i IN "
+		                        "(SELECT i FROM src WHERE k=2)");
+		CHECK(binary == mark);
+	});
+}
+
 TEST_CASE("CBO prices ordered DISTINCT and its layouts before general scan rewrites", "[cbo][cbo_distinct_pricing]") {
 	DuckDB db(nullptr);
 	Connection con(db);
