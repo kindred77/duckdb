@@ -708,6 +708,9 @@ cbo::LocalCost cbo::JoinCostModel::Estimate(const LocalCostInput &input) const {
 	auto startup = build.local_rows;
 	double comparisons;
 	if (operation == CostOperation::HASH_JOIN) {
+		// Scattering the build payload writes one or more machine words per tuple.
+		startup =
+		    MultiplyCost(build.local_rows, MaxValue(1.0, std::ceil(build.width_bytes / double(sizeof(uint64_t)))));
 		// Finalize visits the materialized tuples again to populate the hash index.
 		startup = AddCost(startup, build.local_rows);
 		comparisons = probe.local_rows;

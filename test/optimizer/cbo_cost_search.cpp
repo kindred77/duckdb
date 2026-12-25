@@ -609,6 +609,22 @@ TEST_CASE("CBO piecewise merge prices a global build and bounded probe batches",
 	CHECK_THROWS(model.Estimate(join, resources, {CostEstimate(), CostEstimate()}));
 }
 
+TEST_CASE("CBO hash build trades payload width against row count", "[cbo][cbo_cost_search]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput join;
+	join.operation = CostOperation::HASH_JOIN;
+	join.output = CostRows(200);
+	join.inputs = {CostRows(300, 10), CostRows(200, 16)};
+	auto estimate = [&](idx_t build) {
+		join.build_child = build;
+		return model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	};
+	CHECK(estimate(1).total < estimate(0).total);
+	join.inputs[1] = CostRows(200, 32);
+	CHECK(estimate(0).total < estimate(1).total);
+}
+
 TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][cbo_cost_search]") {
 	NativeCostModel model;
 	CostResources resources;
@@ -626,7 +642,14 @@ TEST_CASE("CBO hash cost retains fixed build direction and group state", "[cbo][
 	auto large_build = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
 	REQUIRE(large_build.build_rows == 100);
 	REQUIRE(large_build.peak_memory_bytes == 800);
-	CHECK(large_build.cpu_work - small_build.cpu_work == 96);
+	// The four two-word tuples require four additional writes.
+	CHECK(large_build.cpu_work - small_build.cpu_work == 92);
+	join.inputs[1] = CostRows(4, 8);
+	join.build_child = 1;
+	auto narrow_build = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	join.build_child = 0;
+	auto narrow_probe = model.Estimate(join, resources, {CostEstimate(), CostEstimate()});
+	CHECK(narrow_probe.cpu_work - narrow_build.cpu_work == 96);
 	CHECK(large_build.write_bytes == 800);
 	CHECK(small_build.write_bytes == 64);
 	CHECK(small_build.total < large_build.total);
