@@ -239,6 +239,7 @@ struct InputRuleEligibility {
 	bool price_conditional_layouts = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_scalar_outer_join = false;
+	bool simple_outer_aggregate = false;
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
@@ -339,8 +340,10 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 					if (child.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 						auto type = child.Cast<LogicalComparisonJoin>().join_type;
 						eligible->filtered_aggregate_join |= type == JoinType::INNER;
-						eligible->filtered_scalar_outer_join |=
-						    !grouped && (type == JoinType::LEFT || type == JoinType::RIGHT);
+						if (type == JoinType::LEFT || type == JoinType::RIGHT) {
+							eligible->filtered_scalar_outer_join |= !grouped;
+							eligible->simple_outer_aggregate |= op.expressions.size() == 1;
+						}
 					}
 				}
 			}
@@ -654,21 +657,38 @@ static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBu
 	return DistinctInput::OTHER;
 }
 
-static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
-	auto skip_unary = [&](const CostContext &input) -> const CostContext & {
-		reference<const CostContext> current = input;
-		while (current.get().children.size() == 1) {
-			budget.RecordMandatoryWork();
-			current = *current.get().children.front();
+static const CostContext &SkipUnaryCosts(const CostContext &input, SearchBudget &budget) {
+	reference<const CostContext> current = input;
+	while (current.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		current = *current.get().children.front();
+	}
+	return current.get();
+}
+
+static bool HasSmallJoinInputs(const CostContext &root, SearchBudget &budget) {
+	auto &join = SkipUnaryCosts(root, budget);
+	if (join.input.operation != CostOperation::HASH_JOIN || join.children.size() != 2) {
+		return false;
+	}
+	for (auto &child : join.children) {
+		auto &leaf = SkipUnaryCosts(*child, budget);
+		auto &output = leaf.input.output;
+		if (leaf.input.operation != CostOperation::SCAN || !leaf.children.empty() || output.has_unknown_rows ||
+		    output.global_rows <= 0 || output.global_rows > STANDARD_VECTOR_SIZE) {
+			return false;
 		}
-		return current.get();
-	};
-	auto &join = skip_unary(root);
+	}
+	return true;
+}
+
+static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
+	auto &join = SkipUnaryCosts(root, budget);
 	if (join.input.operation != CostOperation::HASH_JOIN || join.children.size() != 2) {
 		return nullopt;
 	}
 	for (auto &child : join.children) {
-		if (!skip_unary(*child).children.empty()) {
+		if (!SkipUnaryCosts(*child, budget).children.empty()) {
 			return nullopt;
 		}
 	}
@@ -1303,9 +1323,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	                              eligible.grouped_aggregates == 1 && !eligible.multi_branch_distinct && !filtered &&
 	                              !range_split && !cte_threshold &&
 	                              !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE);
-	const bool join_topn =
-	    ordered_scan == OrderedScanSearch::FILTERED_JOIN && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
-	const bool bounded_expansion = join_topn || range_split || distinct_split || grouped_cte || conditional_join ||
+	const bool early_join =
+	    default_search && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN) &&
+	    (ordered_scan == OrderedScanSearch::FILTERED_JOIN ||
+	     (eligible.simple_outer_aggregate && incumbent && !eligible.multi_branch_distinct &&
+	      !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE) && HasSmallJoinInputs(*incumbent, budget)));
+	const bool bounded_expansion = early_join || range_split || distinct_split || grouped_cte || conditional_join ||
 	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
 	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
@@ -1336,9 +1359,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				auto &rule = registry.GetExplorationRule(RuleId(i));
 				if (rule.option &&
 				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
-				     (join_topn && (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER ||
-				                    *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
-				                    *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
+				     (early_join &&
+				      (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER ||
+				       *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
+				       *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
 				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
 				     (distinct_join && (*rule.option == OptimizerType::MARK_JOIN_SIMPLIFIER ||
 				                        *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||

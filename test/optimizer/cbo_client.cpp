@@ -2196,6 +2196,31 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 	});
 }
 
+TEST_CASE("CBO bounds expansion for small filtered outer join aggregates", "[cbo][cbo_small_outer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE small_input AS SELECT i FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i FROM range(10000) t(i)"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto stages = [&](const string &table, const string &group) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT count(b.i) FROM small_input a LEFT JOIN " + table +
+			                  " b ON a.i=b.i WHERE b.i IS NULL OR b.i<0 " + group);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizer optimizer(*planner.binder, *con.context);
+			auto plan = optimizer.Optimize(std::move(planner.plan));
+			const auto &info = optimizer.GetInfo();
+			CHECK(info.stages.back().had_plan);
+			CHECK(info.selected_cost <= info.incumbent_cost);
+			return info.stages.size();
+		};
+		CHECK(stages("small_input", "GROUP BY a.i") == 4);
+		CHECK(stages("small_input", "") == 4);
+		CHECK(stages("large_input", "") == 3);
+	});
+}
+
 TEST_CASE("CBO prices shallow filtered join TopN before broad expansion", "[cbo][cbo_join_topn]") {
 	DuckDB db(nullptr);
 	Connection con(db);
