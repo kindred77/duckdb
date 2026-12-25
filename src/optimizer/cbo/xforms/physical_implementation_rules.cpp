@@ -409,23 +409,30 @@ void RegisterNativeImplementationRules(NativeRuleRegistry &registry) {
 	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_TOP_N, {MemoPattern::CreateGroupPattern()}),
 	    [](const LogicalOperator &op, idx_t arity) {
 		    const auto &top = op.Cast<LogicalTopN>();
-		    if (arity != 1 || top.orders.size() != 2 || top.types.size() != 2 || top.offset < STANDARD_VECTOR_SIZE ||
-		        !top.limit || top.limit > NumericLimits<idx_t>::Maximum() - top.offset ||
-		        !TopNBucket::Supports(top.orders.front().expression->GetReturnType()) ||
-		        top.orders.back().expression->GetReturnType() != LogicalType::INTEGER) {
+		    const auto count = top.orders.size();
+		    if (arity != 1 || count < 2 || count > 3 || top.types.size() != count ||
+		        top.offset < STANDARD_VECTOR_SIZE || !top.limit ||
+		        top.limit > NumericLimits<idx_t>::Maximum() - top.offset) {
 			    return false;
 		    }
-		    for (auto &order : top.orders) {
-			    if (order.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    for (idx_t i = 0; i < count; i++) {
+			    const auto &order = top.orders[i];
+			    if (!TopNBucket::Supports(order.expression->GetReturnType()) ||
+			        order.expression->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 			        order.expression->Cast<BoundColumnRefExpression>().Depth() ||
 			        (order.type != OrderType::ASCENDING && order.type != OrderType::DESCENDING) ||
 			        (order.null_order != OrderByNullType::NULLS_FIRST &&
 			         order.null_order != OrderByNullType::NULLS_LAST)) {
 				    return false;
 			    }
+			    const auto binding = order.expression->Cast<BoundColumnRefExpression>().Binding();
+			    for (idx_t j = 0; j < i; j++) {
+				    if (top.orders[j].expression->Cast<BoundColumnRefExpression>().Binding() == binding) {
+					    return false;
+				    }
+			    }
 		    }
-		    return top.orders.front().expression->Cast<BoundColumnRefExpression>().Binding() !=
-		           top.orders.back().expression->Cast<BoundColumnRefExpression>().Binding();
+		    return true;
 	    },
 	    PhysicalOperatorId(native_family::BUCKET_TOP_N));
 	RegisterShapeRule<cbo::PhysicalTopKeyFilter, LogicalTopKeyFilter>(registry, "TopKeyFilterToTopKeyFilter",

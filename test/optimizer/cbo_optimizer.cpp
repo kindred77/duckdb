@@ -804,6 +804,28 @@ TEST_CASE("CBO bucket TopN sorts colliding integer prefixes across page boundari
 	}
 }
 
+TEST_CASE("CBO bucket TopN preserves reordered compact suffix keys", "[cbo][cbo_bucket_topn]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE suffix_input AS SELECT i::INTEGER v, "
+	                          "nullif(i%16,0)::TINYINT t, (100000 + (i%256)*1024)::INTEGER k FROM range(131072) t(i)"));
+	Connection reference(db);
+	REQUIRE_NO_FAIL(reference.Query("SET threads=1; SET debug_enable_cbo=false"));
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (auto sql : {"SELECT v,t,k FROM suffix_input ORDER BY k DESC,t NULLS FIRST,v LIMIT 100 OFFSET 65499",
+	                 "SELECT t,k FROM suffix_input ORDER BY k,t DESC NULLS LAST LIMIT 100 OFFSET 65499"}) {
+		auto plan = con.Query("EXPLAIN " + string(sql));
+		REQUIRE_NO_FAIL(*plan);
+		REQUIRE(plan->ToString().find("Bucket") != string::npos);
+		auto expected = reference.Query(sql);
+		auto actual = con.Query(sql);
+		REQUIRE_NO_FAIL(*expected);
+		REQUIRE_NO_FAIL(*actual);
+		string error;
+		REQUIRE(ColumnDataCollection::ResultEquals(expected->Collection(), actual->Collection(), error));
+	}
+}
+
 TEST_CASE("CBO bucket TopN leaves shallow, parallel and unsupported orderings alone", "[cbo][cbo_bucket_topn]") {
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -816,7 +838,7 @@ TEST_CASE("CBO bucket TopN leaves shallow, parallel and unsupported orderings al
 		REQUIRE(result->ToString().find("Bucket") == string::npos);
 	};
 	check("k,v", 1);
-	check("v,k", 65536);
+	check("v,v", 65536);
 	REQUIRE_NO_FAIL(con.Query("SET threads=2"));
 	check("k,v", 65536);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET disabled_optimizers='top_n'"));

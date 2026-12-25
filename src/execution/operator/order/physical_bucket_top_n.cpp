@@ -77,7 +77,11 @@ struct BucketSource final : GlobalSourceState {
 	}
 
 	void Prepare(ExecutionContext &context, InterruptState &interrupt, const PhysicalTopN &op, const BucketSink &sink) {
-		sort = make_uniq<Sort>(context.client, op.orders, op.types, vector<idx_t> {0, 1});
+		vector<idx_t> projection;
+		for (idx_t i = 0; i < op.types.size(); i++) {
+			projection.push_back(i);
+		}
+		sort = make_uniq<Sort>(context.client, op.orders, op.types, std::move(projection));
 		sorted = sort->GetGlobalSinkState(context.client);
 		auto local = sort->GetLocalSinkState(context);
 		OperatorSinkInput input {*sorted, *local, interrupt};
@@ -200,16 +204,18 @@ public:
 
 PhysicalOperator &BuildBucketTopN(ClientContext &context, PhysicalPlanGenerator &generator, LogicalTopN &logical,
                                   PhysicalOperator &child) {
-	if (logical.orders.size() != 2 || child.types.size() != 2 || logical.dynamic_filter ||
-	    !TopNBucket::Supports(logical.orders.front().expression->GetReturnType()) ||
-	    logical.orders.back().expression->GetReturnType() != LogicalType::INTEGER) {
+	const auto count = logical.orders.size();
+	if (count < 2 || count > 3 || child.types.size() != count || logical.dynamic_filter) {
 		throw InternalException("Invalid bucket TopN input");
 	}
+	idx_t seen = 0;
 	for (auto &key : logical.orders) {
 		auto &ref = key.expression->Cast<BoundReferenceExpression>();
-		if (ref.Index() >= child.types.size() || child.types[ref.Index()] != ref.GetReturnType()) {
-			throw InternalException("Bucket TopN requires two input columns");
+		if (ref.Index() >= count || !TopNBucket::Supports(ref.GetReturnType()) ||
+		    child.types[ref.Index()] != ref.GetReturnType() || (seen & (idx_t(1) << ref.Index()))) {
+			throw InternalException("Bucket TopN requires a permutation of compact input columns");
 		}
+		seen |= idx_t(1) << ref.Index();
 	}
 	if (logical.warn_unordered_offset) {
 		LogicalLimit::WarnUnorderedOffset(context);

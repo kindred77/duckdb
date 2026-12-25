@@ -192,14 +192,13 @@ public:
 		// Use the geometric mean of uniform and worst-case bucket occupancy for the sort estimate.
 		const auto sort_rows = std::sqrt(rows * selected);
 		LocalCost quote;
-		quote.cpu_work = input.expression_work + (3 + 2 * (words - 1)) * rows +
-		                 sort_rows * words * (2 + std::log2(MaxValue(2.0, sort_rows)));
+		quote.cpu_work =
+		    input.expression_work + 3 * rows + sort_rows * words * (2 + std::log2(MaxValue(2.0, sort_rows)));
 		quote.startup_cpu = quote.cpu_work;
 		quote.write_bytes = input.input_bytes + sort_rows * words * sizeof(uint64_t);
 		quote.read_bytes = input.input_bytes + quote.write_bytes;
 		// Keep space for the entire spillable input and a sort spanning every bucket.
-		quote.state_bytes = rows * (input.inputs[0].width_bytes + words * sizeof(uint64_t)) +
-		                    ((words > 1 ? TopNBucket::INTEGER_COUNT : TopNBucket::TINY_COUNT) + 1) * sizeof(idx_t);
+		quote.state_bytes = rows * (input.inputs[0].width_bytes + words * sizeof(uint64_t));
 		return quote;
 	}
 };
@@ -212,15 +211,19 @@ bool PriceBucketTopN(const RequestCostInputs &inputs, const LogicalTopN &top, Co
 	}
 	const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
 	const auto &bindings = snapshot.GetChildOutputBindings().at(0);
-	if (bindings.size() != 2 || cost.inputs.at(0).has_unknown_rows) {
+	if (bindings.size() != top.orders.size() || cost.inputs.at(0).has_unknown_rows) {
 		return false;
 	}
 	const auto key = top.orders[0].expression->Cast<BoundColumnRefExpression>().Binding();
 	const auto columns = inputs.statistics.GetGroupColumns(inputs.memo.GetChildGroups(inputs.expression).at(0));
-	if (columns.GetColumnCount() != bindings.size() || (bindings[0] != key && bindings[1] != key)) {
+	idx_t index = 0;
+	while (index < bindings.size() && bindings[index] != key) {
+		index++;
+	}
+	if (columns.GetColumnCount() != bindings.size() || index == bindings.size()) {
 		return false;
 	}
-	const auto &column = columns.GetColumn(bindings[0] == key ? 0 : 1);
+	const auto &column = columns.GetColumn(index);
 	if (column.type != top.orders.front().expression->GetReturnType() || !TopNBucket::Supports(column.type) ||
 	    !column.statistics || !NumericStats::HasMinMax(*column.statistics)) {
 		return false;
@@ -237,6 +240,12 @@ bool PriceBucketTopN(const RequestCostInputs &inputs, const LogicalTopN &top, Co
 	const auto domain = idx_t(high - low) + 1;
 	cost.allocated_groups =
 	    double(column.distinct_count.IsValid() ? MinValue(domain, column.distinct_count.GetIndex()) : domain);
+	const bool wide = column.type == LogicalType::INTEGER;
+	cost.fixed_memory_bytes += ((wide ? TopNBucket::INTEGER_COUNT : TopNBucket::TINY_COUNT) + 1) * sizeof(idx_t);
+	if (wide) {
+		// Extract the integer prefix during both counting and replay.
+		cost.extra_cpu_work += 2 * cost.inputs[0].local_rows;
+	}
 	return cost.allocated_groups > 2;
 }
 class OrderRequest final : public RequestCostTask {
