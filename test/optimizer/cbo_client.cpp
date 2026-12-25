@@ -2365,9 +2365,14 @@ TEST_CASE("CBO prices join column lifetimes alongside conditional aggregates", "
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE f AS SELECT i%100 k,i%7 v,i%3 c FROM range(100000) t(i); "
 	                          "CREATE TABLE d AS SELECT i k,i%11 g FROM range(100) t(i)"));
-	const string sql = "SELECT d.g,f.c,sum(CASE WHEN f.v=1 THEN 1 ELSE 0 END),sum(CASE WHEN f.v=2 THEN 1 ELSE 0 END) "
-	                   "FROM f JOIN d ON f.k=d.k GROUP BY d.g,f.c";
-	auto baseline = con.Query(sql + " ORDER BY 1,2");
+	const bool both = GENERATE(true, false);
+	CAPTURE(both);
+	string keys = both ? "d.g,f.c" : "d.g";
+	const string sql = "SELECT " + keys +
+	                   ",sum(CASE WHEN f.v=1 THEN 1 ELSE 0 END),sum(CASE WHEN f.v=2 THEN 1 ELSE 0 END) "
+	                   "FROM f JOIN d ON f.k=d.k GROUP BY " +
+	                   keys;
+	auto baseline = con.Query(sql + " ORDER BY " + keys);
 	REQUIRE_NO_FAIL(*baseline);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 	const auto disabled = GENERATE(false, true);
@@ -2390,11 +2395,11 @@ TEST_CASE("CBO prices join column lifetimes alongside conditional aggregates", "
 			    }
 			    auto &join =
 			        memo.GetOperatorSnapshot(node.get().expression).GetOperator().Cast<LogicalComparisonJoin>();
-			    CHECK(join.left_projection_map.size() == (disabled ? 0 : 2));
+			    CHECK(join.left_projection_map.size() == (disabled ? 0 : (both ? 2 : 1)));
 			    CHECK(join.right_projection_map.size() == (disabled ? 0 : 1));
 		    });
 	});
-	auto actual = con.Query(sql + " ORDER BY 1,2");
+	auto actual = con.Query(sql + " ORDER BY " + keys);
 	REQUIRE_NO_FAIL(*actual);
 	REQUIRE(actual->Equals(*baseline));
 }

@@ -236,7 +236,7 @@ struct InputRuleEligibility {
 	bool grouped_join_graph = false;
 	bool grouped_inner_join = false;
 	bool conditional_join = false;
-	bool groups_both_inputs = false;
+	bool price_conditional_layouts = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_scalar_outer_join = false;
 	bool multi_branch_distinct = false;
@@ -355,16 +355,22 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				    inputs[0]->type == LogicalOperatorType::LOGICAL_GET &&
 				    inputs[1]->type == LogicalOperatorType::LOGICAL_GET &&
 				    !op.Cast<LogicalAggregate>().preserve_input_order) {
+					idx_t conditional_count = 0;
 					for (auto &expression : op.expressions) {
 						context.InterruptCheck();
 						auto &args = expression->Cast<BoundAggregateExpression>().GetChildren();
 						if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-							eligible->conditional_join = true;
-							eligible->groups_both_inputs = GroupsBothInputs(context, op.Cast<LogicalAggregate>(),
-							                                                inputs[0]->Cast<LogicalGet>().table_index,
-							                                                inputs[1]->Cast<LogicalGet>().table_index);
-							break;
+							conditional_count++;
 						}
+					}
+					if (conditional_count) {
+						eligible->conditional_join = true;
+						// Filtered aggregates can replace all CASE inputs without reducing the join first.
+						eligible->price_conditional_layouts =
+						    conditional_count == op.expressions.size() ||
+						    GroupsBothInputs(context, op.Cast<LogicalAggregate>(),
+						                     inputs[0]->Cast<LogicalGet>().table_index,
+						                     inputs[1]->Cast<LogicalGet>().table_index);
 					}
 				}
 			}
@@ -1309,8 +1315,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				}
 			}
 		} else if (reuse || expanding || conditional_join) {
-			// Single-sided grouping may reduce the join to partial states before layout matters.
-			price_join_layouts = conditional_join && eligible.groups_both_inputs;
+			// Mixed aggregates grouped on one side may reduce the join to partial states first.
+			price_join_layouts = conditional_join && eligible.price_conditional_layouts;
 			for (auto i = aggregate_begin; i < aggregate_end; i++) {
 				early_rules.emplace_back(i);
 			}
