@@ -2009,6 +2009,9 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE orders AS SELECT i, i%100 k FROM range(10000) t(i)"));
 	const bool grouped = GENERATE(true, false);
+	const bool multiway = GENERATE(true, false);
+	CAPTURE(grouped, multiway);
+	const string extra = multiway ? " JOIN orders o ON o.i=a.k" : "";
 	const string producer = grouped ? "SELECT k, min(i) v FROM orders WHERE i<8000 GROUP BY k"
 	                                : "SELECT k, i AS v FROM orders WHERE i<8000";
 	con.context->RunFunctionInTransaction([&]() {
@@ -2017,7 +2020,8 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 		                  "b AS (" +
 		                  producer +
 		                  ") "
-		                  "SELECT a.v, count(*) FROM a JOIN b USING(k) GROUP BY a.v ORDER BY a.v");
+		                  "SELECT a.v, count(*) FROM a JOIN b USING(k)" +
+		                  extra + " GROUP BY a.v ORDER BY a.v");
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		CostBasedOptimizerOptions options;

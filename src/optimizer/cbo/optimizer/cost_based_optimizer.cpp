@@ -1288,8 +1288,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		}
 	}
 	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
-	const bool grouped_cte =
-	    grouped_chain && incumbent && !grouped_graph && !filtered && !range_split && !cte_threshold;
+	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_threshold;
 	const bool conditional_join = default_search && !reuse && !expanding && partial && eligible.conditional_join &&
 	                              eligible.grouped_aggregates == 1 && !eligible.multi_branch_distinct && !filtered &&
 	                              !range_split && !cte_threshold &&
