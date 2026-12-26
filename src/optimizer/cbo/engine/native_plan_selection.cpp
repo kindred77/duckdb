@@ -186,7 +186,7 @@ private:
 		}
 	}
 
-	const NativeCandidateParameters &CheckPlan(GroupId raw_group, const CostContext &plan) {
+	cbo::PhysicalExpressionHandle ValidateSelection(GroupId raw_group, const CostContext &plan) {
 		budget.RecordMandatoryWork();
 		CheckCurrent();
 		if (plan.key.group != memo.ResolveGroup(raw_group) || plan.key.implementations != provider_version ||
@@ -207,34 +207,35 @@ private:
 				throw InternalException("Native selection statistics do not match their context");
 			}
 		}
+		return cbo::PhysicalExpressionHandle(memo, plan);
+	}
+
+	const NativeCandidateParameters &ValidateImplementation(const CostContext &plan,
+	                                                        const PhysicalExpressionDescriptor &physical,
+	                                                        const vector<GroupId> &groups) {
 		auto &recipe = provider.GetParameters(plan);
 		if (recipe.expression != plan.expression ||
 		    memo.ResolveGroup(memo.GetExpressionGroup(plan.expression)) != plan.key.group ||
 		    plan.enforcer != !recipe.enforced_order.keys.empty()) {
 			throw InternalException("Native selection does not match its frozen implementation parameters");
 		}
-		cbo::PhysicalExpressionHandle handle(memo, plan.physical_expression);
-		auto &physical = handle.Descriptor();
-		if (physical.origin != plan.expression || physical.implementation != recipe.physical_operator ||
-		    physical.implementation_version != provider_version || physical.enforcer != plan.enforcer ||
-		    !(physical.order == recipe.enforced_order) ||
-		    memo.ResolveGroup(memo.GetExpressionGroup(plan.physical_expression)) != plan.key.group) {
+		if (physical.implementation != recipe.physical_operator || physical.enforcer != plan.enforcer ||
+		    !(physical.order == recipe.enforced_order)) {
 			throw InternalException("Native selection does not match its physical Memo expression");
 		}
-		const auto &physical_children = handle.ChildGroups();
 		if (plan.enforcer) {
-			if (physical_children.size() != 1 || memo.ResolveGroup(physical_children[0]) != plan.key.group) {
+			if (groups.size() != 1 || memo.ResolveGroup(groups[0]) != plan.key.group) {
 				throw InternalException("Native enforcer has invalid physical Memo children");
 			}
 		} else if (recipe.implementation == NativePhysicalImplementation::PUBLISHED) {
 			if (recipe.definition != physical.op || !physical.op->TryCast<cbo::PublishedOperator>() ||
-			    physical_children != physical.op->TryCast<cbo::PublishedOperator>()->Inputs(memo, plan.expression)) {
+			    groups != physical.op->TryCast<cbo::PublishedOperator>()->Inputs(memo, plan.expression)) {
 				throw InternalException("Changed physical publication or coverage");
 			}
 		} else if (!recipe.definition ||
 		           (recipe.definition != physical.op && !recipe.definition->Matches(*physical.op))) {
 			throw InternalException("Native selection has different physical operator parameters");
-		} else if (physical_children != memo.GetChildGroups(plan.expression)) {
+		} else if (groups != memo.GetChildGroups(plan.expression)) {
 			throw InternalException("Native selection has different physical Memo children");
 		}
 		return recipe;
@@ -242,7 +243,10 @@ private:
 
 	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan, idx_t depth,
 	                                                        idx_t &deepest_node, optional_ptr<Binder> binder) {
-		const auto &recipe = CheckPlan(raw_group, plan);
+		const auto handle = ValidateSelection(raw_group, plan);
+		const auto &physical = handle.Descriptor();
+		const auto &groups = handle.ChildGroups();
+		const auto &recipe = ValidateImplementation(plan, physical, groups);
 		if (depth >= selection_depth_limit || ++nodes > selection_node_limit) {
 			throw InvalidInputException("Native selection extraction limit exceeded");
 		}
@@ -250,10 +254,10 @@ private:
 			throw InternalException("Cyclic native selection");
 		}
 		deepest_node = depth;
-		const auto &physical = memo.GetPhysicalExpression(plan.physical_expression);
 		auto result = MakeNativeExpression(physical.op, physical.implementation_version);
-		NativeBinding(*result).implementation = recipe.implementation;
-		NativeBinding(*result).physical_operator = recipe.physical_operator;
+		auto &binding = NativeBinding(*result);
+		binding.implementation = recipe.implementation;
+		binding.physical_operator = recipe.physical_operator;
 		result->source_stage = plan.key.stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;
@@ -267,18 +271,16 @@ private:
 		}
 		result->single_source = plan.properties.single_source;
 		if (!plan.enforcer) {
-			NativeBinding(*result).local_operator =
-			    memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
+			binding.local_operator = memo.GetOperatorSnapshot(plan.expression).CopyOperatorWithoutChildren();
 			if (recipe.implementation == NativePhysicalImplementation::PUBLISHED) {
 				const auto &path = recipe.definition->TryCast<cbo::PublishedOperator>()->path;
 				for (idx_t i = 1; i < path.size(); i++) {
 					budget.RecordMandatoryWork();
-					NativeBinding(*result).covered.push_back(
-					    memo.GetOperatorSnapshot(path[i]).CopyOperatorWithoutChildren());
+					binding.covered.push_back(memo.GetOperatorSnapshot(path[i]).CopyOperatorWithoutChildren());
 				}
 			}
 			if (recipe.parameters) {
-				NativeBinding(*result).parameters = recipe.parameters->Extract();
+				binding.parameters = recipe.parameters->Extract();
 			}
 		}
 		if (!result->mapping) {
@@ -289,14 +291,14 @@ private:
 		TableIndex cte_instance;
 		optional_ptr<const NativeCTEParameters> cte_parameters;
 		bool positional_input = false;
-		if (NativeBinding(*result).local_operator) {
-			auto &logical = *NativeBinding(*result).local_operator;
+		if (binding.local_operator) {
+			auto &logical = *binding.local_operator;
 			positional_input =
 			    UsesSetInputPositions(logical.type) || logical.type == LogicalOperatorType::LOGICAL_SECURE_VIEW ||
 			    logical.type == LogicalOperatorType::LOGICAL_WINDOW || result->mapping->RequiresInputLayout();
 			if (logical.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				auto &cte = logical.Cast<LogicalMaterializedCTE>();
-				cte_parameters = NativeBinding(*result).Require<NativeCTEParameters>();
+				cte_parameters = binding.Require<NativeCTEParameters>();
 				if (!cte_parameters || cte_parameters->execution_policy != plan.input.cte_policy ||
 				    cte_parameters->direct_grouped_consumers != plan.input.direct_grouped_consumers) {
 					throw InternalException("Native selection has inconsistent CTE execution policy");
@@ -315,8 +317,6 @@ private:
 				BindSelectedCTEReference(plan, logical.Cast<LogicalCTERef>());
 			}
 		}
-		cbo::PhysicalExpressionHandle handle(memo, plan);
-		const auto &groups = handle.ChildGroups();
 		for (idx_t i = 0; i < groups.size(); i++) {
 			if (!plan.children[i]) {
 				throw InternalException("Missing native selection child");
