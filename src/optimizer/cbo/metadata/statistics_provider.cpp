@@ -2942,10 +2942,11 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 					    slot.GetIndex() < child_origins[child_index].size()) {
 						origins[i] = child_origins[child_index][slot.GetIndex()];
 					}
-					if (!column.distinct_count.IsValid() && source.distinct_count.IsValid()) {
-						column.distinct_count =
-						    MinValue(source.distinct_count.GetIndex(), result.relation.cardinality.GetIndex());
-					}
+				}
+				if ((equality_only || inherited) && !column.distinct_count.IsValid() &&
+				    source.distinct_count.IsValid()) {
+					column.distinct_count =
+					    MinValue(source.distinct_count.GetIndex(), result.relation.cardinality.GetIndex());
 				}
 				break;
 			}

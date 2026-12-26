@@ -2928,6 +2928,8 @@ TEST_CASE("CBO preserves semi join evidence across injective integer projections
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider provider(*con.context, memo, budget);
 	auto input = provider.GetGroupStatisticsSnapshot(child)->CopyStatistics(budget);
+	input.columns[0].distinct_count = optional_idx(6);
+	input.relation.columns[0].current_domain = DistinctCount(12, DistinctCountSource::CARDINALITY);
 	auto &evidence = input.relation.columns[0].semi_anti_join_domain_evidence;
 	evidence.MarkUnique();
 	evidence.TightenDomainBound(7);
@@ -2935,6 +2937,8 @@ TEST_CASE("CBO preserves semi join evidence across injective integer projections
 	auto result = provider.GetPlanStatisticsSnapshot(expression, root, {snapshot})->CopyStatistics(budget);
 	auto &columns = result.relation.columns;
 	REQUIRE(columns.size() == 3);
+	REQUIRE(result.columns[0].distinct_count.IsValid());
+	CHECK(result.columns[0].distinct_count.GetIndex() == 6);
 	CHECK(columns[0].semi_anti_join_domain_evidence == evidence);
 	CHECK(columns[1].semi_anti_join_domain_evidence == SemiAntiJoinDomainEvidence {});
 	CHECK(columns[2].semi_anti_join_domain_evidence == SemiAntiJoinDomainEvidence {});
