@@ -6,6 +6,8 @@ namespace duckdb {
 class Binder;
 class PhysicalPlan;
 
+enum class CBOAdmission : uint8_t { CLIENT, DIRECT };
+
 struct CostBasedOptimizerOptions {
 	idx_t optional_work_limit = 300000;
 	SearchEnvironment environment;
@@ -69,6 +71,9 @@ public:
 	const CostBasedOptimizerInfo &GetInfo() const;
 
 private:
+	friend class ClientContext;
+	unique_ptr<PhysicalPlan> Optimize(unique_ptr<LogicalOperator> plan, CBOAdmission admission);
+	void BeginPlanning(const unique_ptr<LogicalOperator> &plan, CBOAdmission admission);
 	cbo::PhysicalPlan SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
 	                             NativeSelectionPurpose purpose,
 	                             optional_ptr<unique_ptr<LogicalOperator>> copy_owner = nullptr);

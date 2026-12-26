@@ -428,7 +428,7 @@ shared_ptr<PreparedStatementData> ClientContext::CreatePreparedStatementInternal
 			CostBasedOptimizerOptions options;
 			options.optional_work_limit = Settings::Get<DebugCboBudgetSetting>(*this);
 			CostBasedOptimizer optimizer(*logical_planner.binder, *this, options);
-			result->physical_plan = optimizer.Optimize(std::move(logical_plan));
+			result->physical_plan = optimizer.Optimize(std::move(logical_plan), CBOAdmission::CLIENT);
 			if (observation && optimizer.GetInfo().search_finished) {
 				observation->outcome = optimizer.GetInfo().outcome;
 			}

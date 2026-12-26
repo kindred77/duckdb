@@ -195,8 +195,6 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 	}
 }
 
-enum class Admission : uint8_t { CLIENT, DIRECT };
-
 bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions) {
 	vector<pair<reference<const Expression>, idx_t>> scalar;
 	LogicalOperatorVisitor::EnumerateExpressions(
@@ -299,7 +297,7 @@ static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &agg
 	return false;
 }
 
-bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, Admission admission,
+bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, CBOAdmission admission,
                      optional_ptr<InputRuleEligibility> eligible = nullptr) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
@@ -491,7 +489,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			auto split = DisjunctiveJoinRewriter::Classify(op);
 			// Keep automatic routing on the native rewrite while split search regresses short queries.
 			if (split != DisjunctiveJoinRewriter::SplitKind::NONE &&
-			    (admission == Admission::CLIENT || split == DisjunctiveJoinRewriter::SplitKind::EXPRESSION_KEYS) &&
+			    (admission == CBOAdmission::CLIENT || split == DisjunctiveJoinRewriter::SplitKind::EXPRESSION_KEYS) &&
 			    !DBConfig::GetConfig(context).GetDisabledOptimizers().count(OptimizerType::DISJUNCTIVE_JOIN_REWRITER)) {
 				return false;
 			}
@@ -900,7 +898,7 @@ bool IsOrderedActionList(const LogicalOperator &plan) {
 	       (action == LogicalOperatorType::LOGICAL_INSERT || action == LogicalOperatorType::LOGICAL_COPY_TO_FILE);
 }
 
-bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, Admission admission) {
+bool CanOptimizeStatement(ClientContext &context, const LogicalOperator &plan, idx_t depth, CBOAdmission admission) {
 	context.InterruptCheck();
 	if (depth >= 1000 || HasOptimizerCallbacks(context)) {
 		return false;
@@ -1015,27 +1013,29 @@ CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context, C
 }
 
 bool CostBasedOptimizer::CanOptimize(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth) {
-	return CanOptimizePlan(context, plan, initial_depth, Admission::DIRECT);
+	return CanOptimizePlan(context, plan, initial_depth, CBOAdmission::DIRECT);
 }
 
 bool CostBasedOptimizer::ShouldOptimize(ClientContext &context, const LogicalOperator &plan) {
 	return Settings::Get<DebugEnableCboSetting>(context) && Settings::Get<EnableOptimizerSetting>(context) &&
 	       !Settings::Get<DebugDisableOptimizerSetting>(context) &&
-	       CanOptimizeStatement(context, plan, 0, Admission::CLIENT);
+	       CanOptimizeStatement(context, plan, 0, CBOAdmission::CLIENT);
 }
 
 cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator> plan, idx_t depth,
                                                       const SearchInspection &inspect, NativeSelectionPurpose purpose) {
 	CheckCurrent();
-	if (!plan || depth >= 1000 || !CanOptimizeStatement(context, *plan, depth, Admission::DIRECT)) {
-		throw NotImplementedException("CBO statement is outside the registered native capability domain");
-	}
+	D_ASSERT(plan && depth < 1000);
 	const auto type = plan->type;
 	if (IsOrderedActionList(*plan)) {
 		// Preserve the binder's dependency order outside set-operation transformations.
 		cbo::PhysicalPlan selected;
 		vector<unique_ptr<cbo::PhysicalExpression>> actions;
 		for (auto &action : plan->children) {
+			// An earlier action can run callbacks that change the next action's capabilities.
+			if (!actions.empty() && !CanOptimizeStatement(context, *action, depth + 1, CBOAdmission::DIRECT)) {
+				throw NotImplementedException("CBO statement is outside the registered native capability domain");
+			}
 			auto branch = SelectStatement(std::move(action), depth + 1, inspect, purpose);
 			selected.unordered_offset_warnings += branch.unordered_offset_warnings;
 			actions.push_back(std::move(branch.root));
@@ -1250,7 +1250,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
 	InputRuleEligibility eligible;
-	if (!CanOptimizePlan(context, *plan, 0, Admission::DIRECT, &eligible)) {
+	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, &eligible)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
 	if (!eligible.placement || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
@@ -1618,11 +1618,23 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	return artifact;
 }
 
-unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan) {
-	NativeCBORun run(running, failed, publications);
+void CostBasedOptimizer::BeginPlanning(const unique_ptr<LogicalOperator> &plan, CBOAdmission admission) {
 	publications = cbo::PublicationSnapshot::Capture(context);
 	info = CostBasedOptimizerInfo();
 	validate_configuration = {};
+	// Client admission covers all direct checks on the unchanged bound statement.
+	if (!plan || (admission == CBOAdmission::DIRECT && !CanOptimizeStatement(context, *plan, 0, admission))) {
+		throw NotImplementedException("CBO statement is outside the registered native capability domain");
+	}
+}
+
+unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan) {
+	return Optimize(std::move(plan), CBOAdmission::DIRECT);
+}
+
+unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator> plan, CBOAdmission admission) {
+	NativeCBORun run(running, failed, publications);
+	BeginPlanning(plan, admission);
 	auto selected = SelectStatement(std::move(plan), 0);
 	const auto start = std::chrono::steady_clock::now();
 	auto sealed = NativePlanSelection::Seal(context, std::move(selected));
@@ -1635,9 +1647,7 @@ unique_ptr<PhysicalPlan> CostBasedOptimizer::Optimize(unique_ptr<LogicalOperator
 }
 unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(unique_ptr<LogicalOperator> plan) {
 	NativeCBORun run(running, failed, publications);
-	publications = cbo::PublicationSnapshot::Capture(context);
-	info = CostBasedOptimizerInfo();
-	validate_configuration = {};
+	BeginPlanning(plan, CBOAdmission::DIRECT);
 	auto selected = SelectStatement(std::move(plan), 0, {}, NativeSelectionPurpose::LOGICAL_INSPECTION);
 	auto logical = NativePlanSelection::ConsumeLogicalTree(std::move(selected.root), [&]() { CheckCurrent(); });
 	CheckCurrent();
@@ -1646,9 +1656,7 @@ unique_ptr<LogicalOperator> CostBasedOptimizer::OptimizeLogicalForInspection(uni
 cbo::PhysicalPlan CostBasedOptimizer::OptimizePhysicalSelectionForTesting(unique_ptr<LogicalOperator> plan,
                                                                           const SearchInspection &inspect) {
 	NativeCBORun run(running, failed, publications);
-	publications = cbo::PublicationSnapshot::Capture(context);
-	info = CostBasedOptimizerInfo();
-	validate_configuration = {};
+	BeginPlanning(plan, CBOAdmission::DIRECT);
 	auto selected = SelectStatement(std::move(plan), 0, inspect);
 	CheckCurrent();
 	return selected;
