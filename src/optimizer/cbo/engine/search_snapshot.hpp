@@ -38,6 +38,7 @@ struct SearchSnapshot {
 	idx_t GetVersion() const;
 
 private:
+	mutable optional_idx settings_version;
 	mutable MemoVersion observed_memo_version;
 	mutable idx_t provider_version;
 };

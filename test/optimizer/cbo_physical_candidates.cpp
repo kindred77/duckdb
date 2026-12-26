@@ -5707,6 +5707,32 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 	}
 }
 
+TEST_CASE("Native search observes global settings and local overrides across version checks",
+          "[cbo][cbo_source_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Connection other(db);
+	REQUIRE_NO_FAIL(other.Query("SET GLOBAL perfect_ht_threshold=10"));
+	con.BeginTransaction();
+	Memo memo;
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	auto version = provider.GetVersion();
+	REQUIRE(provider.GetVersion() == version);
+	REQUIRE_NO_FAIL(other.Query("SET GLOBAL perfect_ht_threshold=11"));
+	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("perfect hash threshold changed"));
+	REQUIRE_NO_FAIL(con.Query("SET SESSION perfect_ht_threshold=10"));
+	REQUIRE(provider.GetVersion() == version);
+	REQUIRE_NO_FAIL(con.Query("RESET SESSION perfect_ht_threshold"));
+	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("perfect hash threshold changed"));
+	REQUIRE_NO_FAIL(other.Query("SET GLOBAL perfect_ht_threshold=10"));
+	REQUIRE(provider.GetVersion() == version);
+	REQUIRE_NO_FAIL(con.Query("SET SESSION perfect_ht_threshold=9"));
+	REQUIRE_THROWS_WITH(provider.GetVersion(), Catch::Contains("perfect hash threshold changed"));
+	con.Rollback();
+}
+
 TEST_CASE("Native source preservation policy invalidates an existing provider", "[cbo][cbo_source_policy]") {
 	DuckDB db(nullptr);
 	Connection con(db);

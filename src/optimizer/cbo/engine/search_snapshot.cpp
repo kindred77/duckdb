@@ -2,6 +2,7 @@
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/main/config.hpp"
 #include "duckdb/main/settings.hpp"
 
 #include <atomic>
@@ -37,34 +38,56 @@ SearchSnapshot::SearchSnapshot(ClientContext &context, const Memo &memo, NativeS
       observed_memo_version(GetMemoVersion()), provider_version(NextSearchVersion()) {
 }
 
+// Local overrides have no version, so always validate their effective values.
+static optional_idx GlobalPolicyVersion(const ClientConfig &client, const DBConfig &config) {
+#ifndef __MINGW32__
+	auto &local = client.user_settings;
+	if (!local.IsSet(EnableCachingOperatorsSetting::SettingIndex) &&
+	    !local.IsSet(PreserveInsertionOrderSetting::SettingIndex) &&
+	    !local.IsSet(EnableOptimizerSetting::SettingIndex) && !local.IsSet(DefaultCollationSetting::SettingIndex) &&
+	    !local.IsSet(PerfectHtThresholdSetting::SettingIndex) &&
+	    !local.IsSet(DebugForceExternalSetting::SettingIndex)) {
+		return config.user_settings.GetSettings().version;
+	}
+#endif
+	return {};
+}
+
 idx_t SearchSnapshot::GetVersion() const {
 	if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads ||
 	    ClientConfig::GetConfig(context).verify_parallelism != verify_parallelism) {
 		throw InternalException("Native thread policy changed during planning");
 	}
-	if (Settings::Get<EnableCachingOperatorsSetting>(context) != cache_operators) {
-		throw InternalException("Native operator caching policy changed during planning");
+	auto &config = DBConfig::GetConfig(context);
+	const auto version = GlobalPolicyVersion(ClientConfig::GetConfig(context), config);
+	if (!version.IsValid() || version != settings_version) {
+		if (Settings::Get<EnableCachingOperatorsSetting>(context) != cache_operators) {
+			throw InternalException("Native operator caching policy changed during planning");
+		}
+		if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
+			throw InternalException("Native physical source order policy changed during planning");
+		}
+		if (Settings::Get<EnableOptimizerSetting>(context) != enable_optimizer) {
+			throw InternalException("Native Window optimizer policy changed during planning");
+		}
+		if (Settings::Get<DefaultCollationSetting>(context) != default_collation) {
+			throw InternalException("Native physical candidate collation changed during planning");
+		}
+		if (Settings::Get<PerfectHtThresholdSetting>(context) != perfect_hash_threshold) {
+			throw InternalException("Native physical candidate perfect hash threshold changed during planning");
+		}
+		if (force_external != Settings::Get<DebugForceExternalSetting>(context)) {
+			throw InternalException("Native external execution policy changed during planning");
+		}
+		settings_version = version;
 	}
-	if (Settings::Get<PreserveInsertionOrderSetting>(context) != preserve_insertion_order) {
-		throw InternalException("Native physical source order policy changed during planning");
-	}
-	if (statistics_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
+	if (statistics_enabled !=
+	    (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION))) {
 		throw InternalException("Native aggregate statistics policy changed during planning");
 	}
-	if (Settings::Get<EnableOptimizerSetting>(context) != enable_optimizer) {
-		throw InternalException("Native Window optimizer policy changed during planning");
-	}
-	if (Settings::Get<DefaultCollationSetting>(context) != default_collation) {
-		throw InternalException("Native physical candidate collation changed during planning");
-	}
-	if (Settings::Get<PerfectHtThresholdSetting>(context) != perfect_hash_threshold) {
-		throw InternalException("Native physical candidate perfect hash threshold changed during planning");
-	}
-	if (sample_pushdown_enabled != !Optimizer::OptimizerDisabled(context, OptimizerType::SAMPLING_PUSHDOWN)) {
+	if (sample_pushdown_enabled !=
+	    (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::SAMPLING_PUSHDOWN))) {
 		throw InternalException("Native sampling pushdown policy changed during planning");
-	}
-	if (force_external != Settings::Get<DebugForceExternalSetting>(context)) {
-		throw InternalException("Native external execution policy changed during planning");
 	}
 	if (observed_memo_version != GetMemoVersion()) {
 		metadata.unique_sets_cache.clear();
