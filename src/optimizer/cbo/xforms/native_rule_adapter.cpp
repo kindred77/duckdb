@@ -396,6 +396,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_volatile_join_filter = false;
 	bool has_pullup_input = false;
 	bool has_materialized_cte = false;
+	bool has_recursive_cte = false;
 	bool has_outer_join = false;
 	bool has_anti_join = false;
 	bool has_single_join = false;
@@ -427,7 +428,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			throw InvalidInputException("CBO scalar preparation traversal limit exceeded");
 		}
 		auto &op = entry.first.get();
-		has_materialized_cte |= op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
+		has_recursive_cte |= op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 		has_correlation_input |= op.type == LogicalOperatorType::LOGICAL_DELIM_JOIN ||
 		                         op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE;
 		has_unnest_input |= op.type == LogicalOperatorType::LOGICAL_UNNEST ||
@@ -505,6 +506,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			has_materialized_cte = true;
 			auto &cte = op.Cast<LogicalMaterializedCTE>();
 			has_domain_dependency |= cte.filter_dependency != nullptr;
 			needs_output_pruning |= cte.column_count > 1;
@@ -558,7 +560,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			pending.emplace_back(*child, entry.second + 1);
 		}
 	}
-	LogicalSecureView::AnalyzeStatistics(*plan);
+	if (!views.empty()) {
+		LogicalSecureView::AnalyzeStatistics(*plan);
+	}
 	for (auto &entry : views) {
 		auto &view = entry.get();
 		if (!view.propagate_statistics && !view.has_estimated_cardinality) {
@@ -587,9 +591,18 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		ConstantOrNullSimplification simplifier(optimizer.context);
 		plan = simplifier.Optimize(std::move(plan));
 	}
+	// Input rewrites never introduce a writer. Keep the original CTE side-effect boundary throughout.
+	const bool read_only_ctes = !(has_materialized_cte || has_recursive_cte) || !plan->CTEContainsDML();
+	auto reserve_pass = [&](OptimizerType type) {
+		return read_only_ctes && !optimizer.OptimizerDisabled(type) && ReserveInputPass(budget, nodes);
+	};
+	auto resolve_types = [&] {
+		plan->ResolveOperatorTypes();
+		budget.CheckInterrupt();
+	};
 	// The binder's row/domain proof is valid only before Memo copies and rebinds consumers.
 	if (has_domain_dependency && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
-	    !optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && !plan->CTEContainsDML() &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CTE_FILTER_PUSHER) && read_only_ctes &&
 	    ReserveInputPass(budget, 2 * nodes)) {
 		plan = FilterPushdown::RewriteAndRestrictCTEs(optimizer, std::move(plan),
 		                                              FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
@@ -597,8 +610,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		has_volatile_join_filter = false;
 		CTEJoinFilterPusher pusher(optimizer);
 		pusher.Optimize(*plan);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	if (has_regex && !optimizer.OptimizerDisabled(OptimizerType::REGEX_RANGE)) {
 		budget.RecordMandatoryWork();
@@ -617,39 +629,31 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	// Table identity is only a cheap prefilter. Protect bindings on matching aggregate paths.
 	unordered_set<TableIndex> preserved;
-	if (repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN) &&
-	    !plan->CTEContainsDML() && budget.GetRemainingWork() >= nodes) {
+	if (repeated_group_input && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBPLAN) && read_only_ctes &&
+	    budget.GetRemainingWork() >= nodes) {
 		preserved = CommonSubplanOptimizer::SharedAggregateBindings(
 		    optimizer.context, plan, [&]() { return budget.TryConsumeWork(SearchWork::GENERATE); });
 	}
-	if (has_pullup_input && !optimizer.OptimizerDisabled(OptimizerType::PROJECTION_PULLUP) && !plan->CTEContainsDML() &&
-	    ReserveInputPass(budget, nodes)) {
+	if (has_pullup_input && reserve_pass(OptimizerType::PROJECTION_PULLUP)) {
 		ProjectionPullup::Optimize(optimizer, plan, ProjectionPullup::Mode::PRESERVE_DOMAIN_INPUTS, &preserved);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
-	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+	if (has_outer_join && reserve_pass(OptimizerType::OUTER_JOIN_SIMPLIFICATION)) {
 		JoinSimplification simplify(optimizer.context, JoinSimplificationPhase::AFTER_FILTER_PUSHDOWN);
 		simplify.Optimize(plan);
-		if (simplify.ExposedFilterInput() && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
-		    ReserveInputPass(budget, nodes)) {
+		if (simplify.ExposedFilterInput() && reserve_pass(OptimizerType::FILTER_PUSHDOWN)) {
 			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 			plan = pushdown.Rewrite(std::move(plan));
 		}
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
-	if (has_group_only && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_DISTINCT) && !plan->CTEContainsDML() &&
-	    ReserveInputPass(budget, nodes)) {
+	if (has_group_only && reserve_pass(OptimizerType::REDUNDANT_DISTINCT)) {
 		RemoveRedundantDistinct distinct;
 		distinct.VisitOperator(plan);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	const bool eliminate_joins = (has_outer_join || has_single_join) &&
-	                             !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) &&
-	                             !plan->CTEContainsDML();
+	                             !optimizer.OptimizerDisabled(OptimizerType::JOIN_ELIMINATION) && read_only_ctes;
 	if (eliminate_joins && ReserveInputPass(budget, nodes)) {
 		// A filter can be the last reader of a scalar subquery. Uniqueness is still checked by join elimination.
 		if (has_single_filter && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
@@ -660,33 +664,26 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		JoinElimination elimination;
 		plan = elimination.Optimize(std::move(plan));
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
-	if (has_conditional_aggregate &&
-	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE) && !plan->CTEContainsDML() &&
-	    ReserveInputPass(budget, nodes)) {
+	if (has_conditional_aggregate && reserve_pass(OptimizerType::CASE_TO_FILTER_AGGREGATE)) {
 		AggregateFunctionRewriter rewriter(optimizer);
 		auto defer =
 		    optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) ? nullptr : DeferJoinAggregate;
 		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	bool removed_keys = false;
-	if (has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER_KEYS) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+	if (has_order_keys && reserve_pass(OptimizerType::REDUNDANT_ORDER_KEYS)) {
 		RemoveRedundantOrderKeys keys;
 		removed_keys = keys.Optimize(*plan);
 		budget.CheckInterrupt();
 	}
-	if (has_correlation_input && has_unnest_input && !optimizer.OptimizerDisabled(OptimizerType::UNNEST_REWRITER) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+	if (has_correlation_input && has_unnest_input && reserve_pass(OptimizerType::UNNEST_REWRITER)) {
 		UnnestRewriter unnest(optimizer.context);
 		plan = unnest.Optimize(std::move(plan));
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	PrepareOperatorInputs(optimizer, *plan, budget, prepare_values);
 	const bool normalize = cbo::PruneInputs(optimizer.context, true);
@@ -695,15 +692,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		AggregateFunctionRewriter rewriter(optimizer);
 		rewriter.Optimize(plan);
 	}
-	const bool window_filter = has_window_filter && !plan->CTEContainsDML();
-	const bool eliminate_window = window_filter &&
-	                              !optimizer.OptimizerDisabled(OptimizerType::TOP_N_WINDOW_ELIMINATION) &&
-	                              ReserveInputPass(budget, nodes);
-	const bool fuse_window =
-	    window_filter && !optimizer.OptimizerDisabled(OptimizerType::WINDOW_FUSION) && ReserveInputPass(budget, nodes);
+	const bool eliminate_window = has_window_filter && reserve_pass(OptimizerType::TOP_N_WINDOW_ELIMINATION);
+	const bool fuse_window = has_window_filter && reserve_pass(OptimizerType::WINDOW_FUSION);
 	const bool prune_join = eliminate_joins && has_nested_projection;
 	// Resolve column demand across consumers before optional search freezes their layouts.
-	const bool prune_outputs = needs_output_pruning && !plan->CTEContainsDML();
+	const bool prune_outputs = needs_output_pruning && read_only_ctes;
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
 	    (prune_outputs || eliminate_window || removed_keys || !views.empty() || cbo::PruneInputs(optimizer.context) ||
 	     (prune_join && ReserveInputPass(budget, nodes)))) {
@@ -727,31 +720,24 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 		}
 		// Pruning alone can change a UNION ALL layout before the prepared input check.
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	const bool simplify_join = (has_outer_join || has_anti_join) &&
-	                           !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
-	                           !plan->CTEContainsDML() && PrepareUnmatchedJoinStatistics(*plan, budget);
+	                           !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) && read_only_ctes &&
+	                           PrepareUnmatchedJoinStatistics(*plan, budget);
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
-	    ReserveInputPass(budget, nodes)) {
+	    reserve_pass(OptimizerType::DUPLICATE_GROUPS)) {
 		RemoveDuplicateGroups groups(optimizer);
 		groups.VisitOperator(*plan);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
-	if (eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::JOIN_ORDER) &&
-	    ReserveInputPass(budget, nodes)) {
+	if (eliminate_window && reserve_pass(OptimizerType::JOIN_ORDER)) {
 		EstimateWindowFilters(optimizer.context, *plan, budget);
 	}
-	const bool analyze_columns = eliminate_window && !optimizer.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) &&
-	                             ReserveInputPass(budget, nodes);
-	if (analyze_columns) {
+	if (eliminate_window && reserve_pass(OptimizerType::COLUMN_LIFETIME)) {
 		ColumnLifetimeAnalyzer lifetime(optimizer, *plan, true);
 		lifetime.VisitOperator(*plan);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	column_binding_map_t<unique_ptr<BaseStatistics>> window_stats;
 	bool prune_payload = false;
@@ -760,12 +746,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                           IsScalarScanAggregate(*plan, budget) && ReserveInputPass(budget, nodes);
 	// A redundant filter can be the last reference to the reader's original column.
 	const bool simplify_filter = has_disjunction && HasDisjunctiveScan(*plan, budget);
-	const bool propagate = copy_owner || normalize || simplify_filter || needs_statistics || simplify_case ||
-	                       !views.empty() || eliminate_window || fuse_window;
-	if ((propagate || simplify_join || has_reader_pushdown) && !plan->CTEContainsDML() &&
+	const bool propagate = simplify_join || copy_owner || normalize || simplify_filter || needs_statistics ||
+	                       simplify_case || !views.empty() || eliminate_window || fuse_window;
+	if ((propagate || has_reader_pushdown) && read_only_ctes &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
-	    (propagate || simplify_join ||
-	     (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
+	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
 		auto &root = copy_owner ? *copy_owner : plan;
@@ -798,22 +783,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		TopNWindowElimination elimination(optimizer.context, optimizer, &window_stats);
 		plan = elimination.Optimize(std::move(plan));
 		prune_payload |= elimination.UsedLateMaterialization();
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	if (fuse_window) {
 		WindowFusion fusion(optimizer.context, &window_stats);
 		plan = fusion.Optimize(std::move(plan));
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	if (prune_payload && !optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS)) {
 		ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
 		RemoveUnusedColumns unused(
 		    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);
 		unused.VisitOperator(plan);
-		plan->ResolveOperatorTypes();
-		budget.CheckInterrupt();
+		resolve_types();
 	}
 	if (!optimizer.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 		RemoveRedundantOrder remove_redundant_order;
@@ -821,20 +803,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	}
 	budget.CheckInterrupt();
 	// Freeze the adjusted offset together with the scan order before either enters the Memo.
-	if (has_limit && has_order_keys && !optimizer.OptimizerDisabled(OptimizerType::ROW_GROUP_PRUNER) &&
-	    !plan->CTEContainsDML() && ReserveInputPass(budget, nodes)) {
+	if (has_limit && has_order_keys && reserve_pass(OptimizerType::ROW_GROUP_PRUNER)) {
 		RowGroupPruner pruner(optimizer.context);
 		plan = pruner.Optimize(std::move(plan));
 		budget.CheckInterrupt();
 	}
 	// Resolve conflicting uses across the whole plan before freezing reader types and bind data.
-	if (has_reader_pushdown && !plan->CTEContainsDML()) {
-		if (!optimizer.OptimizerDisabled(OptimizerType::TYPE_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+	if (has_reader_pushdown) {
+		if (reserve_pass(OptimizerType::TYPE_PUSHDOWN)) {
 			TypePushdown casts(optimizer.context);
 			plan = casts.Optimize(std::move(plan));
 			budget.CheckInterrupt();
 		}
-		if (!optimizer.OptimizerDisabled(OptimizerType::SCALAR_FN_PUSHDOWN) && ReserveInputPass(budget, nodes)) {
+		if (reserve_pass(OptimizerType::SCALAR_FN_PUSHDOWN)) {
 			ScalarFnPushdown functions(optimizer.context);
 			plan = functions.Optimize(std::move(plan), true);
 			budget.CheckInterrupt();
