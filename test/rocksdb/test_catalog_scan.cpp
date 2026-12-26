@@ -2558,6 +2558,15 @@ TEST_CASE("Native rebind captures original storage filtering policy for each new
 			REQUIRE(RocksCounter(on, "rocks_scan.total.returned_rows") == (environment_on ? 2 : 6000));
 			REQUIRE(RocksCounter(on, "rocks_scan.total.rows_pruned") == (environment_on ? 4096 : 0));
 			REQUIRE((RocksCounter(on, "rocks_scan.total.synopsis_gets") > 0) == environment_on);
+			REQUIRE(RocksCounter(on, "rocks_scan.total.cursor_open_ns") > 0);
+			REQUIRE(RocksCounter(on, "rocks_scan.total.synopsis_pinned_gets") ==
+			        RocksCounter(on, "rocks_scan.total.synopsis_gets"));
+			REQUIRE(RocksCounter(on, "rocks_scan.total.synopsis_iterator_attempts") == 0);
+			REQUIRE(RocksCounter(on, "rocks_scan.total.synopsis_private_hits") == 0);
+			if (!environment_on) {
+				REQUIRE(RocksCounter(on, "rocks_scan.total.synopsis_fetch_ns") == 0);
+				REQUIRE(RocksCounter(on, "rocks_scan.total.synopsis_decode_ns") == 0);
+			}
 			REQUIRE(RocksCounter(on, "rocks_scan.native.output_rows") == 2);
 		}
 	}

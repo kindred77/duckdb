@@ -1026,6 +1026,7 @@ unique_ptr<BaseStatistics> GetColumnStatistics(ClientContext &context, const Fun
 
 void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) noexcept {
 	target.groups_considered += source.groups_considered;
+	target.cursor_open_ns += source.cursor_open_ns;
 	target.pages_considered += source.pages_considered;
 	target.candidate_rows += source.candidate_rows;
 	target.visible_rows += source.visible_rows;
@@ -1069,6 +1070,8 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.read_manifest_fetch_ns += source.read_manifest_fetch_ns;
 	target.read_coverage_ns += source.read_coverage_ns;
 	target.base_manifest_entries_copied += source.base_manifest_entries_copied;
+	target.base_manifest_fetches += source.base_manifest_fetches;
+	target.base_coverage_checks += source.base_coverage_checks;
 	target.base_coverage_pages_examined += source.base_coverage_pages_examined;
 	target.base_coverage_entries_examined += source.base_coverage_entries_examined;
 	target.read_policy_ns += source.read_policy_ns;
@@ -1112,6 +1115,11 @@ void AccumulateMetrics(ScanReadMetrics &target, const ScanReadMetrics &source) n
 	target.synopsis_gets += source.synopsis_gets;
 	target.synopsis_bytes += source.synopsis_bytes;
 	target.synopsis_decodes += source.synopsis_decodes;
+	target.synopsis_pinned_gets += source.synopsis_pinned_gets;
+	target.synopsis_iterator_attempts += source.synopsis_iterator_attempts;
+	target.synopsis_private_hits += source.synopsis_private_hits;
+	target.synopsis_fetch_ns += source.synopsis_fetch_ns;
+	target.synopsis_decode_ns += source.synopsis_decode_ns;
 	target.groups_skipped += source.groups_skipped;
 	target.pages_skipped += source.pages_skipped;
 	target.rows_pruned += source.rows_pruned;
@@ -1175,6 +1183,8 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.read_manifest_fetch_ns"] = metrics.read_manifest_fetch_ns;
 	counters["rocks_scan.total.read_coverage_ns"] = metrics.read_coverage_ns;
 	counters["rocks_scan.total.base_manifest_entries_copied"] = metrics.base_manifest_entries_copied;
+	counters["rocks_scan.total.base_manifest_fetches"] = metrics.base_manifest_fetches;
+	counters["rocks_scan.total.base_coverage_checks"] = metrics.base_coverage_checks;
 	counters["rocks_scan.total.base_coverage_pages_examined"] = metrics.base_coverage_pages_examined;
 	counters["rocks_scan.total.base_coverage_entries_examined"] = metrics.base_coverage_entries_examined;
 	counters["rocks_scan.total.read_policy_ns"] = metrics.read_policy_ns;
@@ -1214,6 +1224,7 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.delta_pages_decoded"] = metrics.delta_pages_decoded;
 	counters["rocks_scan.total.delta_rows_decoded"] = metrics.delta_rows_decoded;
 	counters["rocks_scan.total.groups_considered"] = metrics.groups_considered;
+	counters["rocks_scan.total.cursor_open_ns"] = metrics.cursor_open_ns;
 	counters["rocks_scan.total.pages_considered"] = metrics.pages_considered;
 	counters["rocks_scan.total.candidate_rows"] = metrics.candidate_rows;
 	counters["rocks_scan.total.visible_rows"] = metrics.visible_rows;
@@ -1232,6 +1243,11 @@ OperatorMetrics::CounterSnapshot CursorCounters(const ScanReadMetrics &metrics) 
 	counters["rocks_scan.total.synopsis_gets"] = metrics.synopsis_gets;
 	counters["rocks_scan.total.synopsis_bytes"] = metrics.synopsis_bytes;
 	counters["rocks_scan.total.synopsis_decodes"] = metrics.synopsis_decodes;
+	counters["rocks_scan.total.synopsis_pinned_gets"] = metrics.synopsis_pinned_gets;
+	counters["rocks_scan.total.synopsis_iterator_attempts"] = metrics.synopsis_iterator_attempts;
+	counters["rocks_scan.total.synopsis_private_hits"] = metrics.synopsis_private_hits;
+	counters["rocks_scan.total.synopsis_fetch_ns"] = metrics.synopsis_fetch_ns;
+	counters["rocks_scan.total.synopsis_decode_ns"] = metrics.synopsis_decode_ns;
 	counters["rocks_scan.total.groups_skipped"] = metrics.groups_skipped;
 	counters["rocks_scan.total.pages_skipped"] = metrics.pages_skipped;
 	counters["rocks_scan.total.rows_pruned"] = metrics.rows_pruned;

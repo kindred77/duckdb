@@ -1346,6 +1346,8 @@ TEST_CASE("Small pending batches keep owned manifest copies proportional to the 
 			}
 		}
 		const auto entries = count ? (first + count - 1) / 2 - first / 2 + 1 : 0;
+		REQUIRE(metrics.base_manifest_fetches == 1);
+		REQUIRE(metrics.base_coverage_checks == 1);
 		REQUIRE(metrics.base_manifest_entries_copied == entries);
 		if (count <= 4) {
 			REQUIRE(metrics.base_coverage_pages_examined < group.pages.size());

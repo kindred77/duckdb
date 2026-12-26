@@ -462,6 +462,9 @@ void CheckBaseCoverage(const StorageRowGroupInfo &group, const StorageTableDefin
                        std::span<const BaseEntry> committed, std::span<const BaseEntry> private_bases = {},
                        optional_ptr<ScanReadMetrics> metrics = nullptr) {
 	ScanReadTimer coverage_time(metrics, &ScanReadMetrics::read_coverage_ns);
+	if (metrics) {
+		++metrics->base_coverage_checks;
+	}
 	if (!count) {
 		return;
 	}
@@ -913,7 +916,9 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
                                            optional_ptr<uint64_t> input_bytes, bool fill_cache,
                                            optional_ptr<DataChunk> scratch, std::span<uint8_t> scratch_bytes,
                                            optional_ptr<rocksdb::Iterator> pages) {
+	std::optional<ScanReadTimer> fetch_time;
 	if (metrics) {
+		fetch_time.emplace(metrics, &ScanReadMetrics::synopsis_fetch_ns);
 		++metrics->synopsis_gets;
 	}
 	rocksdb::PinnableSlice native;
@@ -931,7 +936,13 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
 	std::string_view bytes;
 	if (owned) {
 		bytes = *owned;
+		if (metrics) {
+			++metrics->synopsis_private_hits;
+		}
 	} else if (pages) {
+		if (metrics) {
+			++metrics->synopsis_iterator_attempts;
+		}
 		if (pages->Valid()) {
 			pages->Next();
 		} else if (pages->status().ok()) {
@@ -948,11 +959,15 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
 		}
 	}
 	if (!owned && !pages) {
+		if (metrics) {
+			++metrics->synopsis_pinned_gets;
+		}
 		auto reads = snapshot.Reads();
 		reads.fill_cache = fill_cache;
 		Require(snapshot.domain->GetPinned(reads, key, native, fill_cache), "Required column synopsis is missing");
 		bytes = native.ToStringView();
 	}
+	fetch_time.reset();
 	// Decoded endpoints own their values before releasing the pin or advancing the iterator.
 	if (input_bytes) {
 		*input_bytes = key.size() + bytes.size();
@@ -960,6 +975,7 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
 	if (metrics) {
 		metrics->synopsis_bytes += bytes.size();
 	}
+	ScanReadTimer decode_time(metrics, &ScanReadMetrics::synopsis_decode_ns);
 	auto result = synopsis::Decode(column, bytes, uint32_t(group), ordinal, page, rows,
 	                               snapshot.domain->manager.GetBufferAllocator(), scratch, scratch_bytes,
 	                               owned ? nullptr : snapshot.domain->options.base.verified_pages.get());
@@ -2016,6 +2032,9 @@ static void ReadDataImpl(optional_ptr<ReadDataCache::State> lookup_delta, const 
 	const auto committed_bases = [&] {
 		ScanReadTimer manifest_time(scan_metrics, &ScanReadMetrics::read_manifest_ns);
 		ScanReadTimer fetch_time(scan_metrics, &ScanReadMetrics::read_manifest_fetch_ns);
+		if (scan_metrics) {
+			++scan_metrics->base_manifest_fetches;
+		}
 		auto entries =
 		    snapshot.Bases(coordinate, nullptr, BaseReadScope {row_group.row_group_id, count, first}, private_bases);
 		if (scan_metrics) {

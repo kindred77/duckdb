@@ -2402,6 +2402,9 @@ struct ColumnScanCursor::State {
 				const auto proof_limit = core.domain->options.max_transaction_bytes;
 				auto proof_charge = ReserveCursor(workspace, proof_limit);
 				Reservation proof(core.domain->manager, 0);
+				if (auto *metrics = Metrics()) {
+					++metrics->base_manifest_fetches;
+				}
 				const auto entries = core.Bases({table, tablet, source.row_group_id}, &proof,
 				                                BaseReadScope {source.row_group_id, count, begin});
 				if (auto *metrics = Metrics()) {
@@ -3063,6 +3066,10 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
     TableId table, TabletId tablet, const ScanReadPlan &plan, const ReadRequestOptions &options,
     const ColumnScanRange &range, bool include_targets,
     const std::shared_ptr<migration::storage_common::WorkspaceMemoryAdmission> &shared_workspace) const {
+	Profiler open_time;
+	if (plan.collect_metrics) {
+		open_time.Start();
+	}
 	if (options.stop_token.stop_requested()) {
 		throw InterruptException("Storage scan cancelled");
 	}
@@ -3142,15 +3149,15 @@ unique_ptr<ColumnScanCursor> StorageSnapshot::OpenColumnScan(
 			s.projection.push_back(id);
 		}
 	}
-	if (plan.collect_metrics) {
-		s.metrics_state.emplace();
-	}
 	s.range = range;
 	s.after_group = range.after_group_id;
 	s.done = range.after_group_id == range.through_group_id || range.first_page_ordinal == range.past_last_page_ordinal;
 	s.batch_rows = plan.batch_rows;
 	s.include_targets = include_targets;
 	s.defer_row_targets = plan.defer_row_targets;
+	if (plan.collect_metrics) {
+		s.metrics_state.emplace().cursor_open_ns = open_time.ElapsedNanos();
+	}
 	return cursor;
 }
 

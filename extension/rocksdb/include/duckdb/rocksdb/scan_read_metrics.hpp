@@ -25,6 +25,8 @@ struct ScanStageReadMetrics {
 struct ScanReadMetrics {
 	// Present only after entering the candidate API with metrics enabled.
 	std::optional<ScanStageReadMetrics> stages;
+	// Opening a cursor on an already bound snapshot, before the first group is read.
+	std::uint64_t cursor_open_ns {0};
 	std::uint64_t groups_considered {0};
 	std::uint64_t pages_considered {0};
 	std::uint64_t candidate_rows {0};        // physical directory rows, before visibility
@@ -80,6 +82,8 @@ struct ScanReadMetrics {
 	std::uint64_t read_manifest_ns {0};
 	// Manifest fetch includes snapshot lookup/locking and the returned value copy.
 	std::uint64_t read_manifest_fetch_ns {0}, read_coverage_ns {0};
+	// Snapshot manifest calls include transfer probes. Coverage is counted separately.
+	std::uint64_t base_manifest_fetches {0}, base_coverage_checks {0};
 	std::uint64_t base_manifest_entries_copied {0};
 	std::uint64_t base_coverage_pages_examined {0}, base_coverage_entries_examined {0};
 	std::uint64_t read_policy_ns {0};
@@ -122,6 +126,9 @@ struct ScanReadMetrics {
 	std::uint64_t synopsis_gets {0};  // independent meta values, including errors
 	std::uint64_t synopsis_bytes {0}; // successful logical value bytes
 	std::uint64_t synopsis_decodes {0};
+	// An iterator memory limit can cause both an iterator attempt and a pinned Get for one logical read.
+	std::uint64_t synopsis_pinned_gets {0}, synopsis_iterator_attempts {0}, synopsis_private_hits {0};
+	std::uint64_t synopsis_fetch_ns {0}, synopsis_decode_ns {0};
 	std::uint64_t groups_skipped {0};
 	std::uint64_t pages_skipped {0};                // incremental, excludes skipped groups' pages
 	std::uint64_t rows_pruned {0};                  // disjoint directory rows from both levels

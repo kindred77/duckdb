@@ -559,6 +559,14 @@ TEST_CASE("Isolated and consecutive page skips respect group boundaries and the 
 	REQUIRE_FALSE(cursor->Next());
 	REQUIRE(cursor->metrics()->pages_skipped == 40);
 	REQUIRE(cursor->metrics()->synopsis_decodes == 72);
+	const auto &work = *cursor->metrics();
+	REQUIRE(work.synopsis_iterator_attempts > 0);
+	REQUIRE(work.synopsis_pinned_gets > 0);
+	REQUIRE(work.synopsis_private_hits == 0);
+	REQUIRE(work.synopsis_pinned_gets + work.synopsis_iterator_attempts == work.synopsis_gets);
+	REQUIRE(work.cursor_open_ns > 0);
+	REQUIRE(work.synopsis_fetch_ns > 0);
+	REQUIRE(work.synopsis_decode_ns > 0);
 	auto current = domain.CaptureSnapshot();
 	auto bounded = current->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {0, 1, 2, 18}, false);
 	for (int64_t id : {3, 5, 7, 8, 9, 11, 13, 15, 17}) {
@@ -1217,6 +1225,10 @@ TEST_CASE("Original synopsis required metadata fails closed while disabled pruni
 	REQUIRE_THROWS(cursor->Next());
 	REQUIRE(cursor->metrics()->synopsis_gets == (page ? 2 : 1));
 	REQUIRE(cursor->metrics()->synopsis_decodes == (page ? 1 : 0));
+	REQUIRE(cursor->metrics()->synopsis_pinned_gets == cursor->metrics()->synopsis_gets);
+	if (!page && missing) {
+		REQUIRE(cursor->metrics()->synopsis_decode_ns == 0);
+	}
 	REQUIRE(cursor->metrics()->base_gets == 0);
 	REQUIRE(cursor->metrics()->returned_rows == 0);
 	REQUIRE_THROWS(cursor->Next());
@@ -1284,6 +1296,9 @@ TEST_CASE("Original synopsis private append survives rollback without changing t
 	REQUIRE(row);
 	REQUIRE(row->data.GetValue(0, 0).GetValue<int64_t>() == 7);
 	REQUIRE_FALSE(retained->Next());
+	REQUIRE(retained->metrics()->synopsis_private_hits > 0);
+	REQUIRE(retained->metrics()->synopsis_private_hits + retained->metrics()->synopsis_pinned_gets ==
+	        retained->metrics()->synopsis_gets);
 	auto native = original->OpenColumnScan(table, 1, SynopsisPlan(900));
 	REQUIRE_FALSE(native->Next());
 	REQUIRE(native->metrics()->groups_skipped == 1);
