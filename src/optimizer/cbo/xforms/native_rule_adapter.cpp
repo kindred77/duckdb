@@ -70,6 +70,30 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	return true;
 }
 
+// A proven non-throwing equality key can let an inner join absorb its residual filter.
+bool HasCheckedJoinKey(const LogicalComparisonJoin &join, SearchBudget &budget) {
+	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.conditions.front().IsComparison() ||
+	    join.conditions.front().GetComparisonType() != ExpressionType::COMPARE_EQUAL || join.children.size() != 2) {
+		return false;
+	}
+	for (auto &child : join.children) {
+		reference<const LogicalOperator> input = *child;
+		while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION && input.get().children.size() == 1) {
+			budget.CheckInterrupt();
+			input = *input.get().children.front();
+		}
+		if (input.get().type != LogicalOperatorType::LOGICAL_GET) {
+			return false;
+		}
+	}
+	auto checked = [](const Expression &key) {
+		return key.GetExpressionClass() == ExpressionClass::BOUND_FUNCTION &&
+		       key.Cast<BoundFunctionExpression>().Function().HasStatisticsCallback() && key.CanThrow() &&
+		       !key.IsVolatile();
+	};
+	return checked(join.conditions.front().GetLHS()) || checked(join.conditions.front().GetRHS());
+}
+
 bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 	reference<LogicalOperator> current = plan;
 	while (current.get().children.size() == 1) {
@@ -401,6 +425,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_anti_join = false;
 	bool has_single_join = false;
 	bool has_single_filter = false;
+	bool checked_join_filter = false;
 	bool has_disjunction = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
@@ -451,8 +476,11 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_disjunction |= op.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
 		}
 		if (auto input = InputBelowFilter(op, budget)) {
-			has_single_filter |= input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-			                     input->Cast<LogicalComparisonJoin>().join_type == JoinType::SINGLE;
+			if (input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto &join = input->Cast<LogicalComparisonJoin>();
+				checked_join_filter |= HasCheckedJoinKey(join, budget);
+				has_single_filter |= join.join_type == JoinType::SINGLE;
+			}
 			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
 			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
 		}
@@ -748,9 +776,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool simplify_filter = has_disjunction && HasDisjunctiveScan(*plan, budget);
 	const bool propagate = simplify_join || copy_owner || normalize || simplify_filter || needs_statistics ||
 	                       simplify_case || !views.empty() || eliminate_window || fuse_window;
-	if ((propagate || has_reader_pushdown) && read_only_ctes &&
-	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
-	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
+	const bool can_propagate = read_only_ctes && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION);
+	const bool prune_reader = can_propagate && !propagate && has_reader_pushdown &&
+	                          CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes);
+	const bool check_keys = can_propagate && !propagate && !prune_reader && checked_join_filter &&
+	                        reserve_pass(OptimizerType::FILTER_PUSHDOWN);
+	if (can_propagate && (propagate || prune_reader || check_keys)) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
 		auto &root = copy_owner ? *copy_owner : plan;
@@ -760,8 +791,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			root->children[0] = std::move(plan);
 		}
 		// Keep join alternatives visible even when a writer also needs the output statistics.
-		const auto mode =
-		    simplify_join ? StatisticsPropagationMode::FILTER_SIMPLIFICATION : StatisticsPropagationMode::FULL;
+		const auto mode = (simplify_join || check_keys) ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
+		                                                : StatisticsPropagationMode::FULL;
 		StatisticsPropagator propagator(optimizer, root, mode);
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {

@@ -1,0 +1,44 @@
+# name: test/optimizer/cbo/checked_join_key.test
+# description: Use statistics to discharge a throwing key before pushing a join residual
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE source_series AS SELECT i k, i%7 v FROM range(4096) t(i)
+
+statement ok
+CREATE VIEW series AS FROM source_series
+
+query II
+EXPLAIN SELECT count(*) FROM series a JOIN series b ON b.k=a.k+1 WHERE b.v<a.v
+----
+physical_plan	<!REGEX>:(?s).*Filter.*
+
+query I
+SELECT count(*) FROM series a JOIN series b ON b.k=a.k+1 WHERE b.v<a.v
+----
+585
+
+statement ok
+SET disabled_optimizers='statistics_propagation'
+
+query II
+EXPLAIN SELECT count(*) FROM series a JOIN series b ON b.k=a.k+1 WHERE b.v<a.v
+----
+physical_plan	<REGEX>:(?s).*Filter.*
+
+statement ok
+RESET disabled_optimizers
+
+statement ok
+INSERT INTO source_series VALUES (9223372036854775807,7)
+
+statement error
+SELECT count(*) FROM series a JOIN series b ON b.k=a.k+1 WHERE b.v<a.v
+----
+Overflow in addition
