@@ -514,9 +514,8 @@ struct SearchEngine::State {
 	}};
 	bool pruning;
 	idx_t maximum_contexts;
-	bool running = false;
-	bool staging = false;
-	bool failed = false;
+	enum class Status : uint8_t { IDLE, RUNNING, FAILED };
+	Status status = Status::IDLE;
 	vector<SearchStageResult> stage_results;
 	unordered_map<idx_t, vector<bool>> frozen_stage_rules;
 	optional<StatisticsVersion> statistics_version;
@@ -546,21 +545,36 @@ struct SearchEngine::State {
 	optional_ptr<SearchTaskProfile> profile;
 	CostHistory history;
 	vector<SearchEvent> events;
-	struct RootRequest {
-		GroupId group;
-		RequiredProperties required;
-		SearchEnvironment environment;
-		SearchStageId stage;
-		OptimizationInputs inputs;
-	};
-	optional<RootRequest> root_request;
+	GroupId root_group;
 	OptimizationContextId root_context;
 	bool optimization_started = false;
 	optional<idx_t> suspended_revision;
 	unique_ptr<SearchScheduler> scheduler;
 
+	template <class F>
+	auto Run(F &&search) {
+		if (status != Status::IDLE) {
+			status = Status::FAILED;
+			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
+		}
+		status = Status::RUNNING;
+		try {
+			auto result = search();
+			// A callback can catch a rejected recursive call.
+			if (status != Status::RUNNING) {
+				throw InternalException("Cannot continue a failed CBO search");
+			}
+			status = Status::IDLE;
+			return result;
+		} catch (...) {
+			status = Status::FAILED;
+			jobs.Clear();
+			throw;
+		}
+	}
+
 	void CheckStable() {
-		if (failed || !running) {
+		if (status != Status::RUNNING) {
 			throw InternalException("Cannot continue a failed CBO search");
 		}
 		budget.CheckInterrupt();
@@ -570,11 +584,11 @@ struct SearchEngine::State {
 		}
 	}
 
-	void SynchronizeInputs(bool rebind_root) {
+	bool SynchronizeInputs(bool rebind_root) {
 		const auto version = statistics.GetVersion();
 		const auto provider_version = implementations.GetVersion();
 		if (statistics_version && version == *statistics_version && provider_version == implementation_version) {
-			return;
+			return false;
 		}
 		if (rebind_root) {
 			// Exploration can change the Memo while the scheduler is running.
@@ -589,13 +603,16 @@ struct SearchEngine::State {
 		contexts.clear();
 		statistics_version = version;
 		implementation_version = provider_version;
+		return true;
 	}
 
 	void RebindRoot() {
-		SynchronizeInputs(true);
-		auto &request = *root_request;
-		root_context = *FindOrCreateContext(
-		    MakeContextKey(request.group, request.required, request.environment, request.stage, request.inputs), true);
+		// A merge can remap the old canonical group's slots. Keep the immutable key across invalidation.
+		auto key = contexts[root_context.index]->key;
+		if (SynchronizeInputs(true)) {
+			root_context = *FindOrCreateContext(
+			    MakeContextKey(key->group, key->required, key->environment, key->stage, key->inputs), true);
+		}
 		SeedRoot(root_context);
 	}
 
@@ -1818,7 +1835,7 @@ struct SearchEngine::State {
 			if (phase == GroupOptimizationState::INITIALIZED) {
 				search.budget.CheckInterrupt();
 				Trace();
-				auto group = root ? search.root_request->group : search.contexts[context.index]->key->group;
+				auto group = root ? search.root_group : search.contexts[context.index]->key->group;
 				if (search.jobs.GetState(group) < MemoState::IMPLEMENTED) {
 					auto task = search.jobs.ScheduleImplementation(*search.scheduler, group);
 					if (!search.scheduler->AddDependency(GetTaskId(), task)) {
@@ -2041,12 +2058,8 @@ struct SearchEngine::State {
 		return owner.optimization_task;
 	}
 
-	OptimizationContextId BeginSearch(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
-	                                  SearchStageId stage, OptimizationInputs inputs, bool defer_seed = false) {
-		if (failed || running) {
-			throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
-		}
-		running = true;
+	OptimizationContextId BindRoot(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
+	                               SearchStageId stage, OptimizationInputs inputs, bool defer_seed = false) {
 		SynchronizeInputs(false);
 		auto id = *FindOrCreateContext(
 		    MakeContextKey(group, std::move(required), environment, stage, std::move(inputs)), true);
@@ -2070,19 +2083,10 @@ SearchEngine::~SearchEngine() = default;
 shared_ptr<const CostContext> SearchEngine::CreateIncumbent(GroupId group, RequiredProperties required,
                                                             SearchEnvironment environment, SearchStageId stage,
                                                             OptimizationInputs inputs) {
-	if (state->failed || state->running || state->staging) {
-		state->failed = true;
-		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
-	}
-	try {
-		auto id = state->BeginSearch(group, std::move(required), environment, stage, std::move(inputs));
-		state->running = false;
+	return state->Run([&] {
+		auto id = state->BindRoot(group, std::move(required), environment, stage, std::move(inputs));
 		return state->contexts[id.index]->best;
-	} catch (...) {
-		state->failed = true;
-		state->running = false;
-		throw;
-	}
+	});
 }
 
 SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, SearchEnvironment environment,
@@ -2098,14 +2102,13 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	const bool defer_seed = !stage.time_limit_ms && !state->stage_results.empty() &&
 	                        state->stage_results.back().result.best && state->jobs.HasExplorationRules() &&
 	                        state->jobs.GetState(group) < MemoState::IMPLEMENTED;
-	auto id = state->BeginSearch(group, required, environment, stage.id, inputs, defer_seed);
+	auto id = state->BindRoot(group, std::move(required), environment, stage.id, std::move(inputs), defer_seed);
 	// Resume only the same request on the same Memo revision.
 	const bool resume = state->scheduler && state->suspended_revision &&
 	                    *state->suspended_revision == state->memo.GetRevision() && state->root_context == id &&
-	                    state->root_request && state->root_request->group == group &&
-	                    state->root_request->stage == stage.id;
+	                    state->root_group == group;
 	state->suspended_revision.reset();
-	state->root_request = State::RootRequest {group, std::move(required), environment, stage.id, std::move(inputs)};
+	state->root_group = group;
 	state->root_context = id;
 	if (!resume) {
 		state->optimization_started = false;
@@ -2130,7 +2133,6 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 				state->suspended_revision = state->memo.GetRevision();
 			}
 			auto best = state->contexts[state->root_context.index]->best;
-			state->running = false;
 			const auto outcome =
 			    work.IsTimedOut()
 			        ? (best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN)
@@ -2142,17 +2144,12 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	}
 	state->CheckStable();
 	auto best = state->contexts[state->root_context.index]->best;
-	state->running = false;
 	return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
 }
 
 SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
                                           SearchEnvironment environment, OptimizationInputs inputs) {
-	if (state->failed || state->running || state->staging) {
-		state->failed = true;
-		throw InternalException("Cannot reuse a failed CBO search or reenter a running search");
-	}
-	try {
+	return state->Run([&]() -> SearchResult {
 		auto sequence = stages;
 		SearchStage::Validate(sequence, state->jobs.GetExplorationRuleCount(), state->budget);
 		for (const auto &stage : sequence) {
@@ -2162,7 +2159,6 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 				throw InvalidInputException("Cannot change a frozen CBO stage rule policy");
 			}
 		}
-		state->staging = true;
 		state->stage_results.clear();
 		shared_ptr<const CostContext> best;
 		bool limited = false;
@@ -2197,15 +2193,12 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			state->stage_results.push_back({stage.id, result, exploration_rules, used});
 			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
-				state->staging = false;
 				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};
 			}
 			if (stage.cost_threshold && best && best->cost.total <= *stage.cost_threshold) {
-				state->staging = false;
 				return {SearchOutcome::COST_THRESHOLD_WITH_PLAN, std::move(best)};
 			}
 		}
-		state->staging = false;
 		if (timed_out) {
 			return {best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN,
 			        std::move(best)};
@@ -2214,13 +2207,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 		    limited ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
 		            : (best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN);
 		return {outcome, std::move(best)};
-	} catch (...) {
-		state->jobs.Clear();
-		state->failed = true;
-		state->running = false;
-		state->staging = false;
-		throw;
-	}
+	});
 }
 
 const vector<SearchStageResult> &SearchEngine::GetStageResults() const {

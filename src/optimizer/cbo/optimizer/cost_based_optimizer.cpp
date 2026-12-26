@@ -1414,7 +1414,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	        ? *options.stages
 	        : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}, MinValue<idx_t>(4096, remaining / 8)},
 	                               {SearchStageId(1)}};
-	SearchStage::Validate(stages, registry.GetRuleCount(), budget);
+	if (options.stages) {
+		// Reject caller-supplied stages before normalization and seed callbacks.
+		SearchStage::Validate(stages, registry.GetRuleCount(), budget);
+	}
 	Optimizer native(binder, context);
 	LowerNativeInputOperators(plan, budget);
 	if (policy.enabled) {
