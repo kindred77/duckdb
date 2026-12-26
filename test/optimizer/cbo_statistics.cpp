@@ -1231,6 +1231,17 @@ TEST_CASE("CBO caps a grouping CASE only for constant results", "[cbo][cbo_stati
 	CHECK(rows("CASE WHEN i<10 THEN 'small' ELSE i::VARCHAR END") > 2);
 	CHECK(rows(key + ", i") > 3);
 	CHECK(rows("GROUPING SETS ((" + key + "),())") > 3);
+	auto projected = [&](const string &expr) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(BindStatisticsQuery(
+		    con, "SELECT count(*) FROM (SELECT " + expr + " AS bucket FROM range(1000) t(i)) s GROUP BY bucket"));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		return provider.GetGroupStatistics(root).GetEstimatedRows();
+	};
+	CHECK(projected(key) == 3);
+	CHECK(projected("CASE WHEN i<10 THEN 'small' ELSE NULL END") <= 2);
+	CHECK(projected("CASE WHEN i<10 THEN 'small' ELSE i::VARCHAR END") > 2);
 	con.Rollback();
 }
 

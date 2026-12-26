@@ -2196,10 +2196,10 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 	}
 }
 
-static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
-	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
-	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
-		return;
+// Count result arms without evaluating predicates or assuming that the results are distinct.
+static optional_idx CaseResultBound(const Expression &key, SearchBudget &budget) {
+	if (key.GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+		return optional_idx();
 	}
 	auto constant_result = [](const Expression &expr) {
 		if (!BoundCastExpression::IsCast(expr)) {
@@ -2208,24 +2208,32 @@ static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &r
 		auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
 		return child.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT && expr.IsFoldable();
 	};
-	// Count result arms without evaluating predicates or assuming that distinct arms return different values.
+	auto &branch = key.Cast<BoundCaseExpression>();
+	if (!constant_result(branch.Else())) {
+		return optional_idx();
+	}
+	for (auto &check : branch.CaseChecks()) {
+		budget.RecordMandatoryWork();
+		if (!constant_result(*check.then_expr)) {
+			return optional_idx();
+		}
+	}
+	return branch.CaseChecks().size() + 1;
+}
+
+static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
+	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
+	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
+		return;
+	}
 	CardinalityValue bound(1);
 	for (auto &key : aggregate.groups) {
 		budget.RecordMandatoryWork();
-		if (key->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+		auto arms = CaseResultBound(*key, budget);
+		if (!arms.IsValid()) {
 			return;
 		}
-		auto &branch = key->Cast<BoundCaseExpression>();
-		if (!constant_result(branch.Else())) {
-			return;
-		}
-		for (auto &check : branch.CaseChecks()) {
-			budget.RecordMandatoryWork();
-			if (!constant_result(*check.then_expr)) {
-				return;
-			}
-		}
-		bound *= CardinalityValue(branch.CaseChecks().size() + 1);
+		bound *= CardinalityValue(arms.GetIndex());
 		if (bound >= relation.cardinality) {
 			return;
 		}
@@ -2857,6 +2865,19 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		column.type = snapshot.GetOperator().types[i];
 		auto &relation_column = result.relation.columns[i];
 		auto &domain = relation_column.current_domain;
+		if (shape.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			auto bound = CaseResultBound(*node->expressions[i], budget);
+			if (bound.IsValid()) {
+				// A bound on CASE outputs is not evidence for equality coverage.
+				auto cap = [&](DistinctCount &estimate) {
+					if (estimate.distinct_count > bound.GetIndex()) {
+						estimate = DistinctCount(bound.GetIndex(), DistinctCountSource::CARDINALITY);
+					}
+				};
+				cap(domain);
+				cap(relation_column.total_domain);
+			}
+		}
 		if (domain.source != DistinctCountSource::CARDINALITY) {
 			column.distinct_count = domain.distinct_count.GetIndex();
 		}
