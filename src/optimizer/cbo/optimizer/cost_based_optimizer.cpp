@@ -1169,6 +1169,7 @@ void CostBasedOptimizer::CheckCurrent() const {
 cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> plan, const SearchInspection &inspect,
                                                  NativeSelectionPurpose purpose,
                                                  optional_ptr<unique_ptr<LogicalOperator>> copy_owner) {
+	D_ASSERT(plan);
 	const auto start = std::chrono::steady_clock::now();
 	auto &logger = Logger::Get(context);
 	const bool profile_enabled = logger.ShouldLog(DefaultLogType::NAME, LogLevel::LOG_DEBUG);
@@ -1180,12 +1181,6 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		}
 	};
 	SearchTaskProfile task_profile;
-	if (!plan) {
-		throw InternalException("CBO optimizer requires a native logical plan");
-	}
-	if (!CanOptimize(context, *plan)) {
-		throw NotImplementedException("CBO input is outside the registered native capability domain");
-	}
 	NativeRulePolicy policy;
 	const bool enabled = Settings::Get<EnableOptimizerSetting>(context);
 	const bool debug_disabled = Settings::Get<DebugDisableOptimizerSetting>(context);
