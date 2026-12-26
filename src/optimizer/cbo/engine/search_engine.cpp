@@ -1011,7 +1011,11 @@ struct SearchEngine::State {
 	}
 
 	hash_t LogicalStatisticsHash(const CostContext &plan) {
-		auto hash = MixContextHash(Hash(plan.context.index), Hash(plan.expression.index));
+		auto hash = MixContextHash(Hash(plan.key.group.index), Hash(plan.expression.index));
+		for (auto &input : plan.key.inputs.cte_statistics) {
+			budget.RecordMandatoryWork();
+			hash = MixContextHash(hash, input.selected->HashValue());
+		}
 		for (auto &child : plan.children) {
 			budget.RecordMandatoryWork();
 			hash = MixContextHash(hash, child->statistics->HashValue());
@@ -1033,19 +1037,21 @@ struct SearchEngine::State {
 		context.cost_contexts.push_back(record);
 	}
 
-	// A physical refinement is specific to the implementation that produced it.
+	// Physical requests can share a logical estimate only for the same derivation inputs.
 	void ReuseLogicalStatistics(const CostContext &source, CostContext &plan) {
-		if (source.context != plan.context || !plan.derive_plan_statistics || plan.enforcer || source.enforcer ||
-		    source.statistics_refined || !source.derive_plan_statistics || source.expression != plan.expression ||
-		    source.children.size() != plan.children.size()) {
+		if (source.key.group != plan.key.group || source.expression != plan.expression ||
+		    !(source.key.statistics == plan.key.statistics) || source.children.size() != plan.children.size() ||
+		    source.key.inputs.outer_statistics != plan.key.inputs.outer_statistics ||
+		    source.key.inputs.cte_statistics != plan.key.inputs.cte_statistics) {
 			return;
 		}
 		for (idx_t i = 0; i < plan.children.size(); i++) {
 			budget.RecordMandatoryWork();
 			auto &prior = *source.children[i];
 			auto &input = *plan.children[i];
-			if (input.statistics != prior.statistics || input.baseline_statistics != prior.baseline_statistics ||
-			    input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics()) {
+			if (input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics() ||
+			    !SameStatisticsPair(input.statistics, input.baseline_statistics, prior.statistics,
+			                        prior.baseline_statistics)) {
 				return;
 			}
 		}
@@ -1062,21 +1068,20 @@ struct SearchEngine::State {
 	                                           const vector<shared_ptr<const CostContext>> &children,
 	                                           bool is_seed = false,
 	                                           optional_ptr<shared_ptr<CostContext>> suspended = nullptr) {
-		shared_ptr<CostContext> plan;
-		if (suspended && *suspended) {
-			plan = std::move(*suspended);
-		} else {
-			plan = BeginCosting(context, id, candidate, children);
-			if (!is_seed && plan->derive_plan_statistics && !plan->enforcer) {
-				if (context.seed_plan) {
-					ReuseLogicalStatistics(*context.seed_plan, *plan);
-				}
-				if (!plan->statistics) {
-					auto prior = logical_statistics.find(LogicalStatisticsHash(*plan));
-					if (prior != logical_statistics.end()) {
-						if (auto source = prior->second.lock()) {
-							ReuseLogicalStatistics(*source, *plan);
-						}
+		const bool resuming = suspended && *suspended;
+		auto plan = resuming ? std::move(*suspended) : BeginCosting(context, id, candidate, children);
+		optional<hash_t> statistics_hash;
+		if (plan->derive_plan_statistics && !plan->enforcer &&
+		    !(plan->physical_expression.IsValid() &&
+		      memo.GetPhysicalExpression(plan->physical_expression).op->UnaryCoverage())) {
+			statistics_hash = LogicalStatisticsHash(*plan);
+		}
+		if (!resuming) {
+			if (statistics_hash) {
+				auto prior = logical_statistics.find(*statistics_hash);
+				if (prior != logical_statistics.end()) {
+					if (auto source = prior->second.lock()) {
+						ReuseLogicalStatistics(*source, *plan);
 					}
 				}
 			}
@@ -1126,8 +1131,8 @@ struct SearchEngine::State {
 		if (!candidate.op->ValidContext(*plan)) {
 			return nullptr;
 		}
-		if (!is_seed && plan->derive_plan_statistics && !plan->enforcer && !plan->statistics_refined) {
-			logical_statistics.insert_or_assign(LogicalStatisticsHash(*plan), plan);
+		if (statistics_hash && !plan->statistics_refined) {
+			logical_statistics.insert_or_assign(*statistics_hash, plan);
 		}
 		return plan;
 	}
