@@ -2422,18 +2422,27 @@ TEST_CASE("Shared snapshots do not accumulate every visited rowgroup in the meta
 		}
 		const auto cached = snapshot.row_group_charges.size();
 		REQUIRE(cached > 0);
+		const RowGroupCoordinate corrupt {table, 1, 32};
+		auto check_cache = [&](idx_t reserved) {
+			idx_t expected = table_bytes + reserved;
+			for (const auto &entry : snapshot.row_group_charges) {
+				expected += entry.second;
+			}
+			REQUIRE(snapshot.metadata.used == expected);
+			REQUIRE(snapshot.row_group_charges.count(corrupt) == 0);
+			REQUIRE(snapshot.row_groups.count(corrupt) == 0);
+			REQUIRE(snapshot.bases.count(corrupt) == 0);
+		};
+		const auto invalid_order =
+		    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Matchers::Contains("Invalid Base manifest order"));
 		const auto occupied = snapshot.metadata.bytes - snapshot.metadata.used;
 		snapshot.metadata.Take(occupied);
-		REQUIRE_THROWS(snapshot.RowGroup(table, 1, 32));
+		REQUIRE_THROWS_MATCHES(snapshot.RowGroup(table, 1, 32), std::exception, invalid_order);
 		REQUIRE(snapshot.row_group_charges.size() < cached);
-		idx_t expected = table_bytes + occupied;
-		for (const auto &entry : snapshot.row_group_charges) {
-			expected += entry.second;
-		}
-		REQUIRE(snapshot.metadata.used == expected);
-		REQUIRE(snapshot.row_groups.count({table, 1, 32}) == 0);
-		REQUIRE(snapshot.bases.count({table, 1, 32}) == 0);
+		check_cache(occupied);
 		snapshot.metadata.used -= occupied;
+		REQUIRE_THROWS_MATCHES(snapshot.Bases(corrupt), std::exception, invalid_order);
+		check_cache(0);
 		REQUIRE(snapshot.RowGroup(table, 1, 1).row_count == 1);
 	}
 }
