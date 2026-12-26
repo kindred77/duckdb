@@ -22,6 +22,22 @@ EXPLAIN ANALYZE SELECT k FROM probe JOIN keys ON k=id
 ----
 analyzed_plan	<REGEX>:(?s).*Dynamic Filters:.*k = 42.*
 
+statement ok
+SET debug_verify_column_bindings=true
+
+query TT
+EXPLAIN ANALYZE SELECT k FROM probe JOIN keys ON k=id ORDER BY k LIMIT 3
+----
+analyzed_plan	<REGEX>:(?s).*Top N.*Dynamic Filter \(k\).*Dynamic Filters:.*k = 42.*
+
+query I
+SELECT k FROM probe JOIN keys ON k=id ORDER BY k LIMIT 3
+----
+42
+
+statement ok
+RESET debug_verify_column_bindings
+
 query I
 SELECT count(*) FROM probe LEFT JOIN keys ON k=id
 ----

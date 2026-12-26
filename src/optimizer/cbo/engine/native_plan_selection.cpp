@@ -1,3 +1,6 @@
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
+#include "duckdb/planner/logical_plan_verifier.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "../translate/selection_bindings.hpp"
 #include "duckdb/optimizer/cbo/translate/execution_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
@@ -125,21 +128,33 @@ public:
 	}
 
 	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalTree(GroupId root, const CostContext &selected,
-	                                                        optional_ptr<Binder> binder) {
+	                                                        optional_ptr<Binder> binder,
+	                                                        optional_ptr<Optimizer> join_filters, bool verify) {
 		stage = selected.key.stage;
 		if (!stage.IsValid()) {
 			throw InternalException("Native selection has an invalid search stage");
 		}
 		idx_t deepest_node = 0;
-		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder);
+		reference_set_t<LogicalOperator> endpoints;
+		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder, join_filters ? &endpoints : nullptr);
 		if (binder) {
 			tree = RestoreLayout(std::move(tree), *binder, deepest_node);
-			if (!bounds.Empty()) {
+			if (!bounds.Empty() || has_join || verify) {
 				auto checkpoint = [&]() {
 					budget.RecordMandatoryWork();
 				};
 				tree = NativePlanSelection::WithLogicalView(
-				    std::move(tree), [&](LogicalOperator &root) { bounds.Bind(binder->context, root, checkpoint); },
+				    std::move(tree),
+				    [&](LogicalOperator &logical) {
+					    bounds.Bind(binder->context, logical, checkpoint);
+					    if (has_join) {
+						    JoinFilterPushdownOptimizer pushdown(*join_filters, endpoints);
+						    pushdown.Optimize(logical);
+					    }
+					    if (verify) {
+						    LogicalPlanVerifier::Verify(binder->context, logical);
+					    }
+				    },
 				    checkpoint);
 			}
 		}
@@ -160,6 +175,7 @@ private:
 	SearchStageId stage;
 	idx_t nodes = 0;
 	cbo::SelectedBounds bounds;
+	bool has_join = false;
 	reference_set_t<const CostContext> active;
 	unordered_map<TableIndex, NativeSelectedCTEBinding> physical_cte_producers;
 
@@ -231,7 +247,8 @@ private:
 	}
 
 	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan, idx_t depth,
-	                                                        idx_t &deepest_node, optional_ptr<Binder> binder) {
+	                                                        idx_t &deepest_node, optional_ptr<Binder> binder,
+	                                                        optional_ptr<reference_set_t<LogicalOperator>> endpoints) {
 		const auto handle = ValidateSelection(raw_group, plan);
 		const auto &physical = handle.Descriptor();
 		const auto &groups = handle.ChildGroups();
@@ -276,6 +293,9 @@ private:
 			throw InternalException("Missing selected physical mapping");
 		}
 		result->mapping->Extract({*result, plan, recipe, bounds, purpose, budget});
+		if (binding.implementation == NativePhysicalImplementation::STAGED_FILTER) {
+			endpoints = nullptr;
+		}
 		TableIndex cte_id;
 		TableIndex cte_instance;
 		optional_ptr<const NativeCTEParameters> cte_parameters;
@@ -314,7 +334,7 @@ private:
 			idx_t child_depth;
 			auto take_child = [&]() {
 				return ExtractPhysicalNode(plan.enforcer ? raw_group : groups[i], selected_child, depth + 1,
-				                           child_depth, binder);
+				                           child_depth, binder, endpoints);
 			};
 			unique_ptr<cbo::PhysicalExpression> child;
 			if (cte_id.IsValid() && i == 1) {
@@ -358,6 +378,25 @@ private:
 				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder, cte_instance);
 			}
 			CheckOutputLayout(*result);
+			if (endpoints) {
+				auto &op = *binding.local_operator;
+				switch (binding.implementation) {
+				case NativePhysicalImplementation::TABLE_SCAN:
+					if (!op.Cast<LogicalGet>().has_pushed_projection) {
+						endpoints->insert(op);
+					}
+					break;
+				case NativePhysicalImplementation::HASH_JOIN:
+				case NativePhysicalImplementation::IE_JOIN:
+				case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
+				case NativePhysicalImplementation::NESTED_LOOP_JOIN:
+					endpoints->insert(op);
+					has_join = true;
+					break;
+				default:
+					break;
+				}
+			}
 		}
 		active.erase(plan);
 		CheckCurrent();
@@ -514,12 +553,11 @@ private:
 };
 } // namespace
 
-unique_ptr<cbo::PhysicalExpression>
-NativePlanSelection::ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected,
-                                         const SelectionCatalog &provider, SearchBudget &budget,
-                                         optional_ptr<Binder> binder, NativeSelectionPurpose purpose) {
+unique_ptr<cbo::PhysicalExpression> NativePlanSelection::ExtractPhysicalTree(
+    const Memo &memo, GroupId root, const CostContext &selected, const SelectionCatalog &provider, SearchBudget &budget,
+    optional_ptr<Binder> binder, NativeSelectionPurpose purpose, optional_ptr<Optimizer> join_filters, bool verify) {
 	NativeSelectionExtractor extractor(memo, provider, budget, purpose);
-	return extractor.ExtractPhysicalTree(root, selected, binder);
+	return extractor.ExtractPhysicalTree(root, selected, binder, join_filters, verify);
 }
 
 unique_ptr<LogicalOperator> NativePlanSelection::ConsumeLogicalTree(unique_ptr<cbo::PhysicalExpression> root,

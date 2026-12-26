@@ -13,6 +13,7 @@
 
 namespace duckdb {
 class Binder;
+class Optimizer;
 
 struct ProjectionExecution final : cbo::TypedPhysicalBinding<ProjectionExecution> {
 	optional<bool> omit;
@@ -100,7 +101,8 @@ public:
 	static unique_ptr<cbo::PhysicalExpression>
 	ExtractPhysicalTree(const Memo &memo, GroupId root, const CostContext &selected, const SelectionCatalog &provider,
 	                    SearchBudget &budget, optional_ptr<Binder> binder = nullptr,
-	                    NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
+	                    NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION,
+	                    optional_ptr<Optimizer> join_filters = nullptr, bool verify = false);
 
 	//! Consume the node-local semantics as an ordinary logical tree for inspection.
 	static unique_ptr<LogicalOperator> ConsumeLogicalTree(unique_ptr<cbo::PhysicalExpression> root,

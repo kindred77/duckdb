@@ -3,7 +3,6 @@
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 #include "duckdb/planner/operator/logical_copy_to_file.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
-#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/optimizer/cbo/optimizer/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rules.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rule_fragment.hpp"
@@ -31,7 +30,6 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
-#include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_explain.hpp"
@@ -1501,18 +1499,16 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	auto checkpoint = [&]() {
 		budget.RecordMandatoryWork();
 	};
-	cbo::PhysicalPlan artifact;
-	artifact.root =
-	    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder, purpose);
 	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
-	reference_set_t<LogicalOperator> endpoints;
-	bool has_join = false;
+	const bool verify = Settings::Get<DebugVerifyColumnBindingsSetting>(context);
+	cbo::PhysicalPlan artifact;
+	artifact.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder,
+	                                                         purpose, enable_filters ? &native : nullptr, verify);
 	struct SelectedOccurrence {
 		reference<const cbo::PhysicalExpression> physical;
 		reference<const CostContext> cost;
-		bool frozen;
 	};
-	vector<SelectedOccurrence> pending {{*artifact.root, *result.best, false}};
+	vector<SelectedOccurrence> pending {{*artifact.root, *result.best}};
 	while (!pending.empty()) {
 		checkpoint();
 		const auto entry = pending.back();
@@ -1527,48 +1523,13 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				count_alternative(found->second, info.selected_aggregate_alternatives, info.selected_join_alternatives);
 			}
 		}
-		const bool frozen = entry.frozen || binding.implementation == NativePhysicalImplementation::STAGED_FILTER;
-		if (enable_filters && !frozen) {
-			auto &op = *binding.local_operator;
-			switch (binding.implementation) {
-			case NativePhysicalImplementation::TABLE_SCAN:
-				if (!op.Cast<LogicalGet>().has_pushed_projection) {
-					endpoints.insert(op);
-				}
-				break;
-			case NativePhysicalImplementation::HASH_JOIN:
-			case NativePhysicalImplementation::IE_JOIN:
-			case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
-			case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-				endpoints.insert(op);
-				has_join = true;
-				break;
-			default:
-				break;
-			}
-		}
 		info.implementations.push_back(binding.implementation);
 		artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
 		// Layout restoration wraps the selected occurrence without introducing a cost context.
 		D_ASSERT(node.children.size() == (node.layout ? 1 : cost.children.size()));
 		for (idx_t i = node.children.size(); i > 0; --i) {
-			pending.push_back({*node.children[i - 1], node.layout ? cost : *cost.children[i - 1], frozen});
+			pending.push_back({*node.children[i - 1], node.layout ? cost : *cost.children[i - 1]});
 		}
-	}
-	const bool verify = Settings::Get<DebugVerifyColumnBindingsSetting>(context);
-	if (has_join || verify) {
-		artifact.root = NativePlanSelection::WithLogicalView(
-		    std::move(artifact.root),
-		    [&](LogicalOperator &op) {
-			    if (has_join) {
-				    JoinFilterPushdownOptimizer pushdown(native, endpoints);
-				    pushdown.Optimize(op);
-			    }
-			    if (verify) {
-				    LogicalPlanVerifier::Verify(context, op);
-			    }
-		    },
-		    checkpoint);
 	}
 	CheckCurrent();
 	info.mandatory_work = prior_mandatory + budget.GetMandatoryWorkCount();
