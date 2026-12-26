@@ -165,12 +165,6 @@ public:
 			throw InternalException("Selected projection changed its priced layout before sealing");
 		}
 		fixed.omit = omit;
-		if (!omit) {
-			auto rows = input.known_rows;
-			fixed.register_operator =
-			    cbo::BindProjection(context, projection.expressions,
-			                        rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
-		}
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                    PhysicalBinding &state, const Inputs &inputs) const override {
@@ -185,8 +179,8 @@ public:
 		auto &projection = generator.Make<duckdb::PhysicalProjection>(local.types, std::move(local.expressions),
 		                                                              local.estimated_cardinality);
 		projection.children.emplace_back(child);
-		if (fixed.register_operator) {
-			fixed.register_operator(context, projection);
+		if (binding.registration) {
+			binding.registration->bind(context, projection);
 		}
 		return projection;
 	}

@@ -17,20 +17,18 @@ class Optimizer;
 
 struct ProjectionExecution final : cbo::TypedPhysicalBinding<ProjectionExecution> {
 	optional<bool> omit;
-	cbo::ExecutionRegistration register_operator;
 };
 struct AggregateExecution final : cbo::TypedPhysicalBinding<AggregateExecution> {
 	vector<idx_t> bits;
 	vector<column_t> partition_columns;
 	TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
 	AggregateProjection projection;
-	cbo::ExecutionRegistration register_projection;
-	cbo::ExecutionRegistration register_operator;
 };
 
 struct NativePlanBinding final : public cbo::TypedPhysicalBinding<NativePlanBinding> {
 	NativePhysicalImplementation implementation;
 	PhysicalOperatorId physical_operator;
+	shared_ptr<const cbo::ExecutionRegistration> registration;
 	unique_ptr<LogicalOperator> local_operator;
 	vector<BoundOrderByNode> enforced_keys;
 	vector<unique_ptr<LogicalOperator>> covered;

@@ -805,6 +805,53 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 	}
 }
 
+TEST_CASE("CBO freezes optional operator pricing before sealing a selected join",
+          "[cbo][cbo_operator_pricing][cbo_selection_integrity]") {
+	using Experiment = selfevol::FilterExperiment;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true;"
+	                          "CREATE TABLE l AS SELECT i::INT k FROM range(50000) t(i);"
+	                          "CREATE TABLE r AS FROM l LIMIT 5000"));
+	auto &context = *con.context;
+	for (double rate : {0.0, 2.0, 0.1}) {
+		con.BeginTransaction();
+		auto enable = [&](double price) {
+			Experiment::EnableOperatorPricing(context, Experiment::Target::JOIN, {1, 1, price, 0});
+		};
+		if (rate) {
+			enable(rate);
+		}
+		Parser parser(context);
+		parser.ParseQuery("SELECT l.k FROM l JOIN r ON l.k=r.k");
+		Planner planner(context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, context);
+		auto selected = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan));
+		idx_t joins = 0;
+		VisitSelectedFixture(*selected.root, [&](cbo::PhysicalExpression &node) {
+			auto &binding = NativeBinding(node);
+			if (binding.implementation == NativePhysicalImplementation::HASH_JOIN) {
+				joins++;
+				REQUIRE(bool(binding.registration) == (rate == 0.1));
+			}
+		});
+		REQUIRE(joins == 1);
+		Experiment::DisableOperatorPricing(context);
+		enable(0.1);
+		auto sealed = NativePlanSelection::Seal(context, std::move(selected));
+		if (rate == 0.1) {
+			REQUIRE_THROWS_WITH(CBOPlanTranslator::Translate(context, std::move(sealed)),
+			                    Catch::Contains("Selected operator pricing state changed"));
+		} else {
+			Experiment::DisableOperatorPricing(context);
+			REQUIRE(CBOPlanTranslator::Translate(context, std::move(sealed)));
+		}
+		Experiment::DisableOperatorPricing(context);
+		con.Rollback();
+	}
+}
+
 TEST_CASE("CBO fixes the COPY mode at seal and never calls the writer during translation",
           "[cbo][cbo_copy_out][cbo_copy_seal]") {
 	static thread_local idx_t decisions = 0;

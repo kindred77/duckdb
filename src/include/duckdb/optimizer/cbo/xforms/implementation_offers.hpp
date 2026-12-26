@@ -6,11 +6,20 @@
 namespace duckdb {
 class ClientContext;
 class Expression;
-class LogicalComparisonJoin;
+enum class PhysicalOperatorType : uint8_t;
 class PhysicalOperator;
 namespace cbo {
 
-using ExecutionRegistration = std::function<void(ClientContext &, const duckdb::PhysicalOperator &)>;
+struct ExecutionRegistration {
+	PhysicalOperatorType type;
+	std::function<void(ClientContext &, const duckdb::PhysicalOperator &)> bind;
+};
+
+struct OperatorOffer {
+	shared_ptr<const ExecutionRegistration> registration;
+	std::function<bool(idx_t)> cheaper;
+};
+
 class FilterExecutionBinding {
 public:
 	virtual ~FilterExecutionBinding() = default;
@@ -25,12 +34,7 @@ using FilterOffer = std::function<std::optional<FilterImplementation>(const Expr
 // Host policy adapter. Returned bindings must never repeat selection during translation.
 FilterOffer GetFilterOffer(ClientContext &context);
 bool PruneInputs(ClientContext &context, bool normalize = false);
-ExecutionRegistration BindProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                     std::optional<double> rows);
-ExecutionRegistration BindHashJoin(ClientContext &context, const LogicalComparisonJoin &join,
-                                   std::optional<double> rows);
-ExecutionRegistration BindSummary(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                  std::optional<double> rows);
+OperatorOffer GetOperatorOffer(ClientContext &context);
 
 } // namespace cbo
 } // namespace duckdb

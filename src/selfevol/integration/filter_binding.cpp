@@ -1,7 +1,6 @@
 #include "duckdb/optimizer/cbo/xforms/implementation_offers.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/selfevol/integration/operator_pricing.hpp"
 #include "duckdb/selfevol/common/connection_keys.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/common/reference_map.hpp"
@@ -239,62 +238,6 @@ void FilterExperiment::DisableOperatorPricing(ClientContext &context) {
 	context.GetContext().GetRegisteredState().RemoveIf(
 	    OPERATOR_KEY, [](ClientContextState &s) { return s.GetStateTag() == &OPERATOR_TAG; });
 }
-static OperatorRegistration RegisterSelectedOperator(shared_ptr<ClientContextState> state, PhysicalOperatorType type) {
-	return [state = std::move(state), type](ClientContext &client, const PhysicalOperator &op) {
-		if (client.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY) != state ||
-		    op.type != type) {
-			throw InvalidInputException("Selected operator pricing state changed");
-		}
-		state->Cast<OperatorPrices>().selected.insert(op);
-	};
-}
-
-OperatorRegistration SelectHashJoin(ClientContext &context, const LogicalComparisonJoin &join,
-                                    std::optional<double> rows) {
-	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
-	if (!state || state->GetStateTag() != &OPERATOR_TAG || join.conditions.size() != 1) {
-		return {};
-	}
-	const auto &prices = state->Cast<OperatorPrices>();
-	const auto &key = join.conditions.front();
-	if (prices.target != FilterExperiment::Target::JOIN || !key.IsComparison() ||
-	    key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-	    key.GetLHS().GetReturnType() != LogicalType::INTEGER ||
-	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows)) {
-		return {};
-	}
-	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::HASH_JOIN);
-}
-
-OperatorRegistration SelectProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                      std::optional<double> rows) {
-	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
-	if (!state || state->GetStateTag() != &OPERATOR_TAG) {
-		return {};
-	}
-	auto &prices = state->Cast<OperatorPrices>();
-	if (prices.target != FilterExperiment::Target::PROJECTION ||
-	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows) ||
-	    !ProjectionExperiment::Bind(context, expressions)) {
-		return {};
-	}
-	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::PROJECTION);
-}
-
-static OperatorRegistration SelectSummary(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                          std::optional<double> rows) {
-	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
-	if (!state || state->GetStateTag() != &OPERATOR_TAG) {
-		return {};
-	}
-	const auto &prices = state->Cast<OperatorPrices>();
-	if (prices.target != FilterExperiment::Target::SUMMARY ||
-	    !prices.price.Price(rows.value_or(0), rows.value_or(0), !rows) ||
-	    !AggregateExperiment::Bind(context, expressions)) {
-		return {};
-	}
-	return RegisterSelectedOperator(std::move(state), PhysicalOperatorType::UNGROUPED_AGGREGATE);
-}
 bool FilterExperiment::Allowed(ClientContext &context, const PhysicalOperator &op, bool required) {
 	bool allowed = !required;
 	context.GetContext().GetRegisteredState().ForEachState([&](ClientContextState &s) {
@@ -488,17 +431,37 @@ FilterOffer GetFilterOffer(ClientContext &context) {
 bool PruneInputs(ClientContext &context, bool normalize) {
 	return selfevol::FilterExperiment::PruneCBOInputs(context, normalize);
 }
-ExecutionRegistration BindProjection(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                     std::optional<double> rows) {
-	return selfevol::SelectProjection(context, expressions, rows);
-}
-ExecutionRegistration BindHashJoin(ClientContext &context, const LogicalComparisonJoin &join,
-                                   std::optional<double> rows) {
-	return selfevol::SelectHashJoin(context, join, rows);
-}
-ExecutionRegistration BindSummary(ClientContext &context, const vector<unique_ptr<Expression>> &expressions,
-                                  std::optional<double> rows) {
-	return selfevol::SelectSummary(context, expressions, rows);
+OperatorOffer GetOperatorOffer(ClientContext &context) {
+	using namespace selfevol;
+	auto state = context.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY);
+	if (!state || state->GetStateTag() != &OPERATOR_TAG) {
+		return {};
+	}
+	const auto &prices = state->Cast<OperatorPrices>();
+	using Target = FilterExperiment::Target;
+	const auto type = prices.target == Target::JOIN         ? PhysicalOperatorType::HASH_JOIN
+	                  : prices.target == Target::PROJECTION ? PhysicalOperatorType::PROJECTION
+	                                                        : PhysicalOperatorType::UNGROUPED_AGGREGATE;
+	auto registration = make_shared_ptr<ExecutionRegistration>();
+	registration->type = type;
+	registration->bind = [state, type](ClientContext &client, const duckdb::PhysicalOperator &op) {
+		if (client.GetContext().GetRegisteredState().Get<ClientContextState>(OPERATOR_KEY) != state ||
+		    op.type != type) {
+			throw InvalidInputException("Selected operator pricing state changed");
+		}
+		// These expressions have their final input positions only after binding.
+		if (type == PhysicalOperatorType::PROJECTION &&
+		    !ProjectionExperiment::Bind(client, op.Cast<PhysicalProjection>().select_list)) {
+			return;
+		}
+		if (type == PhysicalOperatorType::UNGROUPED_AGGREGATE &&
+		    !AggregateExperiment::Bind(client, op.Cast<PhysicalUngroupedAggregate>().aggregates)) {
+			return;
+		}
+		state->Cast<OperatorPrices>().selected.insert(op);
+	};
+	return {std::move(registration),
+	        [price = prices.price](idx_t rows) { return bool(price.Price(double(rows), double(rows), false)); }};
 }
 
 } // namespace cbo

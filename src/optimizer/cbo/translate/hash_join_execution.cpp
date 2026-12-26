@@ -23,18 +23,12 @@ public:
 		auto &join = binding.local_operator->Cast<LogicalComparisonJoin>();
 		const auto &probe = *node.children.at(0);
 		const auto &build = *node.children.at(1);
-		cbo::ExecutionRegistration registration;
-		if (binding.implementation == NativePhysicalImplementation::HASH_JOIN) {
-			auto rows = probe.known_rows;
-			registration = cbo::BindHashJoin(context, join,
-			                                 rows.IsValid() ? std::optional<double>(rows.GetIndex()) : std::nullopt);
-		}
 		const auto &probe_types = NativeBinding(probe).local_operator->types;
 		const auto &build_types = NativeBinding(build).local_operator->types;
 		PreparedHashJoin layout(probe_types, build_types, std::move(join.conditions), join.join_type,
 		                        join.left_projection_map, join.right_projection_map, std::move(join.mark_types),
 		                        std::move(join.filter_pushdown));
-		binding.Prepare<cbo::HashJoinExecution>(std::move(layout), std::move(registration), probe_types, build_types);
+		binding.Prepare<cbo::HashJoinExecution>(std::move(layout), probe_types, build_types);
 	}
 
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
@@ -53,8 +47,8 @@ public:
 		if (binding.implementation == NativePhysicalImplementation::DELIM_HASH_JOIN) {
 			return BuildDelimJoin(context, generator, join, hash, ++generator.delim_index);
 		}
-		if (fixed.register_operator) {
-			fixed.register_operator(context, hash);
+		if (binding.registration) {
+			binding.registration->bind(context, hash);
 		}
 		return hash;
 	}

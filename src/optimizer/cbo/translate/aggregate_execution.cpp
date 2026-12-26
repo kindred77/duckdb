@@ -142,14 +142,6 @@ public:
 		auto &input = binding.Prepare<AggregateExecution>();
 		input.projection = PrepareAggregateProjection(context, aggregate.expressions, aggregate.groups,
 		                                              aggregate.grouping_sets, !ungrouped);
-		const auto known = node.children.at(0)->known_rows;
-		const auto rows = known.IsValid() ? std::optional<double>(known.GetIndex()) : std::nullopt;
-		if (!input.projection.expressions.empty() && ALGORITHM != CostOperation::LIMITED_DISTINCT) {
-			input.register_projection = cbo::BindProjection(context, input.projection.expressions, rows);
-		}
-		if (ungrouped) {
-			input.register_operator = cbo::BindSummary(context, aggregate.expressions, rows);
-		}
 	}
 	duckdb::PhysicalOperator &Translate(ClientContext &context, PhysicalPlanGenerator &generator,
 	                                    PhysicalBinding &state, const Inputs &inputs) const override {
@@ -162,15 +154,15 @@ public:
 			                                                              std::move(prepared.projection.expressions),
 			                                                              source.estimated_cardinality);
 			projection.children.push_back(source);
-			if (prepared.register_projection) {
-				prepared.register_projection(context, projection);
+			if (binding.registration && binding.registration->type == PhysicalOperatorType::PROJECTION) {
+				binding.registration->bind(context, projection);
 			}
 			input = projection;
 		}
 
 		auto &aggregate = Build(context, generator, binding, prepared, input.get());
-		if (prepared.register_operator) {
-			prepared.register_operator(context, aggregate);
+		if (binding.registration && binding.registration->type == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
+			binding.registration->bind(context, aggregate);
 		}
 		return aggregate;
 	}
