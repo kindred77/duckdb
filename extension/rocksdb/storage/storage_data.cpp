@@ -1546,18 +1546,18 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				phase.Start();
 				return elapsed;
 			};
-			std::array<idx_t, 7> durations {};
+			idx_t record_ns = 0, union_ns = 0, old_scatter_ns = 0, decode_ns = 0, input_scatter_ns = 0;
 			idx_t previous_rows = 0, output_rows = positions.size();
 			if (has_previous) {
 				encoded.emplace(domain.manager,
 				                previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
 				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
 				previous_rows = old.Count();
-				durations[0] = mark();
+				record_ns = mark();
 				const auto presence = old.MergePositions(positions);
 				const auto count = presence.cardinality();
 				output_rows = count;
-				durations[1] = mark();
+				union_ns = mark();
 				Reservation scratch(
 				    domain.manager,
 				    Add(512, Add(previous_bytes.size() * 3, count * 256, transaction.Budget()), transaction.Budget()));
@@ -1588,28 +1588,29 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 						old_targets.push_back(presence.rank(ordinal) - 1);
 					}
 				}
+				// The old scatter phase prepares destinations. Decoding writes directly into them.
+				old_scatter_ns = mark();
 				// previous_bytes stays alive until encoding has copied the merged strings.
 				InitializeDeltaMergeColumn(old.Values(), domain.manager.GetBufferAllocator(), merged, old_targets,
 				                           policy.page_max_bytes);
-				durations[2] = mark();
+				decode_ns = mark();
 				transaction.write_metrics.delta_previous_values_scattered += old.Count();
-				durations[3] = mark();
 				vector<ColumnScatterPosition> scatter;
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}
 				ScatterDeltaMergeColumn(selected, scatter, merged);
 				transaction.write_metrics.delta_input_values_scattered += positions.size();
-				durations[4] = mark();
+				input_scatter_ns = mark();
 				record = EncodeMergedDeltaRecord(key, presence, merged, range, domain.manager.GetBufferAllocator(),
 				                                 policy.page_max_bytes);
 			} else {
 				record = EncodeDeltaRecord(key, positions, selected, range, domain.manager.GetBufferAllocator(),
 				                           policy.page_max_bytes);
 			}
-			durations[5] = mark();
+			const auto encode_ns = mark();
 			const bool identical = has_previous && record.View() == previous_bytes;
-			durations[6] = mark();
+			const auto compare_ns = mark();
 			if (trace) {
 				try {
 					logger.WriteLog(
@@ -1618,8 +1619,8 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 					    "previous_bytes=%llu output_bytes=%llu record_ns=%llu union_ns=%llu decode_ns=%llu "
 					    "old_scatter_ns=%llu input_scatter_ns=%llu encode_ns=%llu compare_ns=%llu identical=%u",
 					    key.column_id, previous_rows, positions.size(), output_rows, previous_bytes.size(),
-					    record.byte_count, durations[0], durations[1], durations[2], durations[3], durations[4],
-					    durations[5], durations[6], uint32_t(identical));
+					    record.byte_count, record_ns, union_ns, decode_ns, old_scatter_ns, input_scatter_ns, encode_ns,
+					    compare_ns, uint32_t(identical));
 				} catch (...) {
 				}
 			}
