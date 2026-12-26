@@ -1,6 +1,6 @@
 # GPORCA 核心框架对齐与优先级
 
-- 更新：2026-12-24。
+- 更新：2026-12-26。
 - 状态：**A0–A4、A5.1–A5.5 已验收**。早期核心和独立 review 见 [A4 审计](alignment/a0_a4/a4_audit.md)及[修复](alignment/a0_a4/a4_review.md)，阶段策略见 [A5.5 逐项审计](alignment/a5/stages/audit.md)。历史[量词 MARK 集成纪元](alignment/a5/cte_and_correlation/quantified_mark.md)完整 CBO **624/624、0 跳过**，只证明对应纪元覆盖范围。A5.4 已按逐项审计关闭。新增 [A5.6 表达式与子计划共享](plans/a5_6_expression_sharing.md)、全产品族迁移和 A6 尚未完成，整体顺序仍为 A5 → A6 → A7。
 - 用户方向：GPORCA 的设计和实现已经过长期生产考验；尽量对齐其职责、状态机、所有权及调用流程，沿用 DuckDB 风格和原生能力，不原样搬入全部依赖。
 - 关联：[设计](design.md)、[机制映射](reference/migration_map.md)、[历史实施方案](history/implementation_plan.md)、[S5/S6 产品待办](plans/s5_s6.md)。
@@ -58,21 +58,16 @@ DuckDB 的 Catalog、类型、函数、表达式、逻辑算子、最终物理�
 
 ### 当前剩余事项的统一执行顺序
 
-**十阶段架构重构（已启动）**　[对齐 GPORCA 的十阶段重构方案](plans/gporca_ten_stages.md)。阶段 1–6 作为一个核心架构专项，依次对齐表达式、Memo、属性与列需求、成本上下文、候选链及 Job 调度，统一验收并退出旧路径。阶段 7–10 继续迁移逻辑变换、统计、N-ary Join 和成本模型。SelfEvol 动态探索规则、物理算子、模型与执行版本隔离贯穿全部阶段。按上游实现对齐，改造成本不作为缩减范围的理由。方案阶段号表示专项内部依赖，不改变下表既有产品验收状态。
+**最新待办（2026-12-26）**　[R6–R9 CBO 调用流程与中间转换精简](plans/cbo_pipeline_simplification.md)已确认，待从 R6 输入准入开始，依次复核 R7 物理计划生成、R8 算子语义与表达式共享、R9 搜索入口与策略。每个替换切片必须在同一提交切换调用方并删除旧代码、流程、对象、变量及失效引用，禁止新旧并存或遗留过渡层。清理未完成不得合入。
 
-**十阶段提案复核。** [源码差异](plans/gporca_ten_stages.md#本次源码复核与适用边界)已纳入阶段条件。核心验收同时检查[分布式规划扩展](plans/gporca_ten_stages.md#分布式扩展合同贯穿十阶段)、[候选链与转换次数](plans/gporca_ten_stages.md#候选链与转换次数)、[SelfEvol 真实执行与动态发布](plans/gporca_ten_stages.md#selfevol-实施与回归顺序)和[旧代码退出](plans/gporca_ten_stages.md#旧代码退出检查)。多机只做隔离的规划验证。当前进入阶段 1，尚无实现或性能验收结论。
-
-**十阶段迁移与清理登记。** 启动基线 DuckDB `8d6a7b7f142`、Cloudberry `0ccd1a29fad0`、yihudb `af834b1187d2`。按[五项补充验收](plans/gporca_ten_stages.md#核心阶段补充验收)推进。按切片拆行，当前占位不计入验收。阶段 1–6 同一集成出口，后四阶段分别复核，编号与下方历史工作包独立。
-
-| 阶段 | 旧职责、符号及调用方 | 新唯一入口与保留用途 | 删除提交与构建检查 | 行为、扩展和开销证据 | 状态 |
+| 迁移与清理登记 | 旧职责、符号及调用方 | 新唯一入口与保留用途 | 删除提交与静态检查 | 行为与开销证据 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| 1 | 绑定树、Memo 成员及固定子选择的表达式访问 | 复用 MemoExpressionHandle 和 PhysicalExpressionHandle，保留 DuckDB 绑定语义 | 待核对 | Scan–Filter–Project、Hash Join | 基线采集中 |
-| 2 | 按 origin 枚举与合组 | 待清点 | — | — | 未启动 |
-| 3–4 | 全槽请求、属性强制、组合查重与剪枝 | 待清点 | — | — | 未启动 |
-| 5–6 | 候选包装、参数登记、调度与入口特判 | 待清点 | — | — | 未启动 |
-| 7–10 | 逻辑树往返、统计特判、Join 枚举与定价 | 待清点 | — | — | 未启动 |
+| R6 输入准入 | 待审计 | — | — | — | 下一项 |
+| R7 物理计划生成 | 待审计 | — | — | — | 待办 |
+| R8 算子与表达式共享 | 待审计 | — | — | — | 待办 |
+| R9 搜索入口与策略 | 待审计 | — | — | — | 待办 |
 
-阶段 1 启动探针见本机 `build/gporca-ten/8d6a7b7f142/queries.{sql,log}`。Linux i9-10850K，RelWithDebInfo，单线程，开启 CBO DEBUG 日志。过滤投影与等值连接聚合结果分别为 6 和 51480000，work/groups/expressions/contexts 分别为 1934/5/19/4 和 10460/24/66。现有 CLI 内嵌版本为 `0082193ae4`，仅作探针，待核实构建身份后冻结正式基线。两版 GPORCA 的 CExpressionHandle 均支持树、组成员和成本选择。先核对本地两个 Handle 与 NativePlanSelection 的重叠读取，保留固定子选择。
+[十阶段重构](plans/gporca_ten_stages.md)已取消，仅留历史记录，不参与排期和验收。
 
 **2026-12-23 执行边界**　#1、#2 已复核范围及 #8 受控搜索对照（19/19）只随相关代码变化或新反例重开。
 #6 已复核 65 个调用点。第 35 项投影融合、第 75 行与等价键估算保留原验收条件。

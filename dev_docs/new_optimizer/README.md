@@ -8,6 +8,7 @@
 
 | 要做的事 | 入口 |
 | --- | --- |
+| 最新待办 · R6–R9 调用流程精简与旧实现同步清理 | [改造方案](plans/cbo_pipeline_simplification.md) |
 | 查物理算子、Translator 与 SelfEvol 自动扩展的改造边界 | [五阶段进度](gporca_alignment.md#物理算子架构改造) · [GPORCA 重建方案](plans/physical_rebuild.md) |
 | 查框架迁移、算子覆盖和完整验收的任务拆分 | [A5/A6 实施方案](plans/a5_a6.md) |
 | 查公共表达式、共享输入和子计划的验收要求 | [A5.6 共享方案](plans/a5_6_expression_sharing.md) |
