@@ -1034,12 +1034,15 @@ MemoSearch::MemoSearch(Memo &memo, SearchBudget &budget, optional_ptr<NativeRule
     : state(make_uniq<State>(memo, budget, rules, implementations)) {
 }
 MemoSearch::~MemoSearch() = default;
+idx_t MemoSearch::GetExplorationRuleCount() const {
+	return state->rules ? state->rules->registry.GetRuleCount() : 0;
+}
+
 vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &selection) const {
-	auto enabled = state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
 	if (!selection) {
-		return enabled;
+		return state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
 	}
-	vector<bool> selected(enabled.size(), false);
+	vector<bool> selected(GetExplorationRuleCount(), false);
 	for (auto rule : *selection) {
 		state->budget.RecordMandatoryWork();
 		if (!rule.IsValid() || rule.index >= selected.size() || selected[rule.index]) {
@@ -1047,17 +1050,17 @@ vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &
 		}
 		selected[rule.index] = true;
 	}
-	for (idx_t i = 0; i < enabled.size(); i++) {
-		enabled[i] = enabled[i] && selected[i];
+	// Check duplicates before disabling any explicitly selected rule.
+	for (auto rule : *selection) {
+		selected[rule.index] = state->rules->IsRuleEnabled(state->rules->registry.GetExplorationRule(rule));
 	}
-	return enabled;
+	return selected;
 }
 
 void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) {
 	state->ValidateScope();
 	auto enabled = exploration_rules ? std::move(*exploration_rules) : SelectExplorationRules(nullopt);
-	const auto count = state->rules ? state->rules->GetEnabledExplorationRules().size() : 0;
-	if (enabled.size() != count) {
+	if (enabled.size() != GetExplorationRuleCount()) {
 		throw InvalidInputException("CBO stage exploration mask belongs to a different rule registry");
 	}
 	for (idx_t i = 0; i < enabled.size(); i++) {

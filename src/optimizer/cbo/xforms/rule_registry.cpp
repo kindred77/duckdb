@@ -1559,6 +1559,7 @@ NativeRuleSearch::~NativeRuleSearch() = default;
 
 vector<bool> NativeRuleSearch::GetEnabledExplorationRules() const {
 	vector<bool> enabled;
+	enabled.reserve(registry.GetRuleCount());
 	for (auto &rule : registry.rules) {
 		enabled.push_back(IsRuleEnabled(rule));
 	}

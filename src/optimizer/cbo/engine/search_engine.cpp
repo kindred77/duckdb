@@ -2129,7 +2129,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 	}
 	try {
 		auto sequence = stages;
-		SearchStage::Validate(sequence, state->jobs.SelectExplorationRules(nullopt).size(), state->budget);
+		SearchStage::Validate(sequence, state->jobs.GetExplorationRuleCount(), state->budget);
 		for (const auto &stage : sequence) {
 			auto enabled = state->jobs.SelectExplorationRules(stage.exploration_rules);
 			auto entry = state->frozen_stage_rules.try_emplace(stage.id.index, std::move(enabled));
