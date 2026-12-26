@@ -27,6 +27,17 @@ struct CandidatePreparation {
 	                             SearchBudget &budget, optional_ptr<RequestCursor> cursor);
 
 private:
+	struct SeedTemplate {
+		idx_t version;
+		StatisticsVersion statistics;
+		RequiredProperties required;
+		SearchEnvironment environment;
+		vector<SearchCandidate> candidates;
+	};
+	unordered_map<idx_t, unique_ptr<SeedTemplate>> seeds;
+	vector<SearchCandidate> BuildSeeds(GroupId group, const RequiredProperties &required,
+	                                   const SearchEnvironment &environment, SearchBudget &budget);
+
 	struct EnforcementProgress {
 		OrderEnforcement sort;
 		unique_ptr<PendingRecipe> completion;

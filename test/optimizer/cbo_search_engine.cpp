@@ -3723,6 +3723,45 @@ TEST_CASE("CBO checks staged inputs once per canonical group and ignores unrelat
 	con.Rollback();
 }
 
+TEST_CASE("CBO repeated seed requests isolate copies and invalidate on input changes", "[cbo][cbo_seed_template]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	SearchTaskProfile profile;
+	PhysicalSearchSession provider(*con.context, memo, statistics, DefaultImplementationRules(), profile);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	auto get = [&]() {
+		return provider.GetSeedCandidates(root, required, environment, budget);
+	};
+	REQUIRE(get().size() == 1);
+	auto seeds = get();
+	REQUIRE(seeds.size() == 1);
+	const auto id = seeds[0].implementation;
+	const auto rules = profile.seeds.rules;
+	REQUIRE(rules > 0);
+	seeds[0].children.push_back(root);
+	auto copy = get();
+	REQUIRE(copy.size() == 1);
+	CHECK(copy[0].children.empty());
+	CHECK(copy[0].implementation == id);
+	CHECK(profile.seeds.rules == rules);
+	environment.executions = 2;
+	REQUIRE(get().size() == 1);
+	CHECK(profile.seeds.rules > rules);
+	const auto changed = profile.seeds.rules;
+	memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(1)),
+	                                                      make_uniq<LogicalDummyScan>(TableIndex(2))));
+	REQUIRE(get().size() == 1);
+	CHECK(profile.seeds.rules > changed);
+	con.Rollback();
+}
+
 TEST_CASE("CBO staged input checks discard a negative result when the scan group is merged",
           "[cbo][cbo_filter_capability][cbo_staged_sharing]") {
 	DuckDB db(nullptr);

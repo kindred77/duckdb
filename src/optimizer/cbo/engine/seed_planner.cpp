@@ -95,6 +95,30 @@ vector<SearchCandidate> CandidatePreparation::SourceSeedCandidates(GroupId group
 vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, const RequiredProperties &required,
                                                                 const SearchEnvironment &environment,
                                                                 SearchBudget &budget) {
+	// Different producer bindings can require the same seed. Price each copy in its own context.
+	auto slot = seeds.try_emplace(group.index);
+	if (slot.second) {
+		return BuildSeeds(group, required, environment, budget);
+	}
+	auto &cached = slot.first->second;
+	const auto version = query.GetVersion();
+	const auto statistics = query.statistics.GetVersion();
+	if (cached && cached->version == version && cached->statistics == statistics && cached->required == required &&
+	    cached->environment == environment) {
+		budget.RecordMandatoryWork();
+		return cached->candidates;
+	}
+	const auto registrations = recipes.RegistrationCount();
+	auto result = BuildSeeds(group, required, environment, budget);
+	// Skipping a fresh registration would change implementation IDs and tie breaking.
+	if (registrations == recipes.RegistrationCount() && result.size() <= 1) {
+		cached = make_uniq<SeedTemplate>(SeedTemplate {version, statistics, required, environment, result});
+	}
+	return result;
+}
+
+vector<SearchCandidate> CandidatePreparation::BuildSeeds(GroupId group, const RequiredProperties &required,
+                                                         const SearchEnvironment &environment, SearchBudget &budget) {
 	NativeCandidateWork work {budget, true};
 	group = query.memo.ResolveGroup(group);
 	if (!inputs.SupportsRequest(group, required, environment, work)) {

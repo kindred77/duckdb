@@ -33,6 +33,10 @@ public:
 	                                                    ImplementationId implementation) const;
 	const NativeCandidateParameters &Parameters(const CostContext &selected) const;
 
+	idx_t RegistrationCount() const {
+		return registered_implementations;
+	}
+
 private:
 	SearchSnapshot &query;
 	idx_t registered_implementations = 0;
