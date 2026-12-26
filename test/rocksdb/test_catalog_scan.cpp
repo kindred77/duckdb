@@ -2355,6 +2355,8 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 }
 
 TEST_CASE("CBO residual range disjunctions reach a scan-filter fixed point", "[cbo][cbo_scan_filter_fixedpoint]") {
+	const bool full_search = GENERATE(false, true);
+	CAPTURE(full_search);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE bounded_native(id BIGINT PRIMARY KEY,n DOUBLE,b BOOLEAN,s VARCHAR); "
@@ -2377,10 +2379,26 @@ TEST_CASE("CBO residual range disjunctions reach a scan-filter fixed point", "[c
 		auto logical = std::move(planner.plan);
 		CostBasedOptimizerOptions options;
 		options.optional_work_limit = 5000;
+		if (full_search) {
+			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}, {SearchStageId(1)}};
+		}
 		CostBasedOptimizer optimizer(*binder, *con.context, options);
 		auto selected = optimizer.OptimizeLogicalForInspection(std::move(logical));
 		REQUIRE(selected);
-		REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+		const auto &info = optimizer.GetInfo();
+		REQUIRE(info.optional_work < options.optional_work_limit);
+		REQUIRE_FALSE(info.stages.empty());
+		REQUIRE(info.stages.back().outcome == SearchOutcome::COMPLETED);
+		REQUIRE(info.stages.back().had_plan);
+		if (full_search) {
+			REQUIRE(info.outcome == SearchOutcome::COMPLETED);
+		} else {
+			// The exploratory stages exhaust their local quota before the final pricing stage.
+			REQUIRE(info.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			REQUIRE(std::any_of(info.stages.begin(), info.stages.end(), [](const CostBasedOptimizerStageInfo &stage) {
+				return stage.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN;
+			}));
+		}
 		con.Rollback();
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 		auto actual = con.Query(sql);

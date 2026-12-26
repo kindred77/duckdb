@@ -48,13 +48,15 @@ TEST_CASE("CBO one-sided aggregate generation bypasses only profitability thresh
 	Connection con(db);
 	CreateAggregateCandidateTables(con);
 	con.BeginTransaction();
-	auto legacy = BindAggregateCandidate(con, "sum(f.v)");
+	const string expression = GENERATE("sum(f.v)", "sum(f.v) FILTER (WHERE f.k=1)");
+	CAPTURE(expression);
+	auto legacy = BindAggregateCandidate(con, expression);
 	Optimizer legacy_optimizer(*legacy.binder, *con.context);
 	PartialAggregatePushdown legacy_pass(legacy_optimizer);
 	legacy_pass.VisitOperator(legacy.plan);
 	REQUIRE(legacy.plan->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 
-	auto input = BindAggregateCandidate(con, "sum(f.v)");
+	auto input = BindAggregateCandidate(con, expression);
 	Optimizer optimizer(*input.binder, *con.context);
 	PartialAggregatePushdown generator(optimizer);
 	auto output_types = input.plan->types;
@@ -166,7 +168,7 @@ TEST_CASE("CBO one-sided aggregate generation retains native semantic barriers",
 	Connection con(db);
 	CreateAggregateCandidateTables(con);
 	con.BeginTransaction();
-	for (const auto &aggregate : {"sum(DISTINCT f.v)", "sum(f.v) FILTER (WHERE f.k=1)", "list(f.v ORDER BY f.v)",
+	for (const auto &aggregate : {"sum(DISTINCT f.v)", "sum(f.v) FILTER (WHERE d.k=1)", "list(f.v ORDER BY f.v)",
 	                              "sum(f.v+random())", "sum(CAST(f.s AS INTEGER))", "sum(f.v),grouping(d.k)"}) {
 		INFO(aggregate);
 		auto input = BindAggregateCandidate(con, aggregate);

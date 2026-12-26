@@ -7,6 +7,7 @@
 #include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
@@ -2447,11 +2448,14 @@ TEST_CASE("CBO prices join column lifetimes alongside conditional aggregates", "
 	auto baseline = con.Query(sql + " ORDER BY " + keys);
 	REQUIRE_NO_FAIL(*baseline);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	const auto disabled = GENERATE(false, true);
-	CAPTURE(disabled);
-	if (disabled) {
-		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='column_lifetime'"));
+	const bool disabled = GENERATE(false, true);
+	const bool partial = GENERATE(false, true);
+	CAPTURE(disabled, partial);
+	string excluded = disabled ? "column_lifetime" : "";
+	if (!partial) {
+		excluded += disabled ? ",partial_aggregate_pushdown" : "partial_aggregate_pushdown";
 	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + excluded + "'"));
 	con.context->RunFunctionInTransaction([&]() {
 		Parser parser(*con.context);
 		parser.ParseQuery(sql);
@@ -2467,7 +2471,21 @@ TEST_CASE("CBO prices join column lifetimes alongside conditional aggregates", "
 			    }
 			    auto &join =
 			        memo.GetOperatorSnapshot(node.get().expression).GetOperator().Cast<LogicalComparisonJoin>();
-			    CHECK(join.left_projection_map.size() == (disabled ? 0 : (both ? 2 : 1)));
+			    const auto &left = memo.GetOperatorSnapshot(node.get().children.at(0)->expression).GetOperator();
+			    if (partial) {
+				    REQUIRE(left.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+				    REQUIRE(left.expressions.size() == 2);
+				    for (auto &expression : left.expressions) {
+					    auto &aggregate = expression->Cast<BoundAggregateExpression>();
+					    CHECK(aggregate.StateExportMode() == AggregateStateExportMode::STATE_EXPORT);
+					    CHECK(bool(aggregate.GetFilter()));
+				    }
+			    } else {
+				    REQUIRE(left.type == LogicalOperatorType::LOGICAL_GET);
+			    }
+			    // Retain the two filtered states or the raw value, plus the optional group key.
+			    const idx_t payload = (partial ? 2 : 1) + (both ? 1 : 0);
+			    CHECK(join.left_projection_map.size() == (disabled ? 0 : payload));
 			    CHECK(join.right_projection_map.size() == (disabled ? 0 : 1));
 		    });
 	});
