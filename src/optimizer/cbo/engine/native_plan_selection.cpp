@@ -140,7 +140,7 @@ public:
 			throw InternalException("Native selection has an invalid search stage");
 		}
 		idx_t deepest_node = 0;
-		reference_set_t<LogicalOperator> endpoints;
+		JoinFilterPushdownOptimizer::SelectedTargets endpoints;
 		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder, join_filters ? &endpoints : nullptr);
 		if (binder) {
 			tree = RestoreLayout(std::move(tree), *binder, deepest_node);
@@ -293,9 +293,10 @@ private:
 		return recipe;
 	}
 
-	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalNode(GroupId raw_group, const CostContext &plan, idx_t depth,
-	                                                        idx_t &deepest_node, optional_ptr<Binder> binder,
-	                                                        optional_ptr<reference_set_t<LogicalOperator>> endpoints) {
+	unique_ptr<cbo::PhysicalExpression>
+	ExtractPhysicalNode(GroupId raw_group, const CostContext &plan, idx_t depth, idx_t &deepest_node,
+	                    optional_ptr<Binder> binder,
+	                    optional_ptr<JoinFilterPushdownOptimizer::SelectedTargets> endpoints) {
 		const auto handle = ValidateSelection(raw_group, plan);
 		const auto &physical = handle.Descriptor();
 		const auto &groups = handle.ChildGroups();
@@ -431,14 +432,15 @@ private:
 				switch (binding.implementation) {
 				case NativePhysicalImplementation::TABLE_SCAN:
 					if (!op.Cast<LogicalGet>().has_pushed_projection) {
-						endpoints->insert(op);
+						const auto &source = memo.GetOperatorSnapshot(plan.expression).GetOperator();
+						endpoints->emplace(op, source.has_estimated_cardinality ? source.estimated_cardinality : 0);
 					}
 					break;
 				case NativePhysicalImplementation::HASH_JOIN:
 				case NativePhysicalImplementation::IE_JOIN:
 				case NativePhysicalImplementation::PIECEWISE_MERGE_JOIN:
 				case NativePhysicalImplementation::NESTED_LOOP_JOIN:
-					endpoints->insert(op);
+					endpoints->emplace(op, 0);
 					has_join = true;
 					break;
 				default:

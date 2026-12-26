@@ -50,6 +50,7 @@
 #include "duckdb/execution/aggregate_state_spilling.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -5705,6 +5706,35 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 	                            NativePhysicalImplementation::NESTED_LOOP_JOIN, NativePhysicalImplementation::TOP_N}) {
 		REQUIRE(implementations.count(static_cast<uint8_t>(implementation)) == 1);
 	}
+}
+
+TEST_CASE("Selected join filters use scan work without changing the estimated output",
+          "[cbo][cbo_join_filter_target]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE probes AS SELECT i FROM range(10000) t(i);"
+	                          "CREATE TABLE builds AS SELECT i FROM range(500) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT p.i FROM probes p JOIN builds b ON p.i=b.i");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	auto &join = planner.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+	auto &probe = join.children.at(0)->Cast<LogicalGet>();
+	probe.SetEstimatedCardinality(200);
+	const idx_t rows = GENERATE(0, 10000);
+	JoinFilterPushdownOptimizer::SelectedTargets selected;
+	selected.emplace(join, 0);
+	selected.emplace(probe, rows);
+	Optimizer optimizer(*planner.binder, *con.context);
+	JoinFilterPushdownOptimizer pushdown(optimizer, selected);
+	pushdown.Optimize(*planner.plan);
+	REQUIRE(join.filter_pushdown);
+	REQUIRE(join.filter_pushdown->probe_info.size() == 1);
+	CHECK(join.filter_pushdown->probe_info.front().estimated_scan_cardinality == MaxValue<idx_t>(200, rows));
+	CHECK(probe.estimated_cardinality == 200);
+	con.Rollback();
 }
 
 TEST_CASE("Native search observes global settings and local overrides across version checks",

@@ -72,7 +72,7 @@ struct FilterTargets {
 };
 
 JoinFilterPushdownOptimizer::JoinFilterPushdownOptimizer(
-    Optimizer &optimizer, optional_ptr<const reference_set_t<LogicalOperator>> selected_p)
+    Optimizer &optimizer, optional_ptr<const JoinFilterPushdownOptimizer::SelectedTargets> selected_p)
     : optimizer(optimizer), selected(selected_p) {
 }
 
@@ -1219,6 +1219,10 @@ void JoinFilterPushdownOptimizer::GenerateJoinFilters(LogicalComparisonJoin &joi
 		get_filter.columns = std::move(get_columns);
 		if (get.has_estimated_cardinality) {
 			get_filter.estimated_scan_cardinality = get.estimated_cardinality;
+		}
+		if (selected) {
+			const auto input = selected->at(get);
+			get_filter.estimated_scan_cardinality = MaxValue(input, get_filter.estimated_scan_cardinality);
 		}
 		pushdown_info->probe_info.push_back(std::move(get_filter));
 	}
