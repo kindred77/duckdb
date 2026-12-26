@@ -1,12 +1,13 @@
-#include "request_scheduler.hpp"
+#include "candidate_preparation.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 
 namespace duckdb {
 namespace cbo {
 
-SearchCandidateBatch RequestScheduler::Prepare(GroupId group, GroupExpressionId physical_expression,
-                                               const RequiredProperties &required, const SearchEnvironment &environment,
-                                               SearchBudget &budget, optional_ptr<RequestCursor> cursor) {
+SearchCandidateBatch CandidatePreparation::Prepare(GroupId group, GroupExpressionId physical_expression,
+                                                   const RequiredProperties &required,
+                                                   const SearchEnvironment &environment, SearchBudget &budget,
+                                                   optional_ptr<RequestCursor> cursor) {
 	NativeCandidateWork work {budget, false};
 	SearchCandidateBatch result;
 	auto saved = cursor ? unique_ptr_cast<RequestCursor::State, Preparation>(std::move(cursor->progress)) : nullptr;
@@ -39,20 +40,19 @@ SearchCandidateBatch RequestScheduler::Prepare(GroupId group, GroupExpressionId 
 		}
 		optional<SearchCandidate> candidate;
 
-		if (physical && physical->op && physical->op->TryCast<cbo::PublishedOperator>()) {
-			const auto &published_op = *physical->op->TryCast<cbo::PublishedOperator>();
-			const auto &stages = published_op.snapshot->stages;
+		auto published = physical && physical->op ? physical->op->TryCast<PublishedOperator>() : nullptr;
+		if (published) {
+			const auto &stages = published->snapshot->stages;
 			if (stages && !stages->count(cursor ? cursor->stage : 0)) {
 				return result;
 			}
 			InputLayout temporary;
-			candidate =
-			    published.PreparePublication(*physical, work, progress ? progress->request.slots : temporary, required);
+			candidate = PreparePublication(*physical, work, progress ? progress->request.slots : temporary, required);
 		} else if (!physical || physical->enforcer) {
 			if (physical && (!physical->op || !physical->op->EnforcedOrder() || !(physical->order == required.order))) {
 				throw InternalException("Foreign native enforcer template");
 			}
-			candidate = enforcer.Sort(group, required, environment, work, progress ? &progress->enforcement : nullptr);
+			candidate = Sort(group, required, environment, work, progress ? &progress->enforcement : nullptr);
 			if (candidate && physical) {
 				if (!candidate->op->Matches(*physical->op)) {
 					throw InternalException("Foreign native order definition");
@@ -60,8 +60,8 @@ SearchCandidateBatch RequestScheduler::Prepare(GroupId group, GroupExpressionId 
 				candidate->op = physical->op;
 			}
 		} else {
-			candidate = expressions.Build(*physical, query.memo.GetChildGroups(physical_expression), required,
-			                              environment, work, progress ? &progress->request : nullptr);
+			candidate = Build(*physical, query.memo.GetChildGroups(physical_expression), required, environment, work,
+			                  progress ? &progress->request : nullptr);
 		}
 		if (candidate) {
 			if (physical) {

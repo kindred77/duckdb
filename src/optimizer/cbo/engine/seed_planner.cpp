@@ -1,4 +1,4 @@
-#include "seed_planner.hpp"
+#include "candidate_preparation.hpp"
 #include "duckdb/optimizer/cbo/engine/source_requests.hpp"
 
 namespace duckdb {
@@ -20,13 +20,10 @@ private:
 	shared_ptr<const InputPolicy> original;
 	SourceRequests::Refine refine;
 };
-vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const RequiredProperties &required,
-                                                          const SearchEnvironment &environment,
-                                                          NativeCandidateWork &work) {
+vector<SearchCandidate> CandidatePreparation::SourceSeedCandidates(GroupId group, const RequiredProperties &required,
+                                                                   const SearchEnvironment &environment,
+                                                                   NativeCandidateWork &work) {
 	vector<SearchCandidate> result;
-	if (!inputs.SupportsRequest(group, required, environment, work)) {
-		return result;
-	}
 	idx_t descriptors = 0;
 	idx_t position = 0;
 	while (auto member = work.NextMember(query.memo, group, position)) {
@@ -36,7 +33,7 @@ vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const R
 				if (entry.physical.op->IsSeedVariant()) {
 					continue;
 				}
-				auto candidate = expressions.Build(entry.physical, entry.children, required, environment, work);
+				auto candidate = Build(entry.physical, entry.children, required, environment, work);
 				if (!candidate) {
 					continue;
 				}
@@ -61,7 +58,7 @@ vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const R
 							for (const auto &other : batch) {
 								if (other.physical.implementation == variant.family) {
 									entry.first->second =
-									    expressions.Build(other.physical, other.children, required, environment, work);
+									    Build(other.physical, other.children, required, environment, work);
 									if (entry.first->second) {
 										break;
 									}
@@ -85,7 +82,7 @@ vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const R
 			return false;
 		});
 	}
-	auto sort = enforcer.Sort(group, required, environment, work);
+	auto sort = Sort(group, required, environment, work);
 	if (sort) {
 		if (descriptors >= 100000) {
 			throw InvalidInputException("Native source request alternatives exceed their limit");
@@ -95,21 +92,22 @@ vector<SearchCandidate> SeedPlanner::SourceSeedCandidates(GroupId group, const R
 	return result;
 }
 
-vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const RequiredProperties &required,
-                                                       const SearchEnvironment &environment, SearchBudget &budget) {
+vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, const RequiredProperties &required,
+                                                                const SearchEnvironment &environment,
+                                                                SearchBudget &budget) {
 	NativeCandidateWork work {budget, true};
 	group = query.memo.ResolveGroup(group);
+	if (!inputs.SupportsRequest(group, required, environment, work)) {
+		return {};
+	}
 	if (HasSourceRequest(required)) {
 		return SourceSeedCandidates(group, required, environment, work);
 	}
 	vector<SearchCandidate> result;
-	if (!inputs.SupportsRequest(group, required, environment, work)) {
-		return result;
-	}
 	const auto expression = query.memo.GetRepresentativeExpressionId(group);
 	rules.VisitSeeds(expression, work, [&](const vector<ImplementationTemplate> &batch) {
 		const auto append = [&](const ImplementationTemplate &entry) {
-			auto candidate = expressions.Build(entry.physical, entry.children, required, environment, work);
+			auto candidate = Build(entry.physical, entry.children, required, environment, work);
 			if (!candidate ||
 			    (!candidate->op->HasContextualOrder() && !required.order.keys.empty() &&
 			     !candidate->properties->Derive(required, {}).Satisfies(required, environment.topology))) {
@@ -137,7 +135,7 @@ vector<SearchCandidate> SeedPlanner::GetSeedCandidates(GroupId group, const Requ
 		return false;
 	});
 	if (result.empty() || result.front().op->HasContextualOrder()) {
-		auto sort = enforcer.Sort(group, required, environment, work);
+		auto sort = Sort(group, required, environment, work);
 		if (sort) {
 			result.push_back(std::move(*sort));
 		}

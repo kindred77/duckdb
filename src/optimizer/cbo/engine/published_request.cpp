@@ -1,5 +1,5 @@
 #include "fixed_request.hpp"
-#include "published_request.hpp"
+#include "candidate_preparation.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "../base/source_properties.hpp"
@@ -31,28 +31,28 @@ private:
 	shared_ptr<const NativeCandidateParameters> parameters;
 	DerivedProperties output;
 };
-SearchCandidate PublishedRequest::PreparePublication(const PhysicalExpressionDescriptor &descriptor,
-                                                     NativeCandidateWork &work, InputLayout &layout,
-                                                     const RequiredProperties &required) {
+SearchCandidate CandidatePreparation::PreparePublication(const PhysicalExpressionDescriptor &descriptor,
+                                                         NativeCandidateWork &work, InputLayout &layout,
+                                                         const RequiredProperties &required) {
 	const auto &op = *descriptor.op->TryCast<cbo::PublishedOperator>();
 	const auto group = query.memo.GetExpressionGroup(descriptor.origin);
-	auto inputs = op.Inputs(query.memo, descriptor.origin);
+	auto children = op.Inputs(query.memo, descriptor.origin);
 	const auto family = query.registry.FindFamily(descriptor.implementation);
 	if (!family || family->publication != op.snapshot) {
 		throw InternalException("Foreign published implementation snapshot");
 	}
-	requirements.AppendColumns(group, work, layout.columns);
-	requirements.PrepareChildRequests(inputs, layout, work);
+	inputs.AppendColumns(group, work, layout.columns);
+	inputs.PrepareChildRequests(children, layout, work);
 	SearchCandidate result;
 	result.expression = descriptor.origin;
 	result.source_transform = descriptor.source_transform;
 	result.physical_operator = descriptor.implementation;
 	result.op = descriptor.op;
 	result.executable = true;
-	result.children = std::move(inputs);
+	result.children = std::move(children);
 	result.derive_plan_statistics = true;
 	if (!op.UnaryCoverage()) {
-		requirements.PrepareStatisticsRequests(result, work, layout.walk);
+		inputs.PrepareStatisticsRequests(result, work, layout.walk);
 	}
 	for (idx_t slot = 0; slot < layout.requests.size(); slot++) {
 		op.RequireInput(slot, required, layout.requests[slot]);

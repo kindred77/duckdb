@@ -1,28 +1,9 @@
 #include "duckdb/optimizer/cbo/engine/physical_search_session.hpp"
-#include "request_scheduler.hpp"
-#include "seed_planner.hpp"
+#include "candidate_preparation.hpp"
 #include "selected_sources.hpp"
 
 namespace duckdb {
 
-struct PhysicalSearchSession::State {
-	State(ClientContext &context, const Memo &memo, NativeStatisticsProvider &statistics,
-	      const NativeRuleRegistry &registry)
-	    : query(context, memo, statistics, registry) {
-	}
-	cbo::SearchSnapshot query;
-	cbo::RecipeCatalog recipes {query};
-	cbo::InputRequirements inputs {query};
-	cbo::ImplementationMatcher rules {query};
-	cbo::SelectedCost cost {query, recipes};
-	cbo::RecipeBuilder builder {recipes, cost, inputs};
-	cbo::RequestProperties properties {query};
-	cbo::ExpressionRequest expressions {query, inputs, properties, builder};
-	cbo::OrderEnforcer enforcer {query, inputs, builder};
-	cbo::PublishedRequest published {query, inputs, recipes};
-	cbo::SeedPlanner seeds {query, inputs, rules, expressions, enforcer};
-	cbo::RequestScheduler scheduler {query, inputs, expressions, enforcer, published};
-};
 PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo &memo,
                                              NativeStatisticsProvider &statistics)
     : PhysicalSearchSession(context, memo, statistics, DefaultImplementationRules()) {
@@ -31,7 +12,7 @@ PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo 
 PhysicalSearchSession::PhysicalSearchSession(ClientContext &context, const Memo &memo,
                                              NativeStatisticsProvider &statistics, const NativeRuleRegistry &registry,
                                              optional_ptr<SearchTaskProfile> profile)
-    : state(make_uniq<State>(context, memo, statistics, registry)) {
+    : state(make_uniq<cbo::CandidatePreparation>(context, memo, statistics, registry)) {
 	state->rules.profile = profile;
 }
 PhysicalSearchSession::~PhysicalSearchSession() {
@@ -66,7 +47,7 @@ const NativeCandidateParameters &PhysicalSearchSession::GetParameters(const Cost
 vector<SearchCandidate> PhysicalSearchSession::GetSeedCandidates(GroupId group, const RequiredProperties &required,
                                                                  const SearchEnvironment &environment,
                                                                  SearchBudget &budget) {
-	return state->seeds.GetSeedCandidates(group, required, environment, budget);
+	return state->GetSeedCandidates(group, required, environment, budget);
 }
 bool PhysicalSearchSession::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
                                                           ImplementationTemplateCursor &cursor) {
@@ -78,7 +59,7 @@ SearchCandidateBatch PhysicalSearchSession::PrepareCandidate(GroupExpressionId p
                                                              optional_ptr<RequestCursor> cursor) {
 	auto origin = state->query.memo.GetPhysicalExpression(physical_expression).origin;
 	auto group = state->query.memo.ResolveGroup(state->query.memo.GetExpressionGroup(origin));
-	return state->scheduler.Prepare(group, physical_expression, required, environment, budget, cursor);
+	return state->Prepare(group, physical_expression, required, environment, budget, cursor);
 }
 
 SearchCandidateBatch PhysicalSearchSession::GetEnforcers(const CostContext &selected, SearchBudget &budget,
@@ -89,8 +70,8 @@ SearchCandidateBatch PhysicalSearchSession::GetEnforcers(const CostContext &sele
 	if (selected.properties.Satisfies(required, environment.topology)) {
 		return {};
 	}
-	return state->scheduler.Prepare(state->query.memo.ResolveGroup(group), GroupExpressionId(), required, environment,
-	                                budget, cursor);
+	return state->Prepare(state->query.memo.ResolveGroup(group), GroupExpressionId(), required, environment, budget,
+	                      cursor);
 }
 vector<vector<idx_t>> PhysicalSearchSession::GetUniqueSets(GroupId group, SearchBudget &budget) {
 	state->query.GetVersion();

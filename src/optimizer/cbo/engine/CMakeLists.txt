@@ -1,6 +1,7 @@
 add_library_unity(
   duckdb_optimizer_cbo_engine
   OBJECT
+  candidate_preparation.cpp
   cte_requests.cpp
   expression_request.cpp
   input_requirements.cpp
@@ -12,7 +13,6 @@ add_library_unity(
   recipe_catalog.cpp
   recursive_probe.cpp
   request_properties.cpp
-  request_scheduler.cpp
   search_engine.cpp
   search_snapshot.cpp
   seed_planner.cpp

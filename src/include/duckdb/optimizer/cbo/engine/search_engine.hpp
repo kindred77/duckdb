@@ -9,7 +9,7 @@ namespace duckdb {
 
 namespace cbo {
 struct ImplementationMatcher;
-struct RequestScheduler;
+struct CandidatePreparation;
 }
 class NativeRuleSearch;
 struct SearchTaskProfile;
@@ -353,7 +353,7 @@ struct RequestCursor {
 	}
 
 private:
-	friend struct cbo::RequestScheduler;
+	friend struct cbo::CandidatePreparation;
 	struct State {
 		virtual ~State() = default;
 	};

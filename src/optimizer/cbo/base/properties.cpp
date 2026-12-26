@@ -95,29 +95,33 @@ bool CorrelatedColumn::operator==(const CorrelatedColumn &other) const {
 	return binding == other.binding && depth == other.depth && type.EqualsIncludingCollation(other.type);
 }
 
-void PlanProperties::Validate(const LocalTopology &topology) const {
-	topology.Validate();
-	if (allow_distinct_limit_projection && !distinct_limit.IsValid()) {
+static unordered_set<idx_t> ValidateProperties(const PlanProperties &properties, const LocalTopology &topology) {
+	if (properties.allow_distinct_limit_projection && !properties.distinct_limit.IsValid()) {
 		throw InvalidInputException("CBO distinct projection permission requires a group stop request");
 	}
-	distribution.Validate(topology);
+	properties.distribution.Validate(topology);
 	unordered_set<idx_t> slots;
-	for (auto &column : columns) {
+	for (auto &column : properties.columns) {
 		if (!slots.insert(column.slot).second) {
 			throw InvalidInputException("CBO properties contain a duplicate output slot");
 		}
 	}
-	for (auto &key : order.keys) {
+	for (auto &key : properties.order.keys) {
 		if ((key.direction != OrderType::ASCENDING && key.direction != OrderType::DESCENDING) ||
 		    (key.null_order != OrderByNullType::NULLS_FIRST && key.null_order != OrderByNullType::NULLS_LAST)) {
 			throw InvalidInputException("CBO properties require resolved order and NULL direction");
 		}
 	}
-	for (auto &column : correlations) {
+	for (auto &column : properties.correlations) {
 		if (!column.depth) {
 			throw InvalidInputException("CBO correlated property must have an outer reference depth");
 		}
 	}
+	return slots;
+}
+
+void PlanProperties::Validate(const LocalTopology &topology) const {
+	ValidateProperties(*this, topology);
 }
 
 bool PlanProperties::operator==(const PlanProperties &other) const {
@@ -140,14 +144,10 @@ bool DerivedProperties::operator==(const DerivedProperties &other) const {
 }
 
 void DerivedProperties::Validate(const LocalTopology &topology) const {
-	PlanProperties::Validate(topology);
+	auto slots = ValidateProperties(*this, topology);
 	if ((native_source_batch_index && *native_source_batch_index != source_batch_index) ||
 	    (native_single_source && *native_single_source != single_source)) {
 		throw InvalidInputException("Native source declarations contradict their positive proofs");
-	}
-	unordered_set<idx_t> slots;
-	for (auto &column : columns) {
-		slots.insert(column.slot);
 	}
 	if (!partition_source.source.IsValid()) {
 		if (!partition_source.columns.empty()) {

@@ -1,14 +1,14 @@
-#include "recipe_builder.hpp"
+#include "candidate_preparation.hpp"
 
 namespace duckdb {
 namespace cbo {
 
-SearchCandidate RecipeBuilder::CompleteCandidate(PendingRecipe &&completion,
-                                                 NativePhysicalImplementation implementation,
-                                                 const RequiredProperties &required,
-                                                 const SearchEnvironment &environment, NativeCandidateWork &work,
-                                                 optional_ptr<unique_ptr<PendingRecipe>> pending,
-                                                 optional_ptr<Memo::SlotMappingProgress> walk) {
+SearchCandidate CandidatePreparation::CompleteCandidate(PendingRecipe &&completion,
+                                                        NativePhysicalImplementation implementation,
+                                                        const RequiredProperties &required,
+                                                        const SearchEnvironment &environment, NativeCandidateWork &work,
+                                                        optional_ptr<unique_ptr<PendingRecipe>> pending,
+                                                        optional_ptr<Memo::SlotMappingProgress> walk) {
 	try {
 		return CompleteCandidate(completion, implementation, required, environment, work, walk);
 	} catch (const NativeCandidateBudgetExhausted &) {
@@ -19,10 +19,11 @@ SearchCandidate RecipeBuilder::CompleteCandidate(PendingRecipe &&completion,
 	}
 }
 
-SearchCandidate RecipeBuilder::CompleteCandidate(PendingRecipe &cursor, NativePhysicalImplementation implementation,
-                                                 const RequiredProperties &required,
-                                                 const SearchEnvironment &environment, NativeCandidateWork &work,
-                                                 optional_ptr<Memo::SlotMappingProgress> walk) {
+SearchCandidate CandidatePreparation::CompleteCandidate(PendingRecipe &cursor,
+                                                        NativePhysicalImplementation implementation,
+                                                        const RequiredProperties &required,
+                                                        const SearchEnvironment &environment, NativeCandidateWork &work,
+                                                        optional_ptr<Memo::SlotMappingProgress> walk) {
 	auto &result = cursor.candidate;
 	const auto expression = result.expression;
 	if (!result.parameters) {

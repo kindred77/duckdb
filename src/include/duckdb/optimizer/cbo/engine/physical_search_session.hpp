@@ -36,7 +36,6 @@ public:
 	                                  optional_ptr<RequestCursor> cursor = nullptr) override;
 
 private:
-	struct State;
-	unique_ptr<State> state;
+	unique_ptr<cbo::CandidatePreparation> state;
 };
 } // namespace duckdb

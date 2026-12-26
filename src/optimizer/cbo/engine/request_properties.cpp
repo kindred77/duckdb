@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/cbo/engine/source_requests.hpp"
 #include "fixed_request.hpp"
-#include "request_properties.hpp"
+#include "candidate_preparation.hpp"
 #include "../base/source_properties.hpp"
 
 namespace duckdb {
@@ -95,8 +95,9 @@ private:
 
 	vector<idx_t> partition_output;
 };
-bool RequestProperties::PrepareProperties(SearchCandidate &result, DerivedProperties properties,
-                                          RequestCostInputs &request_inputs, RequestProgress &progress, bool resume) {
+bool CandidatePreparation::PrepareProperties(SearchCandidate &result, DerivedProperties properties,
+                                             RequestCostInputs &request_inputs, RequestProgress &progress,
+                                             bool resume) {
 	const auto &definition = result.op;
 	const auto &children = result.children;
 	const auto &required = request_inputs.required;

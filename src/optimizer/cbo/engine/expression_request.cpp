@@ -1,4 +1,4 @@
-#include "expression_request.hpp"
+#include "candidate_preparation.hpp"
 #include "duckdb/optimizer/cbo/operators/native_implementation.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "../base/source_properties.hpp"
@@ -6,19 +6,20 @@
 namespace duckdb {
 namespace cbo {
 
-CostRelation ExpressionRequest::EstimateRelation(const NativeStatisticsEstimate &estimate) {
+CostRelation CandidatePreparation::EstimateRelation(const NativeStatisticsEstimate &estimate) {
 	const auto rows = double(estimate.estimated_rows);
 	return {rows, rows, estimate.width_bytes, estimate.has_unknown_rows, estimate.has_variable_width};
 }
 
-CostRelation ExpressionRequest::RepresentativeRelation(GroupId group) {
+CostRelation CandidatePreparation::RepresentativeRelation(GroupId group) {
 	// Slot remapping does not change cardinality, total width or variable-width status.
 	return EstimateRelation(query.statistics.GetExpressionEstimate(query.memo.GetRepresentativeExpressionId(group)));
 }
-optional<SearchCandidate> ExpressionRequest::Build(const PhysicalExpressionDescriptor &physical,
-                                                   const vector<GroupId> &children, const RequiredProperties &required,
-                                                   const SearchEnvironment &environment, NativeCandidateWork &work,
-                                                   optional_ptr<RequestProgress> resume) {
+optional<SearchCandidate> CandidatePreparation::Build(const PhysicalExpressionDescriptor &physical,
+                                                      const vector<GroupId> &children,
+                                                      const RequiredProperties &required,
+                                                      const SearchEnvironment &environment, NativeCandidateWork &work,
+                                                      optional_ptr<RequestProgress> resume) {
 	const auto expression = physical.origin;
 	const auto &definition = physical.op;
 	auto family = query.registry.FindFamily(physical.implementation);
@@ -33,8 +34,7 @@ optional<SearchCandidate> ExpressionRequest::Build(const PhysicalExpressionDescr
 		return nullopt;
 	}
 	if (resume && resume->completion) {
-		return builder.CompleteCandidate(*resume->completion, implementation, required, environment, work,
-		                                 resume->slots.walk);
+		return CompleteCandidate(*resume->completion, implementation, required, environment, work, resume->slots.walk);
 	}
 	if (!resume || !resume->started) {
 		work.Step();
@@ -109,7 +109,7 @@ optional<SearchCandidate> ExpressionRequest::Build(const PhysicalExpressionDescr
 		return nullopt;
 	}
 	inputs.PrepareChildRequests(children, layout, work);
-	if (!properties_task.PrepareProperties(result, std::move(properties), request_inputs, progress, bool(resume))) {
+	if (!PrepareProperties(result, std::move(properties), request_inputs, progress, bool(resume))) {
 		return nullopt;
 	}
 	auto estimate = query.statistics.GetExpressionEstimate(expression);
@@ -158,8 +158,8 @@ optional<SearchCandidate> ExpressionRequest::Build(const PhysicalExpressionDescr
 	completion.program = std::move(request_parameters);
 	completion.expression_count = expression_count;
 	completion.pricing = std::move(pricing);
-	return builder.CompleteCandidate(std::move(completion), implementation, required, environment, work,
-	                                 resume ? &resume->completion : nullptr, resume ? &resume->slots.walk : nullptr);
+	return CompleteCandidate(std::move(completion), implementation, required, environment, work,
+	                         resume ? &resume->completion : nullptr, resume ? &resume->slots.walk : nullptr);
 }
 
 } // namespace cbo
