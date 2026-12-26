@@ -1753,7 +1753,7 @@ TEST_CASE("CBO prunes scan columns after simplifying conjuncts", "[cbo][cbo_scan
 	check("k >= 0", 2, "unused_columns");
 }
 
-TEST_CASE("CBO drops a proven redundant count payload before freezing join inputs", "[cbo][cbo_count_payload]") {
+TEST_CASE("CBO drops a proven redundant count payload before freezing inputs", "[cbo][cbo_count_payload]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE facts(k INT, id INT NOT NULL, v INT); "
@@ -1764,7 +1764,11 @@ TEST_CASE("CBO drops a proven redundant count payload before freezing join input
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
 		con.BeginTransaction();
 		Parser parser(*con.context);
-		parser.ParseQuery("SELECT d.k," + aggregates + " FROM dims d " + join + " facts f ON d.k=f.k GROUP BY d.k");
+		if (join.empty()) {
+			parser.ParseQuery("SELECT " + aggregates + " FROM facts f WHERE f.k = 1");
+		} else {
+			parser.ParseQuery("SELECT d.k," + aggregates + " FROM dims d " + join + " facts f ON d.k=f.k GROUP BY d.k");
+		}
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		Optimizer optimizer(*planner.binder, *con.context);
@@ -1774,11 +1778,17 @@ TEST_CASE("CBO drops a proven redundant count payload before freezing join input
 		auto &count = aggregate.expressions.at(0)->Cast<BoundAggregateExpression>();
 		CHECK(count.GetChildren().empty() == pruned);
 		if (pruned) {
-			auto &scan = aggregate.children.at(0)->children.at(1)->Cast<LogicalGet>();
+			auto &scan = aggregate.children.at(0)->children.at(join.empty() ? 0 : 1)->Cast<LogicalGet>();
 			CHECK(scan.GetColumnIds().size() == 2);
 		}
 		con.Rollback();
 	};
+	check("count(f.id) FILTER (WHERE f.k > 0),sum(f.v)", true, "");
+	check("count(f.v),sum(f.id)", false, "");
+	check("count(DISTINCT f.id),sum(f.v)", false, "");
+	check("count(f.id),sum(f.id)", false, "");
+	check("count(f.id),sum(f.v)", false, "", "statistics_propagation");
+	check("count(f.id),sum(f.v)", false, "", "unused_columns");
 	check("count(f.id),sum(f.v)", true);
 	check("count(f.v),sum(f.id)", false);
 	check("count(DISTINCT f.id),sum(f.v)", false);

@@ -183,6 +183,17 @@ optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget
 	return child.get();
 }
 
+bool CanPruneCountInput(LogicalAggregate &aggregate, SearchBudget &budget) {
+	auto &source = *aggregate.children.front();
+	if (aggregate.groups.empty()) {
+		auto scan = InputBelowFilter(source, budget);
+		return scan && scan->type == LogicalOperatorType::LOGICAL_GET && scan->children.empty();
+	}
+	// Keep an input for partial aggregation to identify the owning join side.
+	return source.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+	       source.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
+}
+
 // Join ordering normally publishes the filtered cardinality before TopN window elimination.
 void EstimateWindowFilters(ClientContext &context, LogicalOperator &root, SearchBudget &budget) {
 	vector<reference<LogicalOperator>> pending {root};
@@ -565,10 +576,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					distinct_case |= aggregate.IsDistinct();
 				}
 			}
-			// Keep an input for partial aggregation to identify the owning join side.
-			if (count_column && other_input && !op.Cast<LogicalAggregate>().groups.empty() &&
-			    op.children[0]->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-			    op.children[0]->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
+			if (count_column && other_input && CanPruneCountInput(op.Cast<LogicalAggregate>(), budget)) {
 				idx_t references = 0;
 				auto check = [&](const BoundColumnRefExpression &column) {
 					budget.CheckInterrupt();
@@ -832,7 +840,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                          CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes);
 	const bool check_keys = can_propagate && !propagate && !prune_reader && checked_join_filter &&
 	                        reserve_pass(OptimizerType::FILTER_PUSHDOWN);
-	// A non-null count argument can be the last use of a join payload column.
+	// A non-null count argument can be the last use of a payload column.
 	const bool prune_count = can_propagate && !propagate && !prune_reader && !check_keys && count_payload &&
 	                         aggregate_count == 1 && reserve_pass(OptimizerType::UNUSED_COLUMNS);
 	if (can_propagate && (propagate || prune_reader || check_keys || prune_count)) {
