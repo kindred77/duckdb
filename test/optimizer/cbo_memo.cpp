@@ -1280,6 +1280,22 @@ TEST_CASE("Memo refreshes merged output bindings without copying an unchanged sc
 	CHECK(plan->children[1]->type == LogicalOperatorType::LOGICAL_GET);
 }
 
+TEST_CASE("Memo normalizes implicit and explicit filter outputs during lookup", "[cbo][cbo_output_layout]") {
+	Memo memo;
+	auto insert = [&](vector<ProjectionIndex> projection, int32_t value) {
+		auto filter = make_uniq<LogicalFilter>(make_uniq<BoundConstantExpression>(Value::BOOLEAN(true)));
+		filter->projection_map = std::move(projection);
+		filter->children.push_back(MemoConstant(1, value));
+		return memo.InsertLogicalPlan(std::move(filter));
+	};
+	auto root = insert({}, 42);
+	CHECK(insert({ProjectionIndex(0)}, 42) == root);
+	CHECK(insert({ProjectionIndex(0)}, 43) != root);
+	auto repeated = insert({ProjectionIndex(0), ProjectionIndex(0)}, 42);
+	CHECK(repeated != root);
+	CHECK(insert({ProjectionIndex(0), ProjectionIndex(0)}, 42) == repeated);
+}
+
 TEST_CASE("CBO Memo preserves repeated filter outputs", "[cbo]") {
 	Memo memo;
 	auto filter = make_uniq<LogicalFilter>();

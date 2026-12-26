@@ -335,6 +335,15 @@ const Memo::GroupExpression &Memo::GetRepresentativeExpression(GroupId group) co
 	return *expressions[GetRepresentativeExpressionId(group).index];
 }
 
+const vector<idx_t> &Memo::OutputSlots(GroupId group, vector<idx_t> &scratch) const {
+	if (group != ResolveGroup(group)) {
+		scratch = GetOutputSlotMapping(group);
+		return scratch;
+	}
+	GetCachedOutputBindings(group);
+	return groups[group.index]->cached_slots;
+}
+
 vector<idx_t> Memo::GetOutputSlotMapping(GroupId group) const {
 	auto canonical = ResolveGroup(group);
 	GetCachedOutputBindings(canonical);
@@ -1695,7 +1704,8 @@ void Memo::RemapInputBindings(const GroupExpression &expression, LogicalOperator
 	MemoInputRemap remap;
 	for (idx_t i = 0; i < expression.children.size(); i++) {
 		const auto &bindings = GetCachedOutputBindings(expression.children[i]);
-		auto slots = GetOutputSlotMapping(expression.children[i]);
+		vector<idx_t> scratch;
+		const auto &slots = OutputSlots(expression.children[i], scratch);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
 			remap.Add(original[j], bindings[slots[j]]);
@@ -1778,7 +1788,7 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	if (commute != FilterExpressionsCanCommute(right)) {
 		return false;
 	}
-	if (commute) {
+	if (commute && l.size() > 1) {
 		unordered_map<const_reference<Expression>, idx_t, ExpressionHashFunction<Expression>, SharedExpressionEquality>
 		    counts;
 		for (auto &expression : l) {
@@ -2068,7 +2078,8 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 		    expression.children.size() == 1) {
 			auto child = expression.children[0];
 			const auto &bindings = GetCachedOutputBindings(child);
-			auto slots = GetOutputSlotMapping(child);
+			vector<idx_t> scratch;
+			const auto &slots = OutputSlots(child, scratch);
 			auto &original = expression.snapshot->GetChildOutputBindings()[0];
 			D_ASSERT(original.size() == slots.size());
 			bool unchanged = true;
@@ -2327,7 +2338,8 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	column_binding_map_t<ColumnBinding> replacements;
 	for (idx_t i = 0; i < expression.children.size(); i++) {
 		const auto &actual = GetCachedOutputBindings(expression.children[i]);
-		auto slots = GetOutputSlotMapping(expression.children[i]);
+		vector<idx_t> scratch;
+		const auto &slots = OutputSlots(expression.children[i], scratch);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
 			auto value = actual[slots[j]];
@@ -2346,21 +2358,30 @@ vector<ColumnBinding> Memo::GetNormalizedOutputBindings(const GroupExpression &e
 	return bindings;
 }
 
-bool Memo::HasIdentityFilterInputs(const GroupExpression &expression) const {
+bool Memo::HasIdentityUnaryInputs(const GroupExpression &expression) const {
 	const auto &op = expression.snapshot->GetOperator();
-	if (op.type != LogicalOperatorType::LOGICAL_FILTER || expression.children.size() != 1 ||
-	    !op.Cast<LogicalFilter>().projection_map.empty()) {
+	if (expression.children.size() != 1 ||
+	    (op.type != LogicalOperatorType::LOGICAL_FILTER && op.type != LogicalOperatorType::LOGICAL_PROJECTION &&
+	     op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY)) {
 		return false;
 	}
 	const auto child = expression.children[0];
 	const auto &bindings = GetCachedOutputBindings(child);
-	const auto slots = GetOutputSlotMapping(child);
+	vector<idx_t> scratch;
+	const auto &slots = OutputSlots(child, scratch);
 	if (expression.snapshot->GetChildOutputBindings()[0] != bindings || slots.size() != bindings.size()) {
 		return false;
 	}
 	for (idx_t i = 0; i < slots.size(); ++i) {
 		if (slots[i] != i) {
 			return false;
+		}
+	}
+	if (op.type == LogicalOperatorType::LOGICAL_FILTER) {
+		for (auto slot : op.Cast<LogicalFilter>().projection_map) {
+			if (slot.GetIndex() >= slots.size()) {
+				return false;
+			}
 		}
 	}
 	return true;
@@ -2409,9 +2430,14 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 			return false;
 		}
 	}
-	if (HasIdentityFilterInputs(left) && HasIdentityFilterInputs(right)) {
-		return OperatorParametersEqual(left.snapshot->GetOperator(), right.snapshot->GetOperator()) &&
-		       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
+	auto &a = left.snapshot->GetOperator();
+	auto &b = right.snapshot->GetOperator();
+	if (a.type == b.type &&
+	    (a.type != LogicalOperatorType::LOGICAL_FILTER ||
+	     a.Cast<LogicalFilter>().projection_map.empty() == b.Cast<LogicalFilter>().projection_map.empty()) &&
+	    HasIdentityUnaryInputs(left) && HasIdentityUnaryInputs(right)) {
+		return OperatorParametersEqual(a, b) &&
+		       left.snapshot->GetOutputBindings() == right.snapshot->GetOutputBindings();
 	}
 	return OperatorParametersEqual(*CopyOperatorWithRemappedInputs(left), *CopyOperatorWithRemappedInputs(right)) &&
 	       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
@@ -2462,7 +2488,8 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 	column_binding_map_t<ColumnBinding> replacement;
 	for (idx_t i = 0; i < children.size(); i++) {
 		auto actual = children[i]->GetColumnBindings();
-		auto slots = GetOutputSlotMapping(expression.children[i]);
+		vector<idx_t> scratch;
+		const auto &slots = OutputSlots(expression.children[i], scratch);
 		auto &original = expression.snapshot->GetChildOutputBindings()[i];
 		for (idx_t j = 0; j < original.size(); j++) {
 			replacement.emplace(original[j], actual[slots[j]]);

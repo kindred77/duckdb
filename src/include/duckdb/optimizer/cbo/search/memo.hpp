@@ -373,7 +373,8 @@ private:
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	optional_ptr<PlanningCallbackCounter> ProfileCounter(MemoProfileKind kind) const;
-	bool HasIdentityFilterInputs(const GroupExpression &expression) const;
+	const vector<idx_t> &OutputSlots(GroupId group, vector<idx_t> &scratch) const;
+	bool HasIdentityUnaryInputs(const GroupExpression &expression) const;
 	struct MergeState;
 	hash_t HashGroupExpression(const GroupExpression &expression, optional_ptr<MergeState> merge = nullptr) const;
 	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
