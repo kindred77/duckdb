@@ -48,26 +48,30 @@ def main():
         expected.extend(
             ("Q1", side, "equal" if i else "first") for i, side in enumerate("BABAAB")
         )
-        run = subprocess.run(
-            [
-                args.driver.resolve(),
-                root,
-                root / "tmp",
-                args.extension.resolve(),
-                "observe",
-            ],
-            input="".join(lines),
-            text=True,
-            stdout=subprocess.PIPE,
-            timeout=30,
-        )
-        records = [line.split("\t") for line in run.stdout.splitlines()]
-        if (
-            run.returncode != 2
-            or [(r[0], r[1], r[-1]) for r in records] != expected
-            or any(r[5] != {"A": "1", "B": "2"}[r[1]] for r in records)
+        for mode, batch, verdicts in (
+            ("observe", lines, expected),
+            ("observe-release", lines[: len(cases)], expected[: 2 * len(cases)]),
         ):
-            raise RuntimeError(run.stdout)
+            run = subprocess.run(
+                [
+                    args.driver.resolve(),
+                    root,
+                    root / mode,
+                    args.extension.resolve(),
+                    mode,
+                ],
+                input="".join(batch),
+                text=True,
+                stdout=subprocess.PIPE,
+                timeout=30,
+            )
+            records = [line.split("\t") for line in run.stdout.splitlines()]
+            if (
+                run.returncode != 2
+                or [(r[0], r[1], r[-1]) for r in records] != verdicts
+                or any(r[5] != {"A": "1", "B": "2"}[r[1]] for r in records)
+            ):
+                raise RuntimeError(run.stdout)
 
 
 if __name__ == "__main__":

@@ -236,7 +236,14 @@ def main():
         action="store_true",
         help="Diagnostic batches only: log isolated host swap-ins up to 256 KiB total during execution",
     )
+    parser.add_argument(
+        "--release-cache",
+        action="store_true",
+        help="Release idle database blocks between direct arms for diagnostics only",
+    )
     args = parser.parse_args()
+    if args.release_cache and not args.direct:
+        parser.error("--release-cache requires --direct")
     if args.direct and (
         args.mode != "observe"
         or any(
@@ -252,7 +259,7 @@ def main():
     command = [
         str(p.resolve())
         for p in (args.driver, args.yihudb, root / "tmp", args.extension)
-    ] + [args.mode]
+    ] + ["observe-release" if args.release_cache else args.mode]
     with (root / "host.jsonl").open("x") as log:
         print(
             json.dumps(

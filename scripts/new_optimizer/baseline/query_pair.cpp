@@ -1,5 +1,6 @@
 // Run a sequence of ordinary synchronous queries against independent, identically configured databases.
 #include "duckdb.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/main/config.hpp"
 #include "duckdb/main/planning_observation.hpp"
 #include "duckdb/common/sql_identifier.hpp"
@@ -232,9 +233,13 @@ string Compare(ClientContext &context, const string &sql, QueryResult &left, Que
 int main(int argc, char **argv) {
 	try {
 		string mode = argc == 5 ? argv[4] : "";
+		const bool release_cache = mode == "observe-release";
+		if (release_cache) {
+			mode = "observe";
+		}
 		if (mode != "observe" && mode != "plain" && mode != "aa" && mode != "native-toggle" && mode != "cbo-toggle") {
 			throw std::runtime_error("Expected YihuDB root, fresh temp root, local parquet extension, "
-			                         "observe|plain|aa|native-toggle|cbo-toggle");
+			                         "observe|observe-release|plain|aa|native-toggle|cbo-toggle");
 		}
 		string root = argv[1], temp = argv[2];
 		if (!std::filesystem::create_directory(temp)) {
@@ -256,6 +261,9 @@ int main(int argc, char **argv) {
 			    sequence.find_first_not_of("AB") != string::npos) {
 				throw std::runtime_error("Invalid query ID or sequence");
 			}
+			if (release_cache && sequence.size() != 2) {
+				throw std::runtime_error("Cache release is only for direct diagnostic pairs");
+			}
 			std::ifstream input(root + "/test/queries_full/" + key + ".sql");
 			string sql((std::istreambuf_iterator<char>(input)), std::istreambuf_iterator<char>());
 			if (sql.empty()) {
@@ -273,6 +281,11 @@ int main(int argc, char **argv) {
 				bool cbo = side == 'A' ? first_cbo : second_cbo;
 				if (arm.observation && arm.observation->path != (cbo ? PlanningPath::CBO : PlanningPath::NATIVE)) {
 					failed = true;
+				}
+				if (release_cache) {
+					// Reapply the same limit to release idle blocks before the other database runs.
+					auto &manager = BufferManager::GetBufferManager(*arm.con->context);
+					manager.SetMemoryLimit(manager.GetMaxMemory());
 				}
 				if (result->HasError()) {
 					failed = true;
