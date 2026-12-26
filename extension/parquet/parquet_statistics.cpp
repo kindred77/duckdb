@@ -1,6 +1,7 @@
 #include "parquet_statistics.hpp"
 
 #include "duckdb/common/bignum.hpp"
+#include "duckdb/common/operator/cast_operators.hpp"
 
 #include <cmath>
 #include <memory>
@@ -193,6 +194,16 @@ static Value ParquetDecimalStatsValue(T value, uint32_t width, uint32_t scale) {
 	return Value::DECIMAL(value, width, scale);
 }
 
+// Parquet encodes narrow integer bounds as INT32. Ignore bounds outside the logical domain.
+template <class TARGET, class SOURCE>
+static Value NarrowIntegerStatistic(SOURCE input, const LogicalType &type) {
+	TARGET result;
+	if (!TryCast::Operation(input, result)) {
+		return Value(type);
+	}
+	return Value::CreateValue(result);
+}
+
 Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, const ParquetColumnSchema &schema_ele,
                                                    const std::string &stats) {
 	auto stats_data = const_data_ptr_cast(stats.c_str());
@@ -209,6 +220,12 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 		if (stats.size() != sizeof(uint32_t)) {
 			throw InvalidInputException("Incorrect stats size for type UINTEGER");
 		}
+		if (type.id() == LogicalTypeId::UTINYINT) {
+			return NarrowIntegerStatistic<uint8_t>(Load<uint32_t>(stats_data), type);
+		}
+		if (type.id() == LogicalTypeId::USMALLINT) {
+			return NarrowIntegerStatistic<uint16_t>(Load<uint32_t>(stats_data), type);
+		}
 		return Value::UINTEGER(Load<uint32_t>(stats_data));
 	case LogicalTypeId::UBIGINT:
 		if (stats.size() != sizeof(uint64_t)) {
@@ -220,6 +237,12 @@ Value ParquetStatisticsUtils::ConvertValueInternal(const LogicalType &type, cons
 	case LogicalTypeId::INTEGER:
 		if (stats.size() != sizeof(int32_t)) {
 			throw InvalidInputException("Incorrect stats size for type INTEGER");
+		}
+		if (type.id() == LogicalTypeId::TINYINT) {
+			return NarrowIntegerStatistic<int8_t>(Load<int32_t>(stats_data), type);
+		}
+		if (type.id() == LogicalTypeId::SMALLINT) {
+			return NarrowIntegerStatistic<int16_t>(Load<int32_t>(stats_data), type);
 		}
 		return Value::INTEGER(Load<int32_t>(stats_data));
 	case LogicalTypeId::BIGINT:
