@@ -227,7 +227,7 @@ bool IsScalarScanAggregate(const LogicalOperator &root, SearchBudget &budget) {
 	return aggregate && current.get().type == LogicalOperatorType::LOGICAL_GET;
 }
 
-bool HasDisjunctiveScan(const LogicalOperator &root, SearchBudget &budget) {
+bool HasDirectScanFilter(const LogicalOperator &root, SearchBudget &budget) {
 	reference<const LogicalOperator> current = root;
 	while (current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
@@ -447,7 +447,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_single_join = false;
 	bool has_single_filter = false;
 	bool checked_join_filter = false;
-	bool has_disjunction = false;
+	bool has_compound_filter = false;
 	bool has_group_only = false;
 	bool has_multiple_groups = false;
 	reference_set_t<TableCatalogEntry> grouped_inputs;
@@ -495,8 +495,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				}
 			}
 		}
-		if (op.type == LogicalOperatorType::LOGICAL_FILTER && op.expressions.size() == 1) {
-			has_disjunction |= op.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
+		if (op.type == LogicalOperatorType::LOGICAL_FILTER && !op.expressions.empty()) {
+			has_compound_filter |= op.expressions.size() > 1 ||
+			                       op.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
 		}
 		if (auto input = InputBelowFilter(op, budget)) {
 			if (input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
@@ -823,7 +824,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                           !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
 	                           IsScalarScanAggregate(*plan, budget) && ReserveInputPass(budget, nodes);
 	// A redundant filter can be the last reference to the reader's original column.
-	const bool simplify_filter = has_disjunction && HasDisjunctiveScan(*plan, budget);
+	const bool simplify_filter = has_compound_filter && HasDirectScanFilter(*plan, budget);
 	const bool propagate = simplify_join || copy_owner || normalize || simplify_filter || needs_statistics ||
 	                       simplify_case || !views.empty() || eliminate_window || fuse_window;
 	const bool can_propagate = read_only_ctes && !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION);

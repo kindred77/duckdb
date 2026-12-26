@@ -1723,6 +1723,36 @@ TEST_CASE("CBO frozen rewrites finish fragment copy and capture across short sch
 	CHECK(run(12) == expected);
 }
 
+TEST_CASE("CBO prunes scan columns after simplifying conjuncts", "[cbo][cbo_scan_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE facts AS SELECT i, i%3 AS k, nullif(i%3,0) AS n FROM range(30) t(i)"));
+	auto check = [&](string predicate, idx_t columns, string disabled = "") {
+		CAPTURE(predicate, disabled);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT count(*) FROM facts WHERE i > 5 AND " + predicate);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 300000);
+		auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+		reference<LogicalOperator> current = *plan;
+		while (current.get().children.size() == 1) {
+			current = *current.get().children.front();
+		}
+		auto &scan = current.get().Cast<LogicalGet>();
+		CHECK(scan.GetColumnIds().size() == columns);
+		con.Rollback();
+	};
+	check("k >= 0", 1);
+	check("n >= 0", 2);
+	check("k > 0", 2);
+	check("k >= 0", 2, "statistics_propagation");
+	check("k >= 0", 2, "unused_columns");
+}
+
 TEST_CASE("CBO drops a proven redundant count payload before freezing join inputs", "[cbo][cbo_count_payload]") {
 	DuckDB db(nullptr);
 	Connection con(db);
