@@ -6032,19 +6032,25 @@ TEST_CASE("Rewrite verifies regular signed keys with missing and interleaved ent
 	rewrite.rewrite_batch_rows = 5;
 	maintenance->StageCompaction(table, 1, 1, rewrite);
 	maintenance->FinishStatement();
+	const std::array<int64_t, 16> keys {-1, 1, 2, 4, 6, 10, 12, 20, 22, 24, 26, 28, 21, high - 1, high, low};
+	auto verify_rewrite = [&](const auto &view) {
+		for (idx_t i = 0; i < keys.size(); ++i) {
+			const auto target = view.Lookup(table, 1, EncodePrimaryKey(keys[i]));
+			REQUIRE(target);
+			REQUIRE(target->location.row_group_id != 1);
+			REQUIRE(target->location.ordinal == i);
+		}
+		for (int64_t key : {-2, 0, 8}) {
+			REQUIRE_FALSE(view.Lookup(table, 1, EncodePrimaryKey(key)));
+		}
+	};
+	verify_rewrite(*maintenance);
 	REQUIRE(Commit(*maintenance).state == CommitState::COMMITTED);
 	REQUIRE(backend.native_resources->stats().active_iterators == 0);
 	auto current = domain.CaptureSnapshot();
+	verify_rewrite(*current);
 	for (int64_t key : {-2, 0, 8}) {
 		REQUIRE(old->Lookup(table, 1, EncodePrimaryKey(key)));
-		REQUIRE_FALSE(current->Lookup(table, 1, EncodePrimaryKey(key)));
-	}
-	const std::array<int64_t, 16> keys {-1, 1, 2, 4, 6, 10, 12, 20, 22, 24, 26, 28, 21, high - 1, high, low};
-	for (idx_t i = 0; i < keys.size(); ++i) {
-		const auto target = current->Lookup(table, 1, EncodePrimaryKey(keys[i]));
-		REQUIRE(target);
-		REQUIRE(target->location.row_group_id != 1);
-		REQUIRE(target->location.ordinal == i);
 	}
 }
 
@@ -8978,6 +8984,17 @@ TEST_CASE("One row rewrite merges external and pending RGs into one new RG and o
 	REQUIRE(reopened.Reclaim() == 1);
 }
 
+namespace {
+// UPDATE verifies both group and page synopses. Include their shared cache in the memory baseline.
+void WarmUpdateSynopses(StorageDomain &domain, TableId table, uint32_t group) {
+	StatsOptions options;
+	options.collect_synopsis = true;
+	options.after_group_id = group - 1;
+	options.through_group_id = group;
+	REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, options).group_count == 1);
+}
+} // namespace
+
 TEST_CASE("Multi input rewrite absorbs each source Delta and bitmap while preserving unselected siblings",
           "[rocks_multi_rg_compaction_sources]") {
 	using namespace domain_detail;
@@ -9076,6 +9093,9 @@ TEST_CASE("Multi input rewrite absorbs each source Delta and bitmap while preser
 	auto old = domain.CaptureSnapshot();
 	const auto untouched = partial ? RowGroupId(2) : RowGroupId(3);
 	const auto untouched_record = EncodeRowGroup(old->RowGroup(table, 1, untouched));
+	if (mode == 2) {
+		WarmUpdateSynopses(domain, table, 2);
+	}
 	const auto baseline = manager.GetUsedMemory();
 	{
 		auto merge = domain.Begin();
@@ -9232,6 +9252,9 @@ TEST_CASE("Explicit multi RG compaction applies cumulative input and task admiss
 		probe->Rollback();
 	}
 	const auto source = domain.CaptureSnapshot()->BaseFiles(table, 1, 1).at(0);
+	if (mode == 11) {
+		WarmUpdateSynopses(domain, table, 1);
+	}
 	const auto baseline = manager.GetUsedMemory();
 	const auto attempts = domain.Metrics().write_attempts;
 	{
