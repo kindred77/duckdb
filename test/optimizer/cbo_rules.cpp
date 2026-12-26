@@ -7987,7 +7987,7 @@ TEST_CASE("CBO prices all late child products after alternating representative c
 				REQUIRE(budget.GetConsumedWork() - before <= slice);
 				REQUIRE(result.best);
 				REQUIRE(result.best->IsExecutable());
-				REQUIRE(result.best->key.statistics == statistics.GetVersion());
+				REQUIRE(result.best->key->statistics == statistics.GetVersion());
 				if (result.outcome == SearchOutcome::COMPLETED) {
 					break;
 				}

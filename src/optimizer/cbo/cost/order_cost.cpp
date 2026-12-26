@@ -160,7 +160,7 @@ idx_t TopKeyStateCapacity(idx_t native_threads, const CostContext &owner, Native
 		}
 		cursor.pending.emplace_back(*child, 0);
 	}
-	const auto workers = TopKeyWorkers(native_threads, owner.key.environment);
+	const auto workers = TopKeyWorkers(native_threads, owner.key->environment);
 	const auto maximum = std::numeric_limits<idx_t>::max();
 	return cursor.sources > maximum / workers ? maximum : cursor.sources * workers;
 }

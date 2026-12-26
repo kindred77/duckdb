@@ -103,7 +103,7 @@ struct AggregateEstimator {
 			}
 			const auto child = memo.GetChildGroups(expression)[0];
 			const auto slot = memo.GetSlotMapping(
-			                          child, input.key.group, [&]() { work.Step(); }, cursor.mapping)
+			                          child, input.key->group, [&]() { work.Step(); }, cursor.mapping)
 			                      .GetTarget(idx_t(binding - bindings.begin()));
 			cursor.position = source.columns[slot];
 			if (!cursor.position.IsValid()) {
@@ -1312,7 +1312,7 @@ struct AggregateEstimator {
 		vector<column_t> partitions;
 		if (selected && operation == CostOperation::PARTITIONED_AGGREGATE) {
 			auto columns =
-			    metadata.PartitionColumns(*selected, selected->key.required.single_value_partitions, work.budget);
+			    metadata.PartitionColumns(*selected, selected->key->required.single_value_partitions, work.budget);
 			if (!columns) {
 				return nullptr;
 			}

@@ -117,6 +117,10 @@ struct PlanStatistics {
 };
 
 struct CostContext {
+	explicit CostContext(shared_ptr<const OptimizationContextKey> key_p) : key(std::move(key_p)) {
+		D_ASSERT(key);
+	}
+
 	CostContextState state = CostContextState::UNCOSTED;
 	bool pruned = false;
 	bool statistics_refined = false;
@@ -126,7 +130,8 @@ struct CostContext {
 	shared_ptr<const NativeStatisticsSnapshot> statistics;
 	shared_ptr<const NativeStatisticsSnapshot> baseline_statistics;
 	OptimizationContextId context;
-	OptimizationContextKey key;
+	//! A selected plan can outlive the request table that assigned its context ID.
+	shared_ptr<const OptimizationContextKey> key;
 	ImplementationId implementation;
 	GroupExpressionId expression;
 	GroupExpressionId physical_expression;
@@ -154,7 +159,11 @@ private:
 struct SearchCandidate;
 
 struct OptimizationContext {
-	OptimizationContextKey key;
+	explicit OptimizationContext(OptimizationContextKey &&key_p)
+	    : key(make_shared_ptr<const OptimizationContextKey>(std::move(key_p))) {
+	}
+
+	shared_ptr<const OptimizationContextKey> key;
 	OptimizationContextState state = OptimizationContextState::UNOPTIMIZED;
 	shared_ptr<const CostContext> best;
 	vector<shared_ptr<const CostContext>> cost_contexts;

@@ -98,7 +98,7 @@ public:
 		if constexpr (OPERATION != CostOperation::CTE || !MATERIALIZE) {
 			return true;
 		}
-		if (seed.key.inputs.cte_plans.empty() || seed.input.operation != CostOperation::CTE ||
+		if (seed.key->inputs.cte_plans.empty() || seed.input.operation != CostOperation::CTE ||
 		    seed.input.cte_policy != CTEExecutionPolicy::ADAPTIVE) {
 			return true;
 		}

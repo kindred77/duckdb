@@ -1472,7 +1472,7 @@ TEST_CASE("TopKey costs consume complete selected statistics without changing so
 			CHECK(recipe.estimated_cardinality == plan_rows);
 			SearchBudget control_budget(*con.context, 100000);
 			auto candidate =
-			    FirstSeedForTest(provider, plan->key.group, plan->key.required, environment, control_budget);
+			    FirstSeedForTest(provider, plan->key->group, plan->key->required, environment, control_budget);
 			REQUIRE(candidate);
 			REQUIRE(candidate->pricing);
 			auto child = make_shared_ptr<CostContext>(*plan->children[0]);

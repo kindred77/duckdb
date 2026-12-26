@@ -206,7 +206,7 @@ private:
 					    DistinctCount(profile.distinct, DistinctCountSource::CARDINALITY);
 					view.relation.columns[0].current_domain = view.relation.columns[0].total_domain;
 					auto current = make_shared_ptr<const NativeStatisticsSnapshot>(
-					    owner.key.statistics, owner.key.group, view, budget, owner.statistics->group_version,
+					    owner.key->statistics, owner.key->group, view, budget, owner.statistics->group_version,
 					    owner.statistics->dependencies);
 					PlanStatistics pair {current, owner.baseline_statistics};
 					auto refined = owner;
@@ -500,7 +500,7 @@ TEST_CASE("CBO physical handles expose the selected relational operators", "[cbo
 			REQUIRE(handle.ChildGroups().empty());
 		} else {
 			REQUIRE(handle.ChildGroups().size() == 1);
-			REQUIRE(handle.ChildGroups()[0] == winner->children[0]->key.group);
+			REQUIRE(handle.ChildGroups()[0] == winner->children[0]->key->group);
 			REQUIRE(&handle.SelectedChild(0) == winner->children[0].get());
 			winner = winner->children[0];
 		}
@@ -747,18 +747,20 @@ TEST_CASE("CBO interleaved enforcer requests retain separate progress on the sam
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession session(*con.context, memo, statistics);
-	CostContext plans[2];
+	vector<CostContext> plans;
 	RequestCursor cursors[2];
 	bool done[2] = {false, false};
 	for (idx_t i = 0; i < 2; i++) {
-		auto &plan = plans[i];
-		plan.key.group = group;
-		plan.key.required.columns = session.GetOutputColumns(group, budget);
-		plan.key.required.order = WideSortOrder();
+		auto request = make_shared_ptr<OptimizationContextKey>();
+		request->group = group;
+		request->required.columns = session.GetOutputColumns(group, budget);
+		request->required.order = WideSortOrder();
 		if (i) {
-			plan.key.required.order.keys.pop_back();
+			request->required.order.keys.pop_back();
 		}
-		plan.properties.columns = plan.key.required.columns;
+		plans.emplace_back(std::move(request));
+		auto &plan = plans.back();
+		plan.properties.columns = plan.key->required.columns;
 		plan.properties.distribution.type = DistributionType::SINGLE;
 		plan.properties.distribution.placements = {0};
 	}
@@ -778,7 +780,7 @@ TEST_CASE("CBO interleaved enforcer requests retain separate progress on the sam
 			REQUIRE_FALSE(cursors[i].Suspended());
 			REQUIRE(round > 0);
 			REQUIRE(batch.candidates.size() == 1);
-			CHECK(session.GetParameters(batch.candidates.front()).enforced_order == plans[i].key.required.order);
+			CHECK(session.GetParameters(batch.candidates.front()).enforced_order == plans[i].key->required.order);
 			done[i] = true;
 		}
 	}
@@ -800,14 +802,15 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	PhysicalSearchSession provider(*con.context, memo, statistics);
-	CostContext selected;
-	selected.key.group = group;
-	auto &required = selected.key.required;
+	auto request = make_shared_ptr<OptimizationContextKey>();
+	request->group = group;
+	auto &required = request->required;
 	required.columns = provider.GetOutputColumns(group, budget);
+	required.order = WideSortOrder();
+	CostContext selected(std::move(request));
 	selected.properties.columns = required.columns;
 	selected.properties.distribution.type = DistributionType::SINGLE;
 	selected.properties.distribution.placements = {0};
-	required.order = WideSortOrder();
 	PhysicalSearchSession benchmark(*con.context, memo, statistics);
 	auto start = budget.GetConsumedWork();
 	auto reference = benchmark.GetEnforcers(selected, budget);
@@ -827,7 +830,7 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	REQUIRE(entry);
 	RequestCursor preparation;
 	auto prepare = [&]() {
-		return physical ? provider.PrepareCandidate(entry->expression, required, selected.key.environment, budget,
+		return physical ? provider.PrepareCandidate(entry->expression, required, selected.key->environment, budget,
 		                                            preparation)
 		                : provider.GetEnforcers(selected, budget, preparation);
 	};
@@ -855,7 +858,7 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	CHECK(candidate.cost.sort_payload_bytes == expected.cost.sort_payload_bytes);
 	CHECK(candidate.cost.extra_cpu_work == expected.cost.extra_cpu_work);
 	CHECK(candidate.properties->Derive(required, {}).order == required.order);
-	CHECK(candidate.RequestChild(statistics, 0, selected.key, {}).required.order.keys.empty());
+	CHECK(candidate.RequestChild(statistics, 0, *selected.key, {}).required.order.keys.empty());
 	auto &recipe = provider.GetParameters(candidate);
 	CHECK(recipe.enforced_order == required.order);
 	auto &keys = *recipe.EnforcedKeys();
@@ -874,17 +877,16 @@ TEST_CASE("CBO sort enforcers resume wide collated orders across discovery and p
 	auto refined = make_shared_ptr<const NativeStatisticsSnapshot>(snapshot->version, group, view, budget,
 	                                                               snapshot->group_version, snapshot->dependencies);
 	REQUIRE(recipe.estimated_cardinality != refined->GetCardinalityForPlan());
-	auto child = make_shared_ptr<CostContext>();
+	auto child = make_shared_ptr<CostContext>(selected.key);
 	child->statistics = refined;
 	child->baseline_statistics = snapshot;
 	child->properties = selected.properties;
 	REQUIRE_THROWS_MATCHES(child->SelectedRelation(), std::exception,
 	                       ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("selected executable child")));
 	child->state = CostContextState::COSTED;
-	CostContext owner;
+	CostContext owner(selected.key);
 	owner.id = CostContextId(1);
 	owner.state = CostContextState::COSTING;
-	owner.key = selected.key;
 	owner.expression = candidate.expression;
 	owner.children = {child};
 	owner.statistics = refined;
@@ -1457,10 +1459,10 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 					CHECK(definition->PreservesOrder());
 					CHECK(definition->PreservesPartitions());
 					RequiredProperties request;
-					definition->RequireInput(0, record->key.required, request);
+					definition->RequireInput(0, record->key->required, request);
 					CHECK(request.filter_scan_input);
 					REQUIRE(record->children.size() == 1);
-					CHECK(record->children[0]->key.required.filter_scan_input);
+					CHECK(record->children[0]->key->required.filter_scan_input);
 					REQUIRE(NativeParameters(record->parameters)->GetProgram<TableScanPlan>());
 					found++;
 				}
@@ -2664,7 +2666,7 @@ private:
 					REQUIRE_FALSE(selected[1 - child]);
 				} else {
 					REQUIRE(selected[first]);
-					CHECK(selected[first]->key.group == groups[first]);
+					CHECK(selected[first]->key->group == groups[first]);
 					REQUIRE(selected[first]->statistics);
 					REQUIRE(selected[first]->baseline_statistics);
 				}
@@ -2707,8 +2709,8 @@ TEST_CASE("CBO native Join requests use build-first optimization and physical ch
 	REQUIRE(result.best);
 	REQUIRE(result.best->IsExecutable());
 	REQUIRE(result.best->children.size() == 2);
-	CHECK(result.best->children[0]->key.group == children[0]);
-	CHECK(result.best->children[1]->key.group == children[1]);
+	CHECK(result.best->children[0]->key->group == children[0]);
+	CHECK(result.best->children[1]->key->group == children[1]);
 	CHECK(provider.seed_hash > 0);
 	CHECK((provider.optional_hash > 0) == (limit > 0));
 	CHECK((provider.optional_nested > 0) == (limit > 0));
@@ -2771,7 +2773,7 @@ TEST_CASE("CBO native sort recipes enforce order without claiming rewind or remo
 	REQUIRE(recipe.implementation == NativePhysicalImplementation::ORDER);
 	REQUIRE_FALSE(result.best->properties.rewindability.replay);
 	REQUIRE(result.best->children.size() == 1);
-	REQUIRE(result.best->children[0]->key.required.order.keys.empty());
+	REQUIRE(result.best->children[0]->key->required.order.keys.empty());
 	SearchEnvironment remote;
 	remote.topology.hosts = 2;
 	REQUIRE_FALSE(FirstSeedForTest(provider, group, required, remote, budget));
@@ -4285,7 +4287,7 @@ TEST_CASE("Partitioned aggregate eligibility follows prepared native function me
 	auto selected = engine.Optimize(root, required);
 	REQUIRE(selected.best);
 	const auto &context = engine.GetOptimizationContext(OptimizationContextId(0));
-	REQUIRE(context.key.group == root);
+	REQUIRE(context.key->group == root);
 	shared_ptr<const CostContext> partitioned;
 	for (const auto &record : context.cost_contexts) {
 		if (record->IsExecutable() &&
@@ -4632,7 +4634,7 @@ TEST_CASE("CBO selected hash layouts release transaction partitions across stops
 	auto result = engine.Optimize(group, required);
 	REQUIRE(result.best);
 	auto &owner = *result.best;
-	auto candidate = FirstSeedForTest(provider, group, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, group, required, owner.key->environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	auto reset = [&]() {
@@ -4692,7 +4694,7 @@ TEST_CASE("CBO selected hash layouts release transaction partitions across stops
 	CHECK(resumed->cost.aggregate_memory_bytes == serial->cost.aggregate_memory_bytes);
 	CHECK(resumed->cost.group_state_bytes == serial->cost.group_state_bytes);
 	const auto cost =
-	    NativeCostModel().Estimate(resumed->cost, owner.key.environment.resources, {owner.children[0]->cost});
+	    NativeCostModel().Estimate(resumed->cost, owner.key->environment.resources, {owner.children[0]->cost});
 	CHECK(cost.total == owner.cost.total);
 	CHECK(cost.startup == owner.cost.startup);
 	CHECK(cost.peak_memory_bytes == owner.cost.peak_memory_bytes);
@@ -4738,7 +4740,7 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 	REQUIRE(result.best);
 	auto &owner = *result.best;
 	REQUIRE(owner.input.operation == CostOperation::UNGROUPED_AGGREGATE);
-	auto candidate = FirstSeedForTest(provider, group, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, group, required, owner.key->environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	metadata->rows.clear();
@@ -4756,7 +4758,7 @@ TEST_CASE("CBO ungrouped cost resumes repeated arguments and inline filters with
 	REQUIRE(serial->cost.aggregate_state_work);
 	CHECK(resumed.cost.aggregate_state_work->update_rows == serial->cost.aggregate_state_work->update_rows);
 	const auto cost =
-	    NativeCostModel().Estimate(resumed.cost, owner.key.environment.resources, {owner.children[0]->cost});
+	    NativeCostModel().Estimate(resumed.cost, owner.key->environment.resources, {owner.children[0]->cost});
 	CHECK(cost.total == owner.cost.total);
 	con.context->GetContext().GetRegisteredState().Remove("cbo-window-rows");
 	con.Rollback();
@@ -4951,7 +4953,7 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	REQUIRE(result.best);
 	const auto &owner = *result.best;
 	REQUIRE(owner.input.cte_delivery.direct == 2);
-	auto candidate = FirstSeedForTest(provider, root, required, owner.key.environment, budget);
+	auto candidate = FirstSeedForTest(provider, root, required, owner.key->environment, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	const auto start = budget.GetConsumedWork();
@@ -4962,7 +4964,7 @@ TEST_CASE("CBO direct CTE delivery resumes across both selected aggregate branch
 	auto resumed = ResumeSelectedFinalization(*candidate, owner, budget, total, *serial);
 	CHECK(resumed.cost.cte_delivery.direct == 2);
 	CHECK(serial->cost.cte_delivery.direct == 2);
-	const auto cost = NativeCostModel().Estimate(resumed.cost, owner.key.environment.resources,
+	const auto cost = NativeCostModel().Estimate(resumed.cost, owner.key->environment.resources,
 	                                             {owner.children[0]->cost, owner.children[1]->cost});
 	CHECK(cost.total == owner.cost.total);
 	CHECK(cost.write_bytes == owner.children[0]->cost.write_bytes + owner.children[1]->cost.write_bytes);
@@ -5023,7 +5025,7 @@ TEST_CASE("CBO Window finalization resumes scalar frames, volatile keys and shar
 		window = window->children[0];
 	}
 	auto candidate =
-	    FirstSeedForTest(provider, window->key.group, window->key.required, window->key.environment, budget);
+	    FirstSeedForTest(provider, window->key->group, window->key->required, window->key->environment, budget);
 	REQUIRE(candidate);
 	const auto &definition = memo.GetPhysicalExpression(window->physical_expression).op;
 	REQUIRE(definition);
@@ -5092,8 +5094,8 @@ TEST_CASE("CBO fixed Window recipes preserve widest partition proofs with real s
 				REQUIRE(recipe.GetProgram<NativeWindowRecipe>());
 				auto program = recipe.GetProgram<NativeWindowRecipe>()->Copy();
 				SearchBudget control(*con.context, 100000);
-				auto candidate = FirstSeedForTest(provider, selected->key.group, selected->key.required,
-				                                  selected->key.environment, control);
+				auto candidate = FirstSeedForTest(provider, selected->key->group, selected->key->required,
+				                                  selected->key->environment, control);
 				REQUIRE(candidate);
 				REQUIRE(candidate->pricing);
 				checks->requests.clear();
@@ -5253,7 +5255,7 @@ TEST_CASE("CBO source-partitioned Window prices the native sort key on each inpu
 		const auto work = window->input.window_stages[0].extra_cpu_work;
 		SearchBudget control(*con.context, 100000);
 		auto candidate =
-		    FirstSeedForTest(provider, window->key.group, window->key.required, window->key.environment, control);
+		    FirstSeedForTest(provider, window->key->group, window->key->required, window->key->environment, control);
 		REQUIRE(candidate);
 		REQUIRE(candidate->pricing);
 		const auto start = control.GetConsumedWork();
@@ -5658,21 +5660,27 @@ TEST_CASE("Selected native source metadata matches physical source order and bat
 					}
 				}
 				auto foreign = *result.best;
-				foreign.key.implementations = 0;
+				auto foreign_key = make_shared_ptr<OptimizationContextKey>(*foreign.key);
+				foreign_key->implementations = 0;
+				foreign.key = std::move(foreign_key);
 				REQUIRE(provider.GetVersion() != 0);
 				REQUIRE_THROWS_MATCHES(
 				    provider.GetSourceCapabilities(foreign, budget), std::exception,
 				    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native source selection")));
 				foreign = *result.best;
-				foreign.key.statistics = StatisticsVersion();
-				REQUIRE_FALSE(foreign.key.statistics == provider.GetStatisticsVersion());
+				auto stale_key = make_shared_ptr<OptimizationContextKey>(*foreign.key);
+				stale_key->statistics = StatisticsVersion();
+				foreign.key = std::move(stale_key);
+				REQUIRE_FALSE(foreign.key->statistics == provider.GetStatisticsVersion());
 				REQUIRE_THROWS_MATCHES(
 				    provider.GetSourceCapabilities(foreign, budget), std::exception,
 				    ExceptionMatches(ExceptionType::INTERNAL, Catch::Contains("Stale native source selection")));
 				if (!result.best->children.empty()) {
 					foreign = *result.best;
 					auto child = make_shared_ptr<CostContext>(*foreign.children[0]);
-					child->key.implementations = 0;
+					auto child_key = make_shared_ptr<OptimizationContextKey>(*child->key);
+					child_key->implementations = 0;
+					child->key = std::move(child_key);
 					foreign.children[0] = child;
 					REQUIRE_THROWS_MATCHES(
 					    provider.GetSourceCapabilities(foreign, budget), std::exception,
@@ -8101,15 +8109,15 @@ TEST_CASE("SYSTEM row sampling can stream the same batch capable input under a s
 						REQUIRE(program.limit_mode == NativeSampleLimitMode::STREAMING_ORDERED);
 						REQUIRE(node->children[0]->properties.native_source_batch_index);
 						REQUIRE(*node->children[0]->properties.native_source_batch_index);
-						REQUIRE(node->children[0]->key.environment.resources.max_threads == 1);
+						REQUIRE(node->children[0]->key->environment.resources.max_threads == 1);
 						REQUIRE(provider.GetParameters(*node->children[0]).implementation ==
 						        NativePhysicalImplementation::TABLE_SCAN);
 						RequiredProperties batch_required;
-						batch_required.columns = provider.GetOutputColumns(node->key.group, budget);
+						batch_required.columns = provider.GetOutputColumns(node->key->group, budget);
 						batch_required.native_source_batch_index = false;
 						auto roomy = environment;
 						roomy.resources.memory_limit_bytes = 64 * 1024 * 1024;
-						auto batch = engine.Optimize(node->key.group, batch_required, roomy);
+						auto batch = engine.Optimize(node->key->group, batch_required, roomy);
 						REQUIRE(batch.best);
 						const auto &batch_definition = memo.GetPhysicalExpression(batch.best->physical_expression).op;
 						REQUIRE(batch_definition);
@@ -8915,7 +8923,7 @@ TEST_CASE("Native scaled cross product statistics stay intact at finite cost bou
 			REQUIRE(input.local_rows == input.global_rows);
 		}
 		for (const auto &snapshot : scaled) {
-			if (snapshot->group == plan->key.group) {
+			if (snapshot->group == plan->key->group) {
 				saturated++;
 				REQUIRE(
 				    plan->statistics->GetCardinalityForCost().HasSameRepresentation(snapshot->GetCardinalityForCost()));
@@ -8945,11 +8953,11 @@ public:
 		CHECK(selected.state == CostContextState::COSTING);
 		REQUIRE(selected.statistics);
 		REQUIRE(selected.baseline_statistics);
-		CHECK_FALSE(selected.properties.Satisfies(selected.key.required, selected.key.environment.topology));
+		CHECK_FALSE(selected.properties.Satisfies(selected.key->required, selected.key->environment.topology));
 		for (const auto &child : selected.children) {
 			CHECK(child->IsExecutable());
 		}
-		for (auto id : memo.GetGroupExpressions(selected.key.group)) {
+		for (auto id : memo.GetGroupExpressions(selected.key->group)) {
 			seed_metadata |= !memo.IsLogicalExpression(id) && memo.GetPhysicalExpression(id).enforcer;
 		}
 		return PhysicalSearchSession::GetEnforcers(selected, budget, cursor);
@@ -9123,7 +9131,7 @@ TEST_CASE("Native generic finalizers retain selected statistics across supported
 				CHECK(plan->input.inputs[1].global_rows == (shape == 7 ? 2 : 5));
 			}
 			auto candidate =
-			    FirstSeedForTest(provider, plan->key.group, plan->key.required, plan->key.environment, budget);
+			    FirstSeedForTest(provider, plan->key->group, plan->key->required, plan->key->environment, budget);
 			REQUIRE(candidate);
 			REQUIRE(candidate->pricing);
 			for (const auto baseline : {false, true}) {
@@ -9465,8 +9473,8 @@ TEST_CASE("Native Window costs and recipes consume the selected statistics pair"
 			};
 			check_rows(plan->input);
 			SearchBudget control_budget(*con.context, 100000);
-			auto candidate =
-			    FirstSeedForTest(provider, plan->key.group, plan->key.required, plan->key.environment, control_budget);
+			auto candidate = FirstSeedForTest(provider, plan->key->group, plan->key->required, plan->key->environment,
+			                                  control_budget);
 			REQUIRE(candidate);
 			REQUIRE(candidate->pricing);
 			auto child = make_shared_ptr<CostContext>(*plan->children[0]);
@@ -9714,7 +9722,7 @@ TEST_CASE("Native aggregate recipes retain selected column metadata at equal car
 			view.columns[0].statistics = column;
 			view.relation.columns[0].base_stats = column;
 			view.relation.columns[0].value_bounds = column;
-			child->statistics = statistics.CreateSnapshot(child->key.group, view, budget);
+			child->statistics = statistics.CreateSnapshot(child->key->group, view, budget);
 			auto owner = *selected.best;
 			owner.children = {child};
 			owner.statistics = statistics.GetPlanStatisticsSnapshot(expression, group, {child->statistics});
@@ -9957,9 +9965,8 @@ TEST_CASE("Native perfect aggregate eligibility follows selected child statistic
 		}
 		perfect += implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
 		for (auto &child : children) {
-			CostContext owner;
+			CostContext owner(result.best->key);
 			owner.state = CostContextState::COSTING;
-			owner.key = result.best->key;
 			owner.expression = candidate.expression;
 			owner.derive_plan_statistics = true;
 			owner.children = {child};
@@ -10087,9 +10094,9 @@ TEST_CASE("Native set operation search matches the selected statistics cross pro
 	idx_t checked = 0;
 	for (auto &l : left) {
 		for (auto &r : right) {
-			CostContext owner;
+			CostContext owner(result.best->key);
 			owner.state = CostContextState::COSTING;
-			owner.key = result.best->key;
+
 			owner.expression = candidate->expression;
 			owner.derive_plan_statistics = true;
 			owner.children = {l, r};
@@ -10264,7 +10271,7 @@ TEST_CASE("Native selected aggregate metadata failures publish no executable par
 		                    Catch::Contains(interrupt ? "Interrupted!" : "native aggregate selected metadata failure"));
 		CHECK(state->selected_callbacks == 2);
 		const auto &context = engine.GetOptimizationContext(OptimizationContextId(0));
-		CHECK(context.key.group == root);
+		CHECK(context.key->group == root);
 		CHECK(context.cost_contexts.empty());
 		CHECK_FALSE(context.best);
 		CHECK_FALSE(context.seed_plan);
@@ -10854,7 +10861,7 @@ TEST_CASE("Limited distinct charges direct keys by batch and hashes every consum
 		REQUIRE(chosen->children.size() == 1);
 		chosen = chosen->children[0];
 	}
-	REQUIRE(chosen->key.required.distinct_limit == optional_idx(limit));
+	REQUIRE(chosen->key->required.distinct_limit == optional_idx(limit));
 	bool found_hash = false;
 	bool found = false;
 	for (auto &alternative : engine.GetOptimizationContext(chosen->context).cost_contexts) {
@@ -10946,7 +10953,7 @@ TEST_CASE("CBO limited distinct prices selected complete input and validates its
 	// Inspect the refined pair before canonical group statistics can hide duplicate snapshots.
 	SearchBudget control(*con.context, 100000);
 	auto candidate =
-	    FirstSeedForTest(provider, limited->key.group, limited->key.required, limited->key.environment, control);
+	    FirstSeedForTest(provider, limited->key->group, limited->key->required, limited->key->environment, control);
 	REQUIRE(candidate);
 	REQUIRE(candidate->cost.operation == CostOperation::LIMITED_DISTINCT);
 	REQUIRE(candidate->pricing);

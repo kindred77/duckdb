@@ -610,7 +610,7 @@ public:
 	}
 	bool Apply(const SelectedCostInputs &task, CostInput &) override {
 		const auto &selected = task.owner.children;
-		const auto &required = task.owner.key.required;
+		const auto &required = task.owner.key->required;
 		const auto &environment = task.environment;
 		auto &work = task.work;
 		const auto expression = task.owner.expression;

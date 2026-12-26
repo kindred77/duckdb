@@ -167,8 +167,8 @@ public:
 	}
 	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
 	                                  optional_ptr<RequestCursor> cursor = nullptr) override {
-		auto group = selected.key.group;
-		auto &required = selected.key.required;
+		auto group = selected.key->group;
+		auto &required = selected.key->required;
 		SearchCandidateBatch result;
 		for (auto &candidate : candidates) {
 			if (!candidate.enforcer || required.order.keys.empty() ||
@@ -309,7 +309,7 @@ TEST_CASE("CBO validates fixed contexts before accepting either seed or optional
 		}
 		bool ValidContext(const CostContext &ctx) const override {
 			return ctx.statistics && ctx.baseline_statistics && ctx.properties.columns.size() == 1 &&
-			       ctx.key.environment.correlation == 17;
+			       ctx.key->environment.correlation == 17;
 		}
 		bool AllowsEnforcement(const RequiredProperties &, const DerivedProperties &) const override {
 			return false;
@@ -399,7 +399,7 @@ TEST_CASE("CBO context search fixes complete child requests and selected impleme
 	REQUIRE(result.best->cost.total == 7);
 	REQUIRE(result.best->children.size() == 1);
 	REQUIRE(result.best->children[0]->implementation == ImplementationId(2));
-	REQUIRE(result.best->children[0]->key.required.order.keys.size() == 1);
+	REQUIRE(result.best->children[0]->key->required.order.keys.size() == 1);
 	REQUIRE(budget.GetConsumedWork(SearchWork::DEPENDENCY) > 0);
 	auto any_child = engine.Optimize(child, FrameworkRequest());
 	REQUIRE(any_child.best->implementation == ImplementationId(1));
@@ -424,6 +424,7 @@ TEST_CASE("CBO context cache isolates environments and invalidates new candidate
 	auto initial = engine.Optimize(root, FrameworkRequest());
 	auto calls = provider.enumerations;
 	auto cached = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(initial.best->key == engine.GetOptimizationContext(initial.best->context).key);
 	REQUIRE(cached.best == initial.best);
 	REQUIRE(provider.enumerations == calls);
 	SearchEnvironment environment;
@@ -441,12 +442,14 @@ TEST_CASE("CBO context cache isolates environments and invalidates new candidate
 	auto updated = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(updated.best->implementation == ImplementationId(2));
 	REQUIRE(initial.best->cost.total == 2);
-	REQUIRE_FALSE(updated.best->key.implementations == initial.best->key.implementations);
+	REQUIRE(initial.best->key != updated.best->key);
+	REQUIRE(initial.best->key->required == FrameworkRequest());
+	REQUIRE_FALSE(updated.best->key->implementations == initial.best->key->implementations);
 	auto alias = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(2)));
 	memo.MergeGroups(root, alias);
 	auto merged = engine.Optimize(alias, FrameworkRequest());
-	REQUIRE(merged.best->key.group == memo.ResolveGroup(root));
-	REQUIRE_FALSE(merged.best->key.statistics == updated.best->key.statistics);
+	REQUIRE(merged.best->key->group == memo.ResolveGroup(root));
+	REQUIRE_FALSE(merged.best->key->statistics == updated.best->key->statistics);
 	con.Rollback();
 }
 
@@ -509,7 +512,7 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 		for (const auto &record : context.cost_contexts) {
 			const auto id = record->implementation.index;
 			REQUIRE(record->children.empty());
-			const auto full = NativeCostModel().Estimate(record->input, context.key.environment.resources, {});
+			const auto full = NativeCostModel().Estimate(record->input, context.key->environment.resources, {});
 			REQUIRE(full.feasible);
 			REQUIRE(full.total == expected.at(id));
 			prices.emplace_back(id, full.total);
@@ -518,7 +521,7 @@ TEST_CASE("CBO pruning matches hand-enumerated framework costs and deterministic
 				continue;
 			}
 			skipped++;
-			const auto lower = NativeCostModel().GetLowerBound(record->input, context.key.environment.resources);
+			const auto lower = NativeCostModel().GetLowerBound(record->input, context.key->environment.resources);
 			CHECK(record->cost.total == lower.total);
 			CHECK(lower.total <= full.total);
 			CHECK(lower.peak_memory_bytes <= full.peak_memory_bytes);
@@ -1063,8 +1066,8 @@ TEST_CASE("CBO fixed child environments isolate correlation and repeated executi
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best->cost.total == 8);
 	REQUIRE(result.best->cost.executions == 2);
-	REQUIRE(result.best->children[0]->key.environment.correlation == 17);
-	REQUIRE(result.best->children[0]->key.environment.executions == 3);
+	REQUIRE(result.best->children[0]->key->environment.correlation == 17);
+	REQUIRE(result.best->children[0]->key->environment.executions == 3);
 	REQUIRE(result.best->children[0]->cost.total == 6);
 	auto independent = engine.Optimize(child, FrameworkRequest(), environment);
 	REQUIRE(independent.best->cost.total == 4);
@@ -1164,7 +1167,7 @@ TEST_CASE("CBO context search normalizes aliased output slots before matching or
 	auto result = engine.Optimize(alias, request);
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best->implementation == ImplementationId(2));
-	REQUIRE(result.best->key.required.order.keys[0].slot == 1);
+	REQUIRE(result.best->key->required.order.keys[0].slot == 1);
 	const auto contexts = engine.GetContextCount();
 	const auto enumerations = provider.enumerations;
 	request.order.keys[0].slot = 1;
@@ -1291,7 +1294,7 @@ TEST_CASE("CBO registered order enforcement is selected with a fixed Any child",
 	REQUIRE(result.best->implementation == ImplementationId(3));
 	REQUIRE(result.best->cost.total == 12);
 	REQUIRE(result.best->children[0]->implementation == ImplementationId(1));
-	REQUIRE(result.best->children[0]->key.required.order.keys.empty());
+	REQUIRE(result.best->children[0]->key->required.order.keys.empty());
 	con.Rollback();
 }
 
@@ -2147,7 +2150,7 @@ TEST_CASE("CBO physical template identity is independent of finalized recipe and
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(expression, 7, 1);
 	candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
-		const auto &context_key = cost_context.key;
+		const auto &context_key = *cost_context.key;
 		const auto &environment = context_key.environment;
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(environment.executions == 1 ? 100 : 101);
@@ -2201,15 +2204,15 @@ TEST_CASE("CBO search stages isolate root and child optimization contexts", "[cb
 	REQUIRE(first.best);
 	REQUIRE(next.best);
 	REQUIRE(first.best->context != next.best->context);
-	REQUIRE(next.best->key.stage == SearchStageId(1));
-	REQUIRE(next.best->children[0]->key.stage == SearchStageId(1));
+	REQUIRE(next.best->key->stage == SearchStageId(1));
+	REQUIRE(next.best->children[0]->key->stage == SearchStageId(1));
 	REQUIRE(first.best->children[0]->context != next.best->children[0]->context);
 	auto calls = provider.enumerations;
 	auto cached = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(1));
 	REQUIRE(cached.best == next.best);
 	REQUIRE(provider.enumerations == calls);
 	REQUIRE(engine.GetOptimizationContext(first.best->context).state == OptimizationContextState::OPTIMIZED);
-	REQUIRE(engine.GetOptimizationContext(next.best->context).key.stage == SearchStageId(1));
+	REQUIRE(engine.GetOptimizationContext(next.best->context).key->stage == SearchStageId(1));
 	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId()));
 	con.Rollback();
 }
@@ -2447,8 +2450,8 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 		auto next = engine.Optimize(other, FrameworkRequest());
 		REQUIRE(next.best);
 		REQUIRE(next.best != first.best);
-		REQUIRE(next.best->key.statistics == statistics.GetVersion());
-		REQUIRE_FALSE(first.best->key.statistics == next.best->key.statistics);
+		REQUIRE(next.best->key->statistics == statistics.GetVersion());
+		REQUIRE_FALSE(first.best->key->statistics == next.best->key->statistics);
 		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
 		for (auto kind : {SearchTaskType::MAIN, SearchTaskType::EXPLORE_GROUP}) {
 			idx_t completed = 0;
@@ -2457,7 +2460,7 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 			}
 			REQUIRE(completed == 2);
 		}
-		REQUIRE(next.best->key.group == memo.ResolveGroup(root));
+		REQUIRE(next.best->key->group == memo.ResolveGroup(root));
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		REQUIRE(memo.GetOptimizationContextCount(other) == 1);
 	}
@@ -2563,7 +2566,7 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 	leaf.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
 		FinalizedCandidate result;
 		result.implementation = leaf.implementation;
-		result.properties = leaf.properties->Derive(plan.key.required, {});
+		result.properties = leaf.properties->Derive(plan.key->required, {});
 		result.cost = leaf.cost;
 		result.statistics = PlanStatistics {current, baseline};
 		return optional<FinalizedCandidate>(std::move(result));
@@ -2577,7 +2580,7 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 	parent.pricing = cbo::MakeFixturePrice([&, parent](const CostContext &plan, SearchBudget &, bool initial) {
 		FinalizedCandidate result;
 		result.implementation = plan.implementation;
-		result.properties = parent.properties->Derive(plan.key.required, {});
+		result.properties = parent.properties->Derive(plan.key->required, {});
 		result.cost = parent.cost;
 		REQUIRE(plan.statistics);
 		REQUIRE(plan.baseline_statistics);
@@ -2648,7 +2651,7 @@ TEST_CASE("CBO input current baseline and CTE identity reach actual finalization
 	FrameworkProvider provider(memo);
 	auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 999);
 	candidate.pricing = cbo::MakeFixturePrice([](const CostContext &cost_context, SearchBudget &, bool) {
-		const auto &key = cost_context.key;
+		const auto &key = *cost_context.key;
 		FinalizedCandidate result;
 		result.implementation = ImplementationId(1);
 		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -2680,7 +2683,7 @@ TEST_CASE("CBO input current baseline and CTE identity reach actual finalization
 	inputs.cte_statistics[0].cte = TableIndex(8);
 	auto third = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
 	REQUIRE(third.best->context != second.best->context);
-	REQUIRE(first.best->key.inputs.outer_statistics[0].baseline == baseline);
+	REQUIRE(first.best->key->inputs.outer_statistics[0].baseline == baseline);
 	con.Rollback();
 }
 
@@ -2705,9 +2708,9 @@ TEST_CASE("CBO relational statistics requirements differ from physical output re
 	auto first = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
 	REQUIRE(first.best);
 	REQUIRE(first.best->properties.columns.size() == 1);
-	REQUIRE(first.best->key.inputs.relational.statistics_columns.size() == 1);
-	REQUIRE(first.best->key.inputs.relational.statistics_columns[0].slot == 1);
-	REQUIRE(first.best->children[0]->key.inputs.relational.statistics_columns.empty());
+	REQUIRE(first.best->key->inputs.relational.statistics_columns.size() == 1);
+	REQUIRE(first.best->key->inputs.relational.statistics_columns[0].slot == 1);
+	REQUIRE(first.best->children[0]->key->inputs.relational.statistics_columns.empty());
 	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
 	auto second = engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
 	REQUIRE(first.best->context != second.best->context);
@@ -2774,9 +2777,9 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	CHECK(NumericStats::Min(*result.best->baseline_statistics->GetColumns()[0].statistics) == Value::INTEGER(100));
 	CHECK(result.best->OwnsStatistics());
 	REQUIRE(valid.GetContextCount() == 2);
-	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(0)).key.inputs.outer_statistics[0].baseline ==
+	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(0)).key->inputs.outer_statistics[0].baseline ==
 	        inputs.outer_statistics[0].baseline);
-	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(1)).key.inputs.outer_statistics[0].selected ==
+	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(1)).key->inputs.outer_statistics[0].selected ==
 	        inputs.outer_statistics[0].selected);
 
 	inputs.outer_statistics[0] = {frame(10), frame(100), 1};
@@ -2871,7 +2874,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		candidate.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
 			FinalizedCandidate result;
 			result.implementation = implementation;
-			result.properties = derive->Derive(plan.key.required, {});
+			result.properties = derive->Derive(plan.key->required, {});
 			result.cost = input;
 			result.statistics = PlanStatistics {current, baseline};
 			return optional<FinalizedCandidate>(std::move(result));
@@ -2883,7 +2886,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	bool seen_twenty = false;
 	auto following = FrameworkParent(second_expression, 4, {memo.GetChildGroups(second_expression)[0]});
 	following.pricing = cbo::MakeFixturePrice([&](const CostContext &cost_context, SearchBudget &, bool) {
-		const auto &key = cost_context.key;
+		const auto &key = *cost_context.key;
 		REQUIRE(key.inputs.outer_statistics.size() == 1);
 		auto &input = key.inputs.outer_statistics[0];
 		REQUIRE(input.selected);
@@ -2948,7 +2951,7 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	REQUIRE(seen_twenty);
 	REQUIRE(result.best);
 	const auto &context = engine.GetOptimizationContext(result.best->context);
-	const auto &resources = context.key.environment.resources;
+	const auto &resources = context.key->environment.resources;
 	// Price both prefixes independently. Baseline statistics reverse the cheapest continuation.
 	NativeCostModel model;
 	auto price = [&](const SearchCandidate &prefix, double work) {
@@ -2972,10 +2975,10 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 		REQUIRE(cost->children.size() == 2);
 		auto &selected = *cost->children[first];
 		auto &dependent = *cost->children[second];
-		REQUIRE(selected.key.group == groups[first]);
-		REQUIRE(dependent.key.group == groups[second]);
-		REQUIRE(dependent.key.inputs.outer_statistics.size() == 1);
-		auto &input = dependent.key.inputs.outer_statistics[0];
+		REQUIRE(selected.key->group == groups[first]);
+		REQUIRE(dependent.key->group == groups[second]);
+		REQUIRE(dependent.key->inputs.outer_statistics.size() == 1);
+		auto &input = dependent.key->inputs.outer_statistics[0];
 		CHECK(input.selected == selected.statistics);
 		CHECK(input.baseline == selected.baseline_statistics);
 		auto expected = selected.statistics->estimated_rows;
@@ -2998,8 +3001,8 @@ TEST_CASE("CBO child statistics requests follow each selected prefix cost contex
 	CHECK(seed->children[second] == seed_second);
 	CHECK(seed_first->statistics->estimated_rows == 10);
 	CHECK(seed_first->baseline_statistics->estimated_rows == 200);
-	CHECK(seed_second->key.inputs.outer_statistics[0].selected == seed_first->statistics);
-	CHECK(seed_second->key.inputs.outer_statistics[0].baseline == seed_first->baseline_statistics);
+	CHECK(seed_second->key->inputs.outer_statistics[0].selected == seed_first->statistics);
+	CHECK(seed_second->key->inputs.outer_statistics[0].baseline == seed_first->baseline_statistics);
 	con.Rollback();
 }
 
@@ -4079,7 +4082,7 @@ TEST_CASE("CBO prices a late projection against its original tree through single
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 			REQUIRE(result.best);
 			REQUIRE(result.best->IsExecutable());
-			REQUIRE(result.best->key.statistics == statistics.GetVersion());
+			REQUIRE(result.best->key->statistics == statistics.GetVersion());
 			if (result.outcome == SearchOutcome::COMPLETED) {
 				break;
 			}
@@ -4165,7 +4168,7 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto initial = engine.CreateIncumbent(root, required);
 	REQUIRE(initial);
-	auto original_version = initial->key.statistics;
+	auto original_version = initial->key->statistics;
 	const auto before = memo.GetVersion();
 	vector<SearchStage> stages;
 	if (staged) {
@@ -4187,11 +4190,11 @@ TEST_CASE("CBO main job rebinds native root statistics after exploration", "[cbo
 	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 2);
 	REQUIRE(result.best);
 	REQUIRE(result.best->IsExecutable());
-	REQUIRE(result.best->key.statistics == statistics.GetVersion());
-	REQUIRE_FALSE(result.best->key.statistics == original_version);
-	REQUIRE(initial->key.statistics == original_version);
-	REQUIRE(result.best->statistics->version == result.best->key.statistics);
-	REQUIRE(result.best->baseline_statistics->version == result.best->key.statistics);
+	REQUIRE(result.best->key->statistics == statistics.GetVersion());
+	REQUIRE_FALSE(result.best->key->statistics == original_version);
+	REQUIRE(initial->key->statistics == original_version);
+	REQUIRE(result.best->statistics->version == result.best->key->statistics);
+	REQUIRE(result.best->baseline_statistics->version == result.best->key->statistics);
 	if (!exhaust) {
 		REQUIRE(engine.GetMemoState(root) >= MemoState::IMPLEMENTED);
 		const auto representative = memo.GetRepresentativeExpressionId(root);
@@ -4404,13 +4407,13 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 	auto selected = engine.OptimizeStages(root, required, {{SearchStageId(0)}, {SearchStageId(1)}});
 	REQUIRE(selected.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(selected.best);
-	REQUIRE(selected.best->key.statistics == statistics.GetVersion());
+	REQUIRE(selected.best->key->statistics == statistics.GetVersion());
 	const auto &stages = engine.GetStageResults();
 	REQUIRE(stages.size() == 2);
 	auto first = stages[0].result.best;
 	REQUIRE(first);
 	if (late) {
-		REQUIRE_FALSE(first->key.statistics == statistics.GetVersion());
+		REQUIRE_FALSE(first->key->statistics == statistics.GetVersion());
 		REQUIRE(selected.best == stages[1].result.best);
 		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, *first, provider, budget),
 		                    Catch::Contains("provider"));
@@ -4421,7 +4424,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		CHECK(NativeBinding(*earlier).implementation == NativePhysicalImplementation::CROSS_PRODUCT);
 	}
 	auto winner = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected.best, provider, budget);
-	CHECK(winner->source_stage == selected.best->key.stage.index);
+	CHECK(winner->source_stage == selected.best->key->stage.index);
 	CHECK(winner->source_cost_context == selected.best->id.index);
 	for (const auto &stage_result : stages) {
 		auto stage = stage_result.stage.index;
@@ -4434,13 +4437,13 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		while (!pending.empty()) {
 			auto plan = pending.back();
 			pending.pop_back();
-			REQUIRE(plan->key.stage == SearchStageId(stage));
-			REQUIRE(plan->key.statistics == result.best->key.statistics);
+			REQUIRE(plan->key->stage == SearchStageId(stage));
+			REQUIRE(plan->key->statistics == result.best->key->statistics);
 			if (!late || stage == 1) {
-				REQUIRE(plan->key.statistics == statistics.GetVersion());
+				REQUIRE(plan->key->statistics == statistics.GetVersion());
 				REQUIRE(engine.GetOptimizationContext(plan->context).key == plan->key);
 			}
-			reused_id |= plan->context == initial->context && plan->key.group != memo.ResolveGroup(root);
+			reused_id |= plan->context == initial->context && plan->key->group != memo.ResolveGroup(root);
 			for (auto &child : plan->children) {
 				pending.push_back(child);
 			}
@@ -4448,7 +4451,7 @@ TEST_CASE("CBO root task identity survives context ID reuse across native stages
 		if (stage == (late ? 1 : 0)) {
 			REQUIRE(reused_id);
 		}
-		REQUIRE(first->key.stage == SearchStageId(0));
+		REQUIRE(first->key->stage == SearchStageId(0));
 		bool root_created = false;
 		bool root_completed = false;
 		for (auto &event : engine.GetJobEvents()) {
@@ -4487,8 +4490,8 @@ TEST_CASE("CBO engine owns stage scheduling and records independent results", "[
 	REQUIRE(stages[1].result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(stages[0].result.best);
 	REQUIRE(stages[1].result.best);
-	REQUIRE(stages[0].result.best->key.stage == SearchStageId(4));
-	REQUIRE(stages[1].result.best->key.stage == SearchStageId(7));
+	REQUIRE(stages[0].result.best->key->stage == SearchStageId(4));
+	REQUIRE(stages[1].result.best->key->stage == SearchStageId(7));
 	REQUIRE(stages[0].result.best->context != stages[1].result.best->context);
 	for (auto stage : {idx_t(4), idx_t(7)}) {
 		bool created = false;
@@ -4527,9 +4530,9 @@ TEST_CASE("CBO stage budget stop retains a compatible earlier winner", "[cbo][cb
 	REQUIRE(result.outcome == SearchOutcome::BUDGET_WITH_PLAN);
 	REQUIRE(result.best);
 	REQUIRE(result.best->IsExecutable());
-	REQUIRE(result.best->key.stage == SearchStageId(0));
-	REQUIRE(result.best->key.statistics == statistics.GetVersion());
-	REQUIRE(result.best->key.implementations == provider.GetVersion());
+	REQUIRE(result.best->key->stage == SearchStageId(0));
+	REQUIRE(result.best->key->statistics == statistics.GetVersion());
+	REQUIRE(result.best->key->implementations == provider.GetVersion());
 	const auto &stages = engine.GetStageResults();
 	REQUIRE(stages.size() == 2);
 	REQUIRE(stages[0].result.outcome == SearchOutcome::COMPLETED);
@@ -4591,7 +4594,7 @@ TEST_CASE("CBO engine freezes the accepted stage sequence before callbacks", "[c
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(engine.GetStageResults().size() == 2);
 	REQUIRE(engine.GetStageResults()[1].stage == SearchStageId(7));
-	REQUIRE(engine.GetStageResults()[1].result.best->key.stage == SearchStageId(7));
+	REQUIRE(engine.GetStageResults()[1].result.best->key->stage == SearchStageId(7));
 	con.Rollback();
 }
 
@@ -4731,7 +4734,7 @@ private:
 					REQUIRE_FALSE(selected[1 - first]);
 				} else {
 					REQUIRE(selected[first]);
-					CHECK(selected[first]->key.group == groups[first]);
+					CHECK(selected[first]->key->group == groups[first]);
 					REQUIRE(selected[first]->statistics);
 					REQUIRE(selected[first]->baseline_statistics);
 					if (cancel_initial && *cancel_initial == initial) {
@@ -4824,7 +4827,7 @@ TEST_CASE("CBO native shared groups coalesce jobs and survive a rejected merge",
 	REQUIRE(right->children.size() == 1);
 	REQUIRE(left->children[0] == right->children[0]);
 	auto shared = left->children[0];
-	REQUIRE(shared->key.group == common);
+	REQUIRE(shared->key->group == common);
 	REQUIRE(memo.GetOptimizationContextCount(common) == 1);
 	SearchTaskId exploration;
 	for (auto kind : {SearchTaskType::EXPLORE_GROUP, SearchTaskType::IMPLEMENT_GROUP, SearchTaskType::OPTIMIZE}) {
@@ -4892,8 +4895,8 @@ TEST_CASE("CBO ordered shared requests cancel without publishing incomplete pare
 	CHECK(context.cost_contexts.size() == (initial ? 0 : 1));
 	if (seed) {
 		CHECK(context.cost_contexts[0] == seed);
-		CHECK(seed->children[0]->key.group == children[0]);
-		CHECK(seed->children[1]->key.group == children[1]);
+		CHECK(seed->children[0]->key->group == children[0]);
+		CHECK(seed->children[1]->key->group == children[1]);
 		CHECK(seed->children[0]->children[0] == seed->children[1]->children[0]);
 		CHECK(seed->IsExecutable());
 		CheckSharedExploration(engine.GetJobEvents(), common);
@@ -5090,7 +5093,7 @@ public:
 	}
 	SearchCandidateBatch GetEnforcers(const CostContext &selected, SearchBudget &budget,
 	                                  optional_ptr<RequestCursor> cursor = nullptr) override {
-		if (selected.key.group == group && !selected.key.required.order.keys.empty()) {
+		if (selected.key->group == group && !selected.key->required.order.keys.empty()) {
 			CHECK(selected.state == CostContextState::COSTING);
 			REQUIRE(selected.statistics);
 			REQUIRE(selected.baseline_statistics);
@@ -5143,7 +5146,7 @@ TEST_CASE("CBO fixed child combinations trigger enforcers before group priority 
 	parent.pricing = cbo::MakeFixturePrice([&, input](const CostContext &plan, SearchBudget &, bool initial) {
 		REQUIRE(plan.children.size() == 1);
 		REQUIRE(plan.children[0]->IsExecutable());
-		if (!initial && !plan.key.required.order.keys.empty()) {
+		if (!initial && !plan.key->required.order.keys.empty()) {
 			fixed++;
 		}
 		FinalizedCandidate result;
@@ -5231,7 +5234,7 @@ TEST_CASE("CBO explicit child order preserves physical slots and recomputes depe
 		    }
 		    CHECK(child == last);
 		    REQUIRE(selected[first]);
-		    CHECK(selected[first]->key.group == groups[first]);
+		    CHECK(selected[first]->key->group == groups[first]);
 		    CHECK(selected[first]->statistics);
 		    CHECK(selected[first]->baseline_statistics);
 		    auto ordered = selected[first]->properties.order.keys.empty();
@@ -5250,16 +5253,16 @@ TEST_CASE("CBO explicit child order preserves physical slots and recomputes depe
 	CHECK(requests == vector<idx_t> {first, last});
 	CHECK(incumbent->cost.total == 22);
 	REQUIRE(incumbent->children.size() == 2);
-	CHECK(incumbent->children[0]->key.group == groups[0]);
-	CHECK(incumbent->children[1]->key.group == groups[1]);
+	CHECK(incumbent->children[0]->key->group == groups[0]);
+	CHECK(incumbent->children[1]->key->group == groups[1]);
 	CHECK(incumbent->children[first]->implementation == ImplementationId(first ? 3 : 1));
 	CHECK(incumbent->children[last]->implementation == ImplementationId(last ? 4 : 2));
 	requests.clear();
 	suffix_ordered.clear();
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.best);
-	CHECK(result.best->children[0]->key.group == groups[0]);
-	CHECK(result.best->children[1]->key.group == groups[1]);
+	CHECK(result.best->children[0]->key->group == groups[0]);
+	CHECK(result.best->children[1]->key->group == groups[1]);
 	if (limit) {
 		CHECK(result.outcome == SearchOutcome::COMPLETED);
 		CHECK(result.best->cost.total == 6);
@@ -5387,7 +5390,7 @@ TEST_CASE("CBO scoped Filter publishes selected and baseline estimates as one pa
 	CHECK(result.best->baseline_statistics->max_cardinality == optional_idx(1));
 	CHECK(result.best->statistics->bindings == memo.GetOriginalOutputBindings(root));
 	CHECK(result.best->baseline_statistics->bindings == result.best->statistics->bindings);
-	CHECK(result.best->key.inputs == inputs);
+	CHECK(result.best->key->inputs == inputs);
 	CHECK(result.best->OwnsStatistics());
 	con.Rollback();
 }
@@ -5450,7 +5453,7 @@ TEST_CASE("CBO scoped INNER Join publishes selected and baseline estimates as on
 	CHECK(result.best->baseline_statistics->max_cardinality == optional_idx(1));
 	CHECK(result.best->statistics->bindings == memo.GetOriginalOutputBindings(root));
 	CHECK(result.best->baseline_statistics->bindings == result.best->statistics->bindings);
-	CHECK(result.best->key.inputs == inputs);
+	CHECK(result.best->key->inputs == inputs);
 	CHECK(result.best->OwnsStatistics());
 	con.Rollback();
 }
@@ -5657,7 +5660,7 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	CHECK(engine.GetStageResults()[0].exploration_rules == expected);
 	expected[0] = !disabled;
 	CHECK(engine.GetStageResults()[1].exploration_rules == expected);
-	CHECK(result.best->key.statistics == statistics.GetVersion());
+	CHECK(result.best->key->statistics == statistics.GetVersion());
 	CHECK(budget.GetConsumedWork() > 0);
 	CHECK_FALSE(budget.IsExhausted());
 	con.Rollback();
@@ -5815,7 +5818,7 @@ TEST_CASE("CBO reprices previously optimized groups after two staged projection 
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 			REQUIRE(result.best);
 			REQUIRE(result.best->IsExecutable());
-			REQUIRE(result.best->key.statistics == statistics.GetVersion());
+			REQUIRE(result.best->key->statistics == statistics.GetVersion());
 			if (result.outcome == SearchOutcome::COMPLETED) {
 				break;
 			}
@@ -5842,7 +5845,7 @@ TEST_CASE("CBO reprices previously optimized groups after two staged projection 
 		REQUIRE(rules.GetCandidateRecords().size() == variant);
 		REQUIRE(memo.ResolveGroup(groups[variant]) == memo.ResolveGroup(groups[0]));
 		REQUIRE(memo.GetLogicalGroupExpressions(groups[0]).size() == variant + 1);
-		REQUIRE_FALSE(old->key.statistics == statistics.GetVersion());
+		REQUIRE_FALSE(old->key->statistics == statistics.GetVersion());
 		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, groups[0], *old, provider, budget),
 		                    Catch::Contains("provider"));
 		winner = result.best;
@@ -5993,8 +5996,8 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		const auto &prior = stages.front();
 		REQUIRE(prior.result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(prior.result.best);
-		CHECK(prior.result.best->key.statistics.memo == initial);
-		CHECK(prior.result.best->key.statistics.memo != *stopped);
+		CHECK(prior.result.best->key->statistics.memo == initial);
+		CHECK(prior.result.best->key->statistics.memo != *stopped);
 		CHECK(prior.result.best != result.best);
 		prior_work = prior.optional_work;
 	}
@@ -6010,8 +6013,8 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 		        (first_deadline ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITH_PLAN));
 		REQUIRE(first.result.best);
 		CHECK(first.result.best->IsExecutable());
-		CHECK(first.result.best->key.stage == SearchStageId(5));
-		CHECK(first.result.best->key.statistics.memo == *first_stop);
+		CHECK(first.result.best->key->stage == SearchStageId(5));
+		CHECK(first.result.best->key->statistics.memo == *first_stop);
 		CHECK(first.result.best != result.best);
 		CHECK(first.optional_work > 0);
 		CHECK((first.optional_work == limit) == !first_deadline);
@@ -6027,8 +6030,8 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	auto &seed = partial.result.best;
 	REQUIRE(seed);
 	CHECK(seed->IsExecutable());
-	CHECK(seed->key.stage == SearchStageId(10));
-	CHECK(seed->key.statistics.memo == *stopped);
+	CHECK(seed->key->stage == SearchStageId(10));
+	CHECK(seed->key->statistics.memo == *stopped);
 	CHECK(resumed.result.outcome == SearchOutcome::COMPLETED);
 	vector<bool> expected_rules(registry.GetRuleCount(), false);
 	expected_rules[0] = resume_join;
@@ -6039,16 +6042,16 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	auto &later = resumed.result.best;
 	REQUIRE(later);
 	CHECK(later->IsExecutable());
-	CHECK(later->key.stage == SearchStageId(20));
-	CHECK(later->key.statistics == statistics.GetVersion());
-	CHECK(result.best->key.implementations == provider.GetVersion());
-	if (seed->key.statistics == statistics.GetVersion() && seed->key.implementations == provider.GetVersion()) {
+	CHECK(later->key->stage == SearchStageId(20));
+	CHECK(later->key->statistics == statistics.GetVersion());
+	CHECK(result.best->key->implementations == provider.GetVersion());
+	if (seed->key->statistics == statistics.GetVersion() && seed->key->implementations == provider.GetVersion()) {
 		CHECK((result.best == seed || result.best == later));
 		CHECK(result.best->cost.total == MinValue(seed->cost.total, later->cost.total));
 	} else {
 		CHECK(result.best == later);
 	}
-	CHECK(result.best->key.statistics == statistics.GetVersion());
+	CHECK(result.best->key->statistics == statistics.GetVersion());
 	CHECK_FALSE(budget.IsExhausted());
 	REQUIRE_FALSE(rules.GetCandidateRecords().empty());
 	auto &record = rules.GetCandidateRecords().front();
@@ -6233,7 +6236,7 @@ TEST_CASE("CBO stage work limits preserve native plans and keep one query budget
 			}
 			CHECK(transformed);
 		}
-		CHECK(result.best->key.statistics == statistics.GetVersion());
+		CHECK(result.best->key->statistics == statistics.GetVersion());
 		auto selection =
 		    NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, *planner.binder);
 		auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
@@ -6915,9 +6918,9 @@ TEST_CASE("CBO a physical operator can refine its second input alone", "[cbo][cb
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.best);
 	REQUIRE(result.best->children.size() == 2);
-	CHECK(result.best->children[0]->key.required.order.keys.empty());
+	CHECK(result.best->children[0]->key->required.order.keys.empty());
 	CHECK(result.best->children[1]->enforcer);
-	CHECK(result.best->children[1]->key.required.order == FrameworkRequest(true).order);
+	CHECK(result.best->children[1]->key->required.order == FrameworkRequest(true).order);
 	con.Rollback();
 }
 

@@ -68,8 +68,10 @@ CostContext DirectFinalizationContext(const CostContext &prototype, const Requir
                                       vector<shared_ptr<const CostContext>> children) {
 	auto result = prototype;
 	result.state = CostContextState::COSTING;
-	result.key.required = required;
-	result.key.environment = environment;
+	auto key = make_shared_ptr<OptimizationContextKey>(*prototype.key);
+	key->required = required;
+	key->environment = environment;
+	result.key = std::move(key);
 	result.children = std::move(children);
 	return result;
 }
@@ -158,7 +160,7 @@ private:
 		candidate.pricing = cbo::MakeFixturePrice(
 		    [this, finalize, cost, derive, parameters, implementation](
 		        const CostContext &cost_context, SearchBudget &budget, bool initial) -> optional<FinalizedCandidate> {
-			    const auto &context_key = cost_context.key;
+			    const auto &context_key = *cost_context.key;
 			    const auto &selected = cost_context.children;
 			    const auto &required = context_key.required;
 			    optional<FinalizedCandidate> result;
@@ -1329,7 +1331,7 @@ TEST_CASE("CBO searches and executes native partitioned aggregation from Hive fi
 				auto alias_result = alias_search.Optimize(source_alias, alias_request);
 				REQUIRE(alias_result.best);
 				auto mapping = memo.GetGroupSlotMapping(source_alias, memo.ResolveGroup(source_alias));
-				REQUIRE(alias_result.best->key.required.single_value_partitions ==
+				REQUIRE(alias_result.best->key->required.single_value_partitions ==
 				        vector<idx_t> {mapping[alias_partition]});
 				REQUIRE(alias_result.best->properties.single_value_partitions ==
 				        vector<idx_t> {mapping[alias_partition]});
@@ -4026,7 +4028,7 @@ TEST_CASE("CBO UNION ALL preserves selected raw sums and native cost boundaries"
 				view.relation.max_cardinality = optional_idx();
 				RelationStatisticsHelper::ApplyCardinality(view.relation, child->cost.global_rows);
 				view.rows = view.GetEstimatedRows();
-				child->statistics = statistics.CreateSnapshot(child->key.group, view, control_budget);
+				child->statistics = statistics.CreateSnapshot(child->key->group, view, control_budget);
 			}
 			auto owner = DirectFinalizationContext(*result.best, required, environment, {left, right});
 			owner.statistics.reset();

@@ -145,7 +145,7 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 	}
 	auto validate = [&](const shared_ptr<const NativeStatisticsSnapshot> &view,
 	                    const shared_ptr<const NativeStatisticsSnapshot> &source) {
-		if (!(view->version == key.statistics) || view->group != key.group ||
+		if (!(view->version == key->statistics) || view->group != key->group ||
 		    !(view->group_version == group_statistics->group_version) || view->bindings != group_statistics->bindings ||
 		    view->GetColumns().size() != group_statistics->GetColumns().size() || !std::isfinite(view->width_bytes) ||
 		    view->width_bytes < 0) {
@@ -185,12 +185,12 @@ void CostContext::RefineStatistics(const PlanStatistics &pair, SearchBudget &bud
 
 void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &provider, SearchBudget &budget) {
 	budget.RecordMandatoryWork();
-	if (!(key.statistics == provider.GetVersion())) {
+	if (!(key->statistics == provider.GetVersion())) {
 		throw InvalidInputException("CBO plan statistics belong to a different query or Memo version");
 	}
 	if (statistics || baseline_statistics) {
 		auto validate = [&](const auto &snapshot) {
-			if (snapshot && (!(snapshot->version == key.statistics) || snapshot->group != key.group ||
+			if (snapshot && (!(snapshot->version == key->statistics) || snapshot->group != key->group ||
 			                 !snapshot->HasCurrentGroup(memo, budget))) {
 				throw InvalidInputException("stale or foreign CBO cost context statistics identity");
 			}
@@ -207,8 +207,8 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	if (state != CostContextState::COSTING) {
 		throw InternalException("CBO statistics require a costing context");
 	}
-	const bool correlated = !memo.GetCorrelatedColumns(key.group).empty();
-	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
+	const bool correlated = !memo.GetCorrelatedColumns(key->group).empty();
+	auto canonical = provider.GetGroupStatisticsSnapshot(key->group);
 	bool needs_new = derive_plan_statistics || correlated;
 	if (!enforcer) {
 		const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
@@ -222,15 +222,15 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	}
 	for (auto &child : children) {
 		budget.RecordMandatoryWork();
-		if (!child || !child->IsExecutable() || child->key.stage != key.stage) {
+		if (!child || !child->IsExecutable() || child->key->stage != key->stage) {
 			throw InvalidInputException("CBO plan statistics require completed children with a baseline");
 		}
-		if (!(child->statistics->version == key.statistics) ||
-		    !(child->baseline_statistics->version == key.statistics)) {
+		if (!(child->statistics->version == key->statistics) ||
+		    !(child->baseline_statistics->version == key->statistics)) {
 			throw InvalidInputException("CBO plan statistics have a foreign selected child");
 		}
-		if (child->statistics->group != child->key.group || child->baseline_statistics->group != child->key.group ||
-		    child->statistics->bindings != memo.GetOriginalOutputBindings(child->key.group) ||
+		if (child->statistics->group != child->key->group || child->baseline_statistics->group != child->key->group ||
+		    child->statistics->bindings != memo.GetOriginalOutputBindings(child->key->group) ||
 		    child->baseline_statistics->bindings != child->statistics->bindings) {
 			throw InvalidInputException("CBO plan statistics change the selected child's output coordinates");
 		}
@@ -243,14 +243,14 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	PlanStatistics result;
 	if (enforcer) {
 		if (children.size() != 1 || children[0]->statistics->bindings != canonical->bindings ||
-		    memo.ResolveGroup(children[0]->key.group) != memo.ResolveGroup(key.group)) {
+		    memo.ResolveGroup(children[0]->key->group) != memo.ResolveGroup(key->group)) {
 			throw InvalidInputException("CBO plan statistics require a same-group enforcer child");
 		}
 		result = {children[0]->statistics, children[0]->baseline_statistics};
 	} else if (needs_new) {
 		auto derive = [&](bool baseline) {
 			vector<NativeStatisticsScope> outer;
-			for (auto &input : key.inputs.outer_statistics) {
+			for (auto &input : key->inputs.outer_statistics) {
 				budget.RecordMandatoryWork();
 				if (!baseline || input.baseline) {
 					outer.push_back({baseline ? input.baseline : input.selected, input.depth});
@@ -258,7 +258,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 				}
 			}
 			vector<NativeCTEStatistics> ctes;
-			for (auto &input : key.inputs.cte_statistics) {
+			for (auto &input : key->inputs.cte_statistics) {
 				budget.RecordMandatoryWork();
 				if (!baseline || input.baseline) {
 					ctes.push_back({input.cte, baseline ? input.baseline : input.selected});
@@ -283,7 +283,7 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 					}
 				}
 			}
-			return provider.GetPlanStatisticsSnapshot(expression, key.group, inputs, outer, ctes);
+			return provider.GetPlanStatisticsSnapshot(expression, key->group, inputs, outer, ctes);
 		};
 		result.baseline = derive(true);
 		result.current = has_delta ? derive(false) : result.baseline;
@@ -668,8 +668,8 @@ struct SearchEngine::State {
 			budget.RecordMandatoryWork();
 			auto &producer = input.producer;
 			if (!input.cte.IsValid() || !producer || !producer->id.IsValid() || !producer->IsExecutable() ||
-			    producer->key.stage != stage || producer->key.implementations != implementation_version ||
-			    !(producer->key.statistics == *statistics_version)) {
+			    producer->key->stage != stage || producer->key->implementations != implementation_version ||
+			    !(producer->key->statistics == *statistics_version)) {
 				throw InvalidInputException("CBO CTE physical input requires a current selected producer");
 			}
 			auto population = std::find_if(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
@@ -794,7 +794,7 @@ struct SearchEngine::State {
 		const auto &bucket = requests.Lookup(key.group, hash);
 		for (auto id : bucket) {
 			budget.RecordMandatoryWork();
-			if (contexts[id.index]->key == key) {
+			if (*contexts[id.index]->key == key) {
 				return id;
 			}
 		}
@@ -805,12 +805,11 @@ struct SearchEngine::State {
 			return nullopt;
 		}
 		budget.RecordMandatoryWork();
-		auto context = make_uniq<OptimizationContext>();
-		context->key = std::move(key);
+		auto context = make_uniq<OptimizationContext>(std::move(key));
 		auto id = OptimizationContextId(contexts.size());
 		contexts.push_back(std::move(context));
 		try {
-			requests.Insert(contexts.back()->key.group, hash, id);
+			requests.Insert(contexts.back()->key->group, hash, id);
 		} catch (...) {
 			contexts.pop_back();
 			throw;
@@ -823,7 +822,7 @@ struct SearchEngine::State {
 		if (!candidate.implementation.IsValid() || !candidate.physical_operator.IsValid() || !candidate.op ||
 		    candidate.op->family != candidate.physical_operator || !candidate.expression.IsValid() ||
 		    (!candidate.properties && !candidate.pricing) || (!candidate.children.empty() && !candidate.inputs) ||
-		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key.group) {
+		    memo.ResolveGroup(memo.GetExpressionGroup(candidate.expression)) != context.key->group) {
 			throw InternalException("Invalid CBO implementation descriptor");
 		}
 		if (!candidate.pricing && candidate.children.size() != candidate.cost.inputs.size()) {
@@ -843,10 +842,10 @@ struct SearchEngine::State {
 		physical.source_transform = candidate.source_transform;
 		physical.implementation = candidate.physical_operator;
 		physical.op = candidate.op;
-		physical.implementation_version = context.key.implementations;
+		physical.implementation_version = context.key->implementations;
 		physical.enforcer = candidate.enforcer;
 		if (candidate.enforcer) {
-			physical.order = context.key.required.order;
+			physical.order = context.key->required.order;
 		}
 		auto inserted = progress ? progress->Insert(memo, budget, physical, candidate.children)
 		                         : memo.InsertPhysicalExpression(std::move(physical), candidate.children, [&]() {
@@ -989,10 +988,9 @@ struct SearchEngine::State {
 		if (cost_context_count >= 100000) {
 			throw InvalidInputException("CBO cost context limit exceeded");
 		}
-		auto cost = make_shared_ptr<CostContext>();
+		auto cost = make_shared_ptr<CostContext>(context.key);
 		cost->id = CostContextId(cost_context_count++);
 		cost->context = id;
-		cost->key = context.key;
 		cost->implementation = candidate.implementation;
 		cost->parameters = candidate.parameters;
 		cost->optimization_request = candidate.optimization_request;
@@ -1001,7 +999,7 @@ struct SearchEngine::State {
 		cost->physical_expression = candidate.physical_expression;
 		cost->enforcer = candidate.enforcer;
 		for (auto &child : children) {
-			if (!child || !child->IsExecutable() || child->key.stage != context.key.stage) {
+			if (!child || !child->IsExecutable() || child->key->stage != context.key->stage) {
 				throw InternalException("CBO costing requires completed child costs from the current stage");
 			}
 		}
@@ -1011,8 +1009,8 @@ struct SearchEngine::State {
 	}
 
 	hash_t LogicalStatisticsHash(const CostContext &plan) {
-		auto hash = MixContextHash(Hash(plan.key.group.index), Hash(plan.expression.index));
-		for (auto &input : plan.key.inputs.cte_statistics) {
+		auto hash = MixContextHash(Hash(plan.key->group.index), Hash(plan.expression.index));
+		for (auto &input : plan.key->inputs.cte_statistics) {
 			budget.RecordMandatoryWork();
 			hash = MixContextHash(hash, input.selected->HashValue());
 		}
@@ -1039,23 +1037,23 @@ struct SearchEngine::State {
 
 	// Physical requests can share a logical estimate only for the same derivation inputs.
 	void ReuseLogicalStatistics(const CostContext &source, CostContext &plan) {
-		if (source.key.group != plan.key.group || source.expression != plan.expression ||
-		    !(source.key.statistics == plan.key.statistics) || source.children.size() != plan.children.size() ||
-		    source.key.inputs.outer_statistics != plan.key.inputs.outer_statistics ||
-		    source.key.inputs.cte_statistics != plan.key.inputs.cte_statistics) {
+		if (source.key->group != plan.key->group || source.expression != plan.expression ||
+		    !(source.key->statistics == plan.key->statistics) || source.children.size() != plan.children.size() ||
+		    source.key->inputs.outer_statistics != plan.key->inputs.outer_statistics ||
+		    source.key->inputs.cte_statistics != plan.key->inputs.cte_statistics) {
 			return;
 		}
 		for (idx_t i = 0; i < plan.children.size(); i++) {
 			budget.RecordMandatoryWork();
 			auto &prior = *source.children[i];
 			auto &input = *plan.children[i];
-			if (input.key.group != prior.key.group || input.OwnsStatistics() != prior.OwnsStatistics() ||
+			if (input.key->group != prior.key->group || input.OwnsStatistics() != prior.OwnsStatistics() ||
 			    !SameStatisticsPair(input.statistics, input.baseline_statistics, prior.statistics,
 			                        prior.baseline_statistics)) {
 				return;
 			}
 		}
-		if (source.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key.group)) {
+		if (source.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key->group)) {
 			return;
 		}
 		plan.group_statistics = source.group_statistics;
@@ -1105,7 +1103,7 @@ struct SearchEngine::State {
 			finalized.implementation = candidate.implementation;
 			finalized.parameters = candidate.parameters;
 			finalized.properties =
-			    candidate.properties->Derive(context.key.required, ChildPropertyReferences(children));
+			    candidate.properties->Derive(context.key->required, ChildPropertyReferences(children));
 			finalized.cost = candidate.cost;
 			CheckStable();
 		}
@@ -1119,15 +1117,15 @@ struct SearchEngine::State {
 		plan->parameters = std::move(finalized.parameters);
 		plan->properties = std::move(finalized.properties);
 		auto &properties = plan->properties;
-		properties.Validate(context.key.environment.topology);
-		const auto layout = memo.GetOutputLayout(context.key.group);
+		properties.Validate(context.key->environment.topology);
+		const auto layout = memo.GetOutputLayout(context.key->group);
 		for (auto &column : properties.columns) {
 			if (column.slot >= layout.GetColumnCount() ||
 			    !column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
 				throw InternalException("CBO implementation derived an invalid output schema");
 			}
 		}
-		plan->input = CostForContext(std::move(finalized.cost), context.key);
+		plan->input = CostForContext(std::move(finalized.cost), *context.key);
 		if (!candidate.op->ValidContext(*plan)) {
 			return nullptr;
 		}
@@ -1232,7 +1230,7 @@ struct SearchEngine::State {
 					}
 					pricing.lower_started = true;
 					pricing.lower =
-					    costs.GetLowerBound(input, context.key.environment.resources, children, local_model);
+					    costs.GetLowerBound(input, context.key->environment.resources, children, local_model);
 				}
 				if (CanPrune(context, *plan, *pricing.lower, cursor)) {
 					PublishCost(context, plan, *pricing.lower, true);
@@ -1247,7 +1245,7 @@ struct SearchEngine::State {
 				pricing.can_prune = false;
 			}
 			auto &model = mode == PricingMode::MANDATORY_SEED ? seed_costs : costs;
-			cost = model.Estimate(input, context.key.environment.resources, children, local_model);
+			cost = model.Estimate(input, context.key->environment.resources, children, local_model);
 		} catch (const CostDeadline &) {
 			suspend();
 			return;
@@ -1361,8 +1359,8 @@ struct SearchEngine::State {
 		if (!progress.active.insert(id.index).second) {
 			throw InternalException("CBO incumbent has cyclic child contexts");
 		}
-		auto candidates =
-		    implementations.GetSeedCandidates(context.key.group, context.key.required, context.key.environment, budget);
+		auto candidates = implementations.GetSeedCandidates(context.key->group, context.key->required,
+		                                                    context.key->environment, budget);
 		CheckStable();
 		progress.frames.emplace_back(id, std::move(candidates));
 	}
@@ -1436,7 +1434,7 @@ struct SearchEngine::State {
 					auto group = memo.GetChildGroups(candidate.physical_expression)[index];
 					auto key = frame.pending_key
 					               ? std::move(*frame.pending_key)
-					               : MakeChildContextKey(candidate, group, index, context.key, frame.children);
+					               : MakeChildContextKey(candidate, group, index, *context.key, frame.children);
 					frame.child = FindOrCreateContext(std::move(key), mandatory);
 					if (!frame.child) {
 						frame.pending_key = make_uniq<OptimizationContextKey>(std::move(key));
@@ -1464,8 +1462,8 @@ struct SearchEngine::State {
 				progress.pending = PrepareCostContext(context, frame.id, candidate, frame.children, true);
 			}
 			auto &plan = progress.pending;
-			if (plan && candidate.op->Enforce(context.key.required, plan->properties,
-			                                  context.key.environment.topology) == cbo::Enforcement::SATISFIED) {
+			if (plan && candidate.op->Enforce(context.key->required, plan->properties,
+			                                  context.key->environment.topology) == cbo::Enforcement::SATISFIED) {
 				if (!mandatory && budget.DeadlineReached()) {
 					return false;
 				}
@@ -1516,10 +1514,10 @@ struct SearchEngine::State {
 					initialized = true;
 				}
 				if (!candidate.pricing) {
-					auto input = search.CostForContext(candidate.cost, owner.key);
+					auto input = search.CostForContext(candidate.cost, *owner.key);
 					CostEstimate lower;
 					try {
-						lower = search.costs.GetLowerBound(input, owner.key.environment.resources, {},
+						lower = search.costs.GetLowerBound(input, owner.key->environment.resources, {},
 						                                   candidate.op->CostModel());
 					} catch (const CostDeadline &) {
 						return SearchJobResult::YIELD;
@@ -1551,7 +1549,7 @@ struct SearchEngine::State {
 					if (choices.size() == depth) {
 						auto key = pending_key ? std::move(*pending_key)
 						                       : search.MakeChildContextKey(candidate, inputs[child_index], child_index,
-						                                                    owner.key, children);
+						                                                    *owner.key, children);
 						auto child = search.FindOrCreateContext(std::move(key), false);
 						if (!child) {
 							pending_key = make_uniq<OptimizationContextKey>(std::move(key));
@@ -1610,7 +1608,7 @@ struct SearchEngine::State {
 					return NextCombination();
 				}
 				const auto enforcement =
-				    candidate.op->Enforce(owner.key.required, pending->properties, owner.key.environment.topology);
+				    candidate.op->Enforce(owner.key->required, pending->properties, owner.key->environment.topology);
 				if (enforcement == cbo::Enforcement::PROHIBITED) {
 					pending.reset();
 					return NextCombination();
@@ -1793,7 +1791,7 @@ struct SearchEngine::State {
 			if (phase == GroupOptimizationState::INITIALIZED) {
 				search.budget.CheckInterrupt();
 				Trace();
-				auto group = root ? search.root_request->group : search.contexts[context.index]->key.group;
+				auto group = root ? search.root_request->group : search.contexts[context.index]->key->group;
 				if (search.jobs.GetState(group) < MemoState::IMPLEMENTED) {
 					auto task = search.jobs.ScheduleImplementation(*search.scheduler, group);
 					if (!search.scheduler->AddDependency(GetTaskId(), task)) {
@@ -1811,7 +1809,7 @@ struct SearchEngine::State {
 				}
 				search.CheckStable();
 				auto &owner = *search.contexts[context.index];
-				search.jobs.BeginOptimization(owner.key.group);
+				search.jobs.BeginOptimization(owner.key->group);
 				if (owner.state == OptimizationContextState::OPTIMIZED) {
 					return Complete();
 				}
@@ -1837,9 +1835,9 @@ struct SearchEngine::State {
 							batch.candidates.push_back(std::move(*owner.prepared_seed));
 							owner.prepared_seed.reset();
 						} else {
-							preparation.stage = owner.key.stage.index;
+							preparation.stage = owner.key->stage.index;
 							batch = search.implementations.PrepareCandidate(
-							    physical, owner.key.required, owner.key.environment, search.budget, preparation);
+							    physical, owner.key->required, owner.key->environment, search.budget, preparation);
 						}
 						search.CheckStable();
 						if (!batch.complete) {
@@ -1872,7 +1870,7 @@ struct SearchEngine::State {
 						candidate.op = descriptor.op;
 						if (!request_count) {
 							request_count =
-							    candidate.op->OptimizationRequests(owner.key.required, candidate.children.size());
+							    candidate.op->OptimizationRequests(owner.key->required, candidate.children.size());
 							if (request_count == 0 || request_count > 100000 - candidate_heap.size()) {
 								throw InvalidInputException("Invalid CBO optimization request count");
 							}
@@ -1955,9 +1953,9 @@ struct SearchEngine::State {
 				auto &queue = priority == OptimizationLevel::HIGH && level == OptimizationLevel::HIGH ? high : low;
 				queue.push_back(id);
 			};
-			while (auto id = search.memo.NextPhysicalGroupExpression(owner.key.group, next_member, search.budget)) {
+			while (auto id = search.memo.NextPhysicalGroupExpression(owner.key->group, next_member, search.budget)) {
 				auto &physical = search.memo.GetPhysicalExpression(*id);
-				if (!physical.enforcer && physical.implementation_version == owner.key.implementations) {
+				if (!physical.enforcer && physical.implementation_version == owner.key->implementations) {
 					add(*id);
 				}
 			}
@@ -1983,7 +1981,7 @@ struct SearchEngine::State {
 		SearchJobResult Complete() {
 			auto &owner = *search.contexts[context.index];
 			owner.state = OptimizationContextState::OPTIMIZED;
-			search.jobs.CompleteOptimization(owner.key.group);
+			search.jobs.CompleteOptimization(owner.key->group);
 			SetPhase(GroupOptimizationState::COMPLETED);
 			return SearchJobResult::COMPLETED;
 		}
@@ -2155,8 +2153,8 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			auto statistics_version = state->statistics.GetVersion();
 			auto implementation_version = state->implementations.GetVersion();
 			auto current = [&](const shared_ptr<const CostContext> &plan) {
-				return plan && plan->IsExecutable() && plan->key.statistics == statistics_version &&
-				       plan->key.implementations == implementation_version;
+				return plan && plan->IsExecutable() && plan->key->statistics == statistics_version &&
+				       plan->key->implementations == implementation_version;
 			};
 			if (!current(best)) {
 				best.reset();

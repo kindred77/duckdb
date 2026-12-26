@@ -134,7 +134,7 @@ private:
 				}
 				frame.checked = true;
 				if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
-					auto input = ResolveCTEInput(memo, statistics, plan, plan.key.implementations);
+					auto input = ResolveCTEInput(memo, statistics, plan, plan.key->implementations);
 					if (!input) {
 						return false;
 					}
@@ -175,7 +175,7 @@ private:
 				frame.entered = true;
 			}
 			if (plan.enforcer) {
-				if (plan.children.size() != 1 || plan.children[0]->key.group != plan.key.group) {
+				if (plan.children.size() != 1 || plan.children[0]->key->group != plan.key->group) {
 					throw InternalException("Native CTE order mapping has an invalid enforcer");
 				}
 				if (!cursor.columns) {
@@ -188,7 +188,7 @@ private:
 			auto &snapshot = memo.GetOperatorSnapshot(plan.expression);
 			auto &op = snapshot.GetOperator();
 			if (!frame.outputs) {
-				frame.outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key.group, work, cursor.walk);
+				frame.outputs = Slots(memo.GetExpressionGroup(plan.expression), plan.key->group, work, cursor.walk);
 			}
 			auto &outputs = *frame.outputs;
 			const bool ref = op.type == LogicalOperatorType::LOGICAL_CTE_REF;
@@ -203,7 +203,7 @@ private:
 					continue;
 				}
 				if (!frame.inputs) {
-					frame.inputs = Slots(groups[frame.child], child.key.group, work, cursor.walk);
+					frame.inputs = Slots(groups[frame.child], child.key->group, work, cursor.walk);
 				}
 				auto &bindings = snapshot.GetChildOutputBindings()[frame.child];
 				for (auto &j = frame.column; j < bindings.size(); j++) {
@@ -290,8 +290,8 @@ private:
 			cursor.output = Slots(declared, physical_child, work, cursor.walk);
 		}
 		if (!cursor.remap) {
-			cursor.remap = Slots(producer.key.group, physical_child, work, cursor.walk);
-			cursor.required = producer.key.required;
+			cursor.remap = Slots(producer.key->group, physical_child, work, cursor.walk);
+			cursor.required = producer.key->required;
 			cursor.requested.scope = query.properties.order.scope;
 		}
 		auto &required = *cursor.required;

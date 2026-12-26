@@ -115,7 +115,7 @@ public:
 		auto expression = owner.expression;
 		auto preserve_insertion_order = Settings::Get<PreserveInsertionOrderSetting>(context);
 		auto native_threads = task.sources.native_threads;
-		const auto &context_key = owner.key;
+		const auto &context_key = *owner.key;
 		const auto &environment = context_key.environment;
 		const auto &selected = owner.children;
 		const auto &outputs = layout->outputs;

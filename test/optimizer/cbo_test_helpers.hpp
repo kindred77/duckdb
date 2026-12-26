@@ -90,10 +90,11 @@ inline SearchCandidateBatch CollectCandidatesForTest(PhysicalCandidateProvider &
 		}
 	}
 	// Inspect enforcer metadata without executing a search in these provider unit tests.
-	CostContext inspection;
-	inspection.key.group = group;
-	inspection.key.required = required;
-	inspection.key.environment = environment;
+	auto inspection_key = make_shared_ptr<OptimizationContextKey>();
+	inspection_key->group = group;
+	inspection_key->required = required;
+	inspection_key->environment = environment;
+	CostContext inspection(std::move(inspection_key));
 	auto enforcers = provider.GetEnforcers(inspection, budget);
 	for (auto &candidate : enforcers.candidates) {
 		result.candidates.push_back(std::move(candidate));

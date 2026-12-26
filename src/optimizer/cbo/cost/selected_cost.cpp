@@ -37,7 +37,7 @@ public:
 		auto saved = initial ? nullptr : unique_ptr_cast<QuoteState, SelectedCostJob>(std::move(finalization));
 		if (saved && (saved->id != owner.id || saved->budget.get() != &budget || saved->base != base ||
 		              saved->statistics != owner.statistics || saved->baseline != owner.baseline_statistics ||
-		              saved->children != owner.children || !(saved->bindings == owner.key.inputs))) {
+		              saved->children != owner.children || !(saved->bindings == owner.key->inputs))) {
 			saved.reset();
 		}
 		SelectedCostJob scratch;
@@ -96,7 +96,7 @@ public:
 				for (auto &child : owner.children) {
 					properties.push_back(child->properties);
 				}
-				result.properties = this->properties->Derive(owner.key.required, properties);
+				result.properties = this->properties->Derive(owner.key->required, properties);
 			}
 			auto units = result.cost.inputs.empty() ? rows : result.cost.inputs[0].local_rows;
 			result.cost.extra_cpu_work = pricing
@@ -158,7 +158,7 @@ public:
 					saved->baseline = owner.baseline_statistics;
 					saved->children = owner.children;
 				}
-				saved->bindings = owner.key.inputs;
+				saved->bindings = owner.key->inputs;
 				finalization = std::move(saved);
 			}
 			return nullopt;

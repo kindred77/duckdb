@@ -143,7 +143,7 @@ struct LayoutReader {
 				throw InternalException("Invalid selected native layout graph");
 			}
 			auto &child = owner.children[child_index];
-			if (!child || child->key.group != memo.ResolveGroup(groups[child_index])) {
+			if (!child || child->key->group != memo.ResolveGroup(groups[child_index])) {
 				throw InternalException("Selected native layout has a foreign child");
 			}
 			progress = make_uniq<SelectedLayoutProgress>();
@@ -153,8 +153,8 @@ struct LayoutReader {
 		if (!progress->result) {
 			auto &layout = GetSelectedLayout(*progress, work);
 			auto group = memo.GetChildGroups(owner.expression)[child_index];
-			auto mapping = memo.GetSlotMapping(
-			    group, progress->owner->key.group, [&]() { work.Step(); }, progress->walk);
+			auto mapping =
+			    memo.GetSlotMapping(group, progress->owner->key->group, [&]() { work.Step(); }, progress->walk);
 			if (layout.size() != mapping.GetColumnCount()) {
 				throw InternalException("Selected native child layout arity changed");
 			}
@@ -241,7 +241,7 @@ struct LayoutReader {
 				break;
 			}
 			if (owner->children.size() != 1 || !owner->children[0] ||
-			    owner->key.group != owner->children[0]->key.group) {
+			    owner->key->group != owner->children[0]->key->group) {
 				throw InternalException("Selected native layout has an invalid enforcer");
 			}
 			owner = owner->children[0];
@@ -253,7 +253,7 @@ struct LayoutReader {
 		}
 		if (!cursor.mapping) {
 			cursor.mapping = memo.GetSlotMapping(
-			    owner->key.group, memo.GetExpressionGroup(owner->expression), [&]() { work.Step(); }, cursor.walk);
+			    owner->key->group, memo.GetExpressionGroup(owner->expression), [&]() { work.Step(); }, cursor.walk);
 			cursor.pending = make_uniq<SelectedLayout>();
 			cursor.pending->owner = owner;
 			cursor.pending->positions.reserve(cursor.mapping->GetColumnCount());

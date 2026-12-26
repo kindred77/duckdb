@@ -28,14 +28,14 @@ optional_ptr<const CTEPlanInput> ResolveCTEInput(const Memo &memo, NativeStatist
                                                  const CostContext &consumer, idx_t version) {
 	auto &ref = memo.GetOperatorSnapshot(consumer.expression).GetOperator().Cast<LogicalCTERef>();
 	optional_ptr<const CTEPlanInput> result;
-	for (auto &input : consumer.key.inputs.cte_plans) {
+	for (auto &input : consumer.key->inputs.cte_plans) {
 		if (input.cte != ref.cte_index) {
 			continue;
 		}
 		if (result || !input.producer || !input.producer->IsExecutable() ||
-		    input.producer->key.stage != consumer.key.stage || input.producer->key.implementations != version ||
-		    !(input.producer->key.statistics == statistics.GetVersion()) ||
-		    memo.ResolveGroup(statistics.GetCTEProducerGroup(consumer.expression)) != input.producer->key.group) {
+		    input.producer->key->stage != consumer.key->stage || input.producer->key->implementations != version ||
+		    !(input.producer->key->statistics == statistics.GetVersion()) ||
+		    memo.ResolveGroup(statistics.GetCTEProducerGroup(consumer.expression)) != input.producer->key->group) {
 			throw InvalidInputException("Native CTE physical input does not match its producer");
 		}
 		result = input;
@@ -78,12 +78,11 @@ void DeriveCTEProperties(CostMetadata &metadata, const CostContext &consumer, De
 	}
 	if (!cursor.input) {
 		auto input = statistics.GetCTEProducerGroup(consumer.expression);
-		cursor.input = memo.GetSlotMapping(
-		    producer.key.group, input, [&]() { work.Step(); }, cursor.walk);
+		cursor.input = memo.GetSlotMapping(producer.key->group, input, [&]() { work.Step(); }, cursor.walk);
 	}
 	if (!cursor.output) {
 		cursor.output = memo.GetSlotMapping(
-		    memo.GetExpressionGroup(consumer.expression), consumer.key.group, [&]() { work.Step(); }, cursor.walk);
+		    memo.GetExpressionGroup(consumer.expression), consumer.key->group, [&]() { work.Step(); }, cursor.walk);
 	}
 	if (cursor.input->GetColumnCount() != cursor.output->GetColumnCount()) {
 		throw InvalidInputException("Native CTE physical input changes its producer layout");

@@ -70,7 +70,7 @@ inline double CheckPruningWitness(const OptimizationContext &context, const Cost
 		    prior->properties == record.properties && same(prior->statistics, record.statistics) &&
 		    same(prior->baseline_statistics, record.baseline_statistics)) {
 			REQUIRE(prior->context == record.context);
-			REQUIRE(prior->key == record.key);
+			REQUIRE(*prior->key == *record.key);
 			return cost.total;
 		}
 	}
@@ -121,9 +121,9 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 	for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 		CAPTURE(i);
 		const auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
-		const auto &key = context.key;
-		REQUIRE(key.statistics == winner.key.statistics);
-		REQUIRE(key.implementations == winner.key.implementations);
+		const auto &key = *context.key;
+		REQUIRE(key.statistics == winner.key->statistics);
+		REQUIRE(key.implementations == winner.key->implementations);
 		graph.requests.push_back(key.required);
 		graph.environments.push_back(key.environment);
 		vector<idx_t> state {key.group.index, key.stage.index, idx_t(context.state),
@@ -145,7 +145,7 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 			CAPTURE(record.id.index);
 			REQUIRE(published.insert(record.id.index).second);
 			REQUIRE(record.context == OptimizationContextId(i));
-			REQUIRE(record.key == key);
+			REQUIRE(record.key == context.key);
 			REQUIRE(record.state == CostContextState::COSTED);
 			vector<idx_t> edges {i,
 			                     record.id.index,
@@ -158,7 +158,7 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 			vector<CostEstimate> children;
 			for (const auto &child : record.children) {
 				REQUIRE(child->IsExecutable());
-				REQUIRE(child->key.stage == key.stage);
+				REQUIRE(child->key->stage == key.stage);
 				referenced.insert(child->id.index);
 				edges.push_back(child->id.index);
 				children.push_back(child->cost);

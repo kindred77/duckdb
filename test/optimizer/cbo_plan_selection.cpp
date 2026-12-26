@@ -4300,7 +4300,9 @@ TEST_CASE("CBO direct physical extraction owns the selected zero-budget enforcer
 		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, missing_child, provider, budget),
 		                    Catch::Contains("Missing native selection child"));
 		auto other_stage = make_shared_ptr<CostContext>(*best->children[0]);
-		other_stage->key.stage = SearchStageId(best->key.stage.index + 1);
+		auto stage_key = make_shared_ptr<OptimizationContextKey>(*other_stage->key);
+		stage_key->stage = SearchStageId(best->key->stage.index + 1);
+		other_stage->key = std::move(stage_key);
 		auto mixed_stage = *best;
 		mixed_stage.children[0] = std::move(other_stage);
 		REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, mixed_stage, provider, budget),
@@ -4396,7 +4398,7 @@ TEST_CASE("CBO selected enforcer and root layout respect typed group aliases", "
 	REQUIRE(tree->op->CostModel());
 	REQUIRE(tree->op->EnforcedOrder());
 	CHECK(*tree->op->EnforcedOrder() == required.order);
-	CHECK(best->children.at(0)->key.required.order.keys.empty());
+	CHECK(best->children.at(0)->key->required.order.keys.empty());
 	auto wrong_order = memo.GetPhysicalExpression(best->physical_expression);
 	wrong_order.order.keys.front().direction = OrderType::DESCENDING;
 	REQUIRE_THROWS_WITH(memo.InsertPhysicalExpression(wrong_order, {root}),
@@ -4935,7 +4937,7 @@ TEST_CASE("CBO single source requests search legal joins and reject forged const
 	required.single_source = true;
 	auto single = engine.Optimize(root, required);
 	REQUIRE(single.best);
-	REQUIRE_FALSE(first.best->key == single.best->key);
+	REQUIRE_FALSE(*first.best->key == *single.best->key);
 	REQUIRE(single.best->properties.single_source);
 	REQUIRE(provider.GetParameters(SelectedJoin(memo, *single.best)).implementation ==
 	        NativePhysicalImplementation::NESTED_LOOP_JOIN);
@@ -5330,21 +5332,23 @@ TEST_CASE("CBO extraction rejects mixed stage and statistics selection graphs", 
 	SECTION("child from another stage") {
 		REQUIRE(best->children.size() == 1);
 		auto child = make_shared_ptr<CostContext>(*best->children[0]);
-		child->key.stage = SearchStageId(1);
+		auto child_key = make_shared_ptr<OptimizationContextKey>(*child->key);
+		child_key->stage = SearchStageId(1);
+		child->key = std::move(child_key);
 		malformed.children[0] = child;
 	}
 	SECTION("foreign current statistics") {
-		auto version = best->key.statistics;
+		auto version = best->key->statistics;
 		version.session++;
 		malformed.statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, best->key.group, best->statistics->CopyStatistics(budget), budget, best->statistics->group_version,
-		    best->statistics->dependencies);
+		    version, best->key->group, best->statistics->CopyStatistics(budget), budget,
+		    best->statistics->group_version, best->statistics->dependencies);
 	}
 	SECTION("foreign baseline statistics") {
-		auto version = best->key.statistics;
+		auto version = best->key->statistics;
 		version.session++;
 		malformed.baseline_statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, best->key.group, best->baseline_statistics->CopyStatistics(budget), budget,
+		    version, best->key->group, best->baseline_statistics->CopyStatistics(budget), budget,
 		    best->baseline_statistics->group_version, best->baseline_statistics->dependencies);
 	}
 	REQUIRE_THROWS_MATCHES(NativePlanSelection::ExtractPhysicalTree(memo, root, malformed, provider, budget, *binder),
@@ -5394,12 +5398,12 @@ TEST_CASE("CBO native first path executes fixed scan filter project join and sor
 				auto plan = pending.back();
 				pending.pop_back();
 				REQUIRE(plan->IsExecutable());
-				REQUIRE(plan->key.stage == SearchStageId(0));
-				REQUIRE(plan->key.statistics == statistics.GetVersion());
-				REQUIRE(plan->statistics->version == plan->key.statistics);
-				REQUIRE(plan->baseline_statistics->version == plan->key.statistics);
-				REQUIRE(plan->statistics->group == plan->key.group);
-				REQUIRE(plan->baseline_statistics->group == plan->key.group);
+				REQUIRE(plan->key->stage == SearchStageId(0));
+				REQUIRE(plan->key->statistics == statistics.GetVersion());
+				REQUIRE(plan->statistics->version == plan->key->statistics);
+				REQUIRE(plan->baseline_statistics->version == plan->key->statistics);
+				REQUIRE(plan->statistics->group == plan->key->group);
+				REQUIRE(plan->baseline_statistics->group == plan->key->group);
 				REQUIRE(provider.GetParameters(*plan).expression == plan->expression);
 				for (auto &child : plan->children) {
 					pending.push_back(child);
@@ -5504,7 +5508,7 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 				if (event.key.type == SearchTaskType::OPTIMIZE_EXPRESSION && event.type == SearchEventType::STATE &&
 				    event.state == static_cast<idx_t>(ExpressionOptimizationState::SELF_OPTIMIZED)) {
 					auto &context = engine.GetOptimizationContext(OptimizationContextId(event.key.object));
-					priced = priced || context.key.group == memo.ResolveGroup(root);
+					priced = priced || context.key->group == memo.ResolveGroup(root);
 				}
 			}
 			CHECK(priced);
@@ -5519,14 +5523,14 @@ TEST_CASE("CBO native CTE search passes the selected producer pair to both consu
 			if (!node.enforcer &&
 			    memo.GetOperatorSnapshot(node.expression).GetOperator().type == LogicalOperatorType::LOGICAL_CTE_REF) {
 				consumers++;
-				REQUIRE(node.key.inputs.cte_statistics.size() == 1);
-				auto &population = node.key.inputs.cte_statistics[0];
+				REQUIRE(node.key->inputs.cte_statistics.size() == 1);
+				auto &population = node.key->inputs.cte_statistics[0];
 				CHECK(population.cte == id);
 				CHECK(population.selected == cte.children[0]->statistics);
 				CHECK(population.baseline == cte.children[0]->baseline_statistics);
 				CHECK(node.statistics->estimated_rows == 4);
-				REQUIRE(node.key.inputs.cte_plans.size() == 1);
-				CHECK(node.key.inputs.cte_plans[0].producer == cte.children[0]);
+				REQUIRE(node.key->inputs.cte_plans.size() == 1);
+				CHECK(node.key->inputs.cte_plans[0].producer == cte.children[0]);
 				auto caps = provider.GetSourceCapabilities(node, budget);
 				CHECK(node.properties.native_source_order == caps.source_order);
 				REQUIRE(node.properties.native_source_batch_index);
@@ -5777,7 +5781,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	};
 	find(baseline.best);
 	REQUIRE(consumer);
-	REQUIRE(consumer->key.inputs.cte_plans.size() == 1);
+	REQUIRE(consumer->key->inputs.cte_plans.size() == 1);
 	RequiredProperties ordered;
 	ordered.columns = provider.GetOutputColumns(producer_group, budget);
 	ordered.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""},
@@ -5787,7 +5791,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	REQUIRE(producer.best);
 	CHECK(*producer.best->statistics == *baseline.best->children[0]->statistics);
 	CHECK(*producer.best->baseline_statistics == *baseline.best->children[0]->baseline_statistics);
-	auto inputs = consumer->key.inputs;
+	auto inputs = consumer->key->inputs;
 	inputs.cte_plans[0].producer = producer.best;
 	inputs.cte_statistics[0].selected = producer.best->statistics;
 	inputs.cte_statistics[0].baseline = producer.best->baseline_statistics;
@@ -5797,7 +5801,7 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 		SearchResult result;
 		for (idx_t step = 0; step < 512; step++) {
 			auto before = budget.GetConsumedWork();
-			result = staged.OptimizeStages(consumer->key.group, consumer->key.required,
+			result = staged.OptimizeStages(consumer->key->group, consumer->key->required,
 			                               {{SearchStageId(0), nullopt, allowance}}, {}, inputs);
 			CHECK(budget.GetConsumedWork() - before <= allowance);
 			REQUIRE(result.best);
@@ -5818,17 +5822,17 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 		const auto resumed = search_consumer(allowance);
 		CHECK(resumed == serial);
 	}
-	auto selected = engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(0), inputs);
+	auto selected = engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), inputs);
 	REQUIRE(selected.best);
 	CHECK(selected.best->context != consumer->context);
-	CHECK(selected.best->key.inputs.cte_plans[0].producer == producer.best);
+	CHECK(selected.best->key->inputs.cte_plans[0].producer == producer.best);
 	REQUIRE(selected.best->properties.order.keys.size() == 2);
 	CHECK(selected.best->properties.order.keys[0].slot == 0);
 	CHECK(selected.best->properties.order.keys[1].slot == 1);
 	CHECK_FALSE(selected.best->enforcer);
 	CHECK(consumer->properties.order.keys.empty());
 	// Switching only the producer must invalidate a suspended order, even for identical statistics.
-	auto candidate = FirstSeedForTest(provider, consumer->key.group, consumer->key.required, {}, budget);
+	auto candidate = FirstSeedForTest(provider, consumer->key->group, consumer->key->required, {}, budget);
 	REQUIRE(candidate);
 	REQUIRE(candidate->pricing);
 	auto owner = *selected.best;
@@ -5844,33 +5848,35 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 		REQUIRE_FALSE(candidate->pricing.Evaluate(owner, budget, false));
 		REQUIRE(scope.IsSearchStopped());
 	}
-	owner.key.inputs.cte_plans = consumer->key.inputs.cte_plans;
+	auto owner_key = make_shared_ptr<OptimizationContextKey>(*owner.key);
+	owner_key->inputs.cte_plans = consumer->key->inputs.cte_plans;
+	owner.key = std::move(owner_key);
 	auto rebound = candidate->pricing.Evaluate(owner, budget, false);
 	REQUIRE(rebound);
 	CHECK(rebound->properties.order.keys.empty());
 	CHECK(rebound->properties.native_source_order == consumer->properties.native_source_order);
-	auto ordered_consumer = consumer->key.required;
+	auto ordered_consumer = consumer->key->required;
 	ordered_consumer.order = ordered.order;
-	auto already_ordered = engine.Optimize(consumer->key.group, ordered_consumer, {}, SearchStageId(0), inputs);
+	auto already_ordered = engine.Optimize(consumer->key->group, ordered_consumer, {}, SearchStageId(0), inputs);
 	REQUIRE(already_ordered.best);
 	CHECK_FALSE(already_ordered.best->enforcer);
 	CHECK(provider.GetParameters(*already_ordered.best).implementation ==
 	      NativePhysicalImplementation::COLUMN_DATA_SCAN);
 	auto missing = inputs;
 	missing.cte_plans.clear();
-	auto batch = consumer->key.required;
+	auto batch = consumer->key->required;
 	batch.source_batch_index = true;
-	CHECK_FALSE(engine.Optimize(consumer->key.group, batch, {}, SearchStageId(0), missing).best);
+	CHECK_FALSE(engine.Optimize(consumer->key->group, batch, {}, SearchStageId(0), missing).best);
 	auto invalid = inputs;
 	invalid.cte_plans[0].producer.reset();
-	REQUIRE_THROWS(engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(0), invalid));
+	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
 	invalid = inputs;
 	invalid.cte_statistics.clear();
-	REQUIRE_THROWS(engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(0), invalid));
+	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
 	invalid = inputs;
-	invalid.cte_plans.push_back(consumer->key.inputs.cte_plans[0]);
-	REQUIRE_THROWS(engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(0), invalid));
-	REQUIRE_THROWS(engine.Optimize(consumer->key.group, consumer->key.required, {}, SearchStageId(1), inputs));
+	invalid.cte_plans.push_back(consumer->key->inputs.cte_plans[0]);
+	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
+	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(1), inputs));
 	con.Rollback();
 }
 
@@ -5926,34 +5932,34 @@ TEST_CASE("CBO shared CTE consumers keep incompatible property requests independ
 		};
 		find(result.best);
 		REQUIRE(consumers.size() == 2);
-		REQUIRE(consumers[0]->key.inputs.cte_plans.size() == 1);
-		REQUIRE(consumers[1]->key.inputs.cte_plans.size() == 1);
-		auto original = consumers[0]->key.inputs.cte_plans[0].producer;
+		REQUIRE(consumers[0]->key->inputs.cte_plans.size() == 1);
+		REQUIRE(consumers[1]->key->inputs.cte_plans.size() == 1);
+		auto original = consumers[0]->key->inputs.cte_plans[0].producer;
 		REQUIRE(original);
-		CHECK(consumers[1]->key.inputs.cte_plans[0].producer == original);
+		CHECK(consumers[1]->key->inputs.cte_plans[0].producer == original);
 		CHECK(consumers[0]->context != consumers[1]->context);
 		RequiredProperties producer_required;
-		producer_required.columns = provider.GetOutputColumns(original->key.group, budget);
+		producer_required.columns = provider.GetOutputColumns(original->key->group, budget);
 		producer_required.order.scope = PropertyScope::GLOBAL;
 		producer_required.order.keys = {{0, OrderType::ASCENDING, OrderByNullType::NULLS_LAST, ""}};
-		auto producer = engine.Optimize(original->key.group, producer_required);
+		auto producer = engine.Optimize(original->key->group, producer_required);
 		REQUIRE(producer.best);
 		vector<shared_ptr<const CostContext>> selected;
 		for (idx_t i = 0; i < 2; i++) {
-			auto inputs = consumers[i]->key.inputs;
+			auto inputs = consumers[i]->key->inputs;
 			inputs.cte_plans[0].producer = producer.best;
 			inputs.cte_statistics[0].selected = producer.best->statistics;
 			inputs.cte_statistics[0].baseline = producer.best->baseline_statistics;
-			auto request = consumers[i]->key.required;
+			auto request = consumers[i]->key->required;
 			request.order.scope = PropertyScope::GLOBAL;
 			request.order.keys = {{i, i ? OrderType::DESCENDING : OrderType::ASCENDING,
 			                       i ? OrderByNullType::NULLS_FIRST : OrderByNullType::NULLS_LAST, ""}};
 			CAPTURE(i);
-			auto ordered = engine.Optimize(consumers[i]->key.group, request, {}, SearchStageId(0), inputs);
+			auto ordered = engine.Optimize(consumers[i]->key->group, request, {}, SearchStageId(0), inputs);
 			REQUIRE(ordered.best);
 			CHECK(ordered.best->properties.Satisfies(request, {}));
 			CHECK(ordered.best->enforcer == bool(i));
-			CHECK(ordered.best->key.inputs.cte_plans[0].producer == producer.best);
+			CHECK(ordered.best->key->inputs.cte_plans[0].producer == producer.best);
 			selected.push_back(ordered.best);
 			auto scan = i ? ordered.best->children[0] : ordered.best;
 			REQUIRE(provider.GetParameters(*scan).implementation == NativePhysicalImplementation::COLUMN_DATA_SCAN);
@@ -5963,20 +5969,20 @@ TEST_CASE("CBO shared CTE consumers keep incompatible property requests independ
 			CHECK(scan->properties.native_source_order == OrderPreservationType::FIXED_ORDER);
 			REQUIRE(scan->properties.native_source_batch_index);
 			CHECK(*scan->properties.native_source_batch_index == (threads > 1));
-			auto native = consumers[i]->key.required;
+			auto native = consumers[i]->key->required;
 			native.native_source_order = OrderPreservationType::FIXED_ORDER;
 			native.native_source_batch_index = threads > 1;
-			CHECK(engine.Optimize(consumers[i]->key.group, native, {}, SearchStageId(0), inputs).best);
+			CHECK(engine.Optimize(consumers[i]->key->group, native, {}, SearchStageId(0), inputs).best);
 			native.native_source_batch_index = threads == 1;
-			CHECK_FALSE(engine.Optimize(consumers[i]->key.group, native, {}, SearchStageId(0), inputs).best);
+			CHECK_FALSE(engine.Optimize(consumers[i]->key->group, native, {}, SearchStageId(0), inputs).best);
 			for (idx_t rewind = 0; rewind < 3; rewind++) {
-				auto unsupported = consumers[i]->key.required;
+				auto unsupported = consumers[i]->key->required;
 				unsupported.rewindability.rescan = rewind == 0;
 				unsupported.rewindability.replay = rewind == 1;
 				unsupported.rewindability.mark_restore = rewind == 2;
-				CHECK_FALSE(engine.Optimize(consumers[i]->key.group, unsupported, {}, SearchStageId(0), inputs).best);
+				CHECK_FALSE(engine.Optimize(consumers[i]->key->group, unsupported, {}, SearchStageId(0), inputs).best);
 			}
-			CHECK(consumers[i]->key.inputs.cte_plans[0].producer == original);
+			CHECK(consumers[i]->key->inputs.cte_plans[0].producer == original);
 		}
 		CHECK(selected[0]->context != selected[1]->context);
 		CHECK(selected[0]->properties.order.keys[0].slot == 0);
@@ -6390,7 +6396,7 @@ TEST_CASE("CBO staged CTE producer requests preserve job counts and selected cos
 			if (!plan->IsExecutable() || plan->enforcer || plan->children.size() != 2) {
 				continue;
 			}
-			auto &order = plan->children[0]->key.required.order;
+			auto &order = plan->children[0]->key->required.order;
 			if (order.keys.empty()) {
 				continue;
 			}
@@ -6467,7 +6473,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 			        LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				continue;
 			}
-			if (plan->children[0]->key.required.order.keys.empty()) {
+			if (plan->children[0]->key->required.order.keys.empty()) {
 				if (!baseline || plan->cost.total < baseline->cost.total) {
 					baseline = plan;
 				}
@@ -6499,13 +6505,13 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 				                      std::find(parents.begin(), parents.end(), event.task) != parents.end());
 			}
 			CHECK(resumed);
-			auto &order = refined->children[0]->key.required.order;
+			auto &order = refined->children[0]->key->required.order;
 			REQUIRE(order.keys.size() == 2);
 			CHECK(order.keys[0].slot == 0);
 			CHECK(order.keys[1].slot == 1);
 			CHECK(order.keys[0].direction == OrderType::ASCENDING);
 			CHECK(order.keys[1].direction == OrderType::DESCENDING);
-			CHECK(refined->children[1]->key.inputs.cte_plans[0].producer == refined->children[0]);
+			CHECK(refined->children[1]->key->inputs.cte_plans[0].producer == refined->children[0]);
 			CHECK(refined->children[1]->context != baseline->children[1]->context);
 			if (!multiple) {
 				std::function<idx_t(const CostContext &)> sorts = [&](const CostContext &plan) {
@@ -6538,7 +6544,7 @@ TEST_CASE("CBO CTE reoptimization maps consumer order and waits for a complete p
 			const auto work = budget.GetConsumedWork(SearchWork::GENERATE) - before;
 			REQUIRE(bool(serial) == !effects);
 			if (serial) {
-				REQUIRE(*serial == refined->children[0]->key.required);
+				REQUIRE(*serial == refined->children[0]->key->required);
 			}
 			for (idx_t allowance : {1, 2, 7}) {
 				CAPTURE(allowance, work);
@@ -9806,7 +9812,7 @@ TEST_CASE("CBO considers both native CTE execution policies with an ordinary mem
 	REQUIRE(materialized->input.cte_materialization_rows.GetIndex() == rows);
 	auto estimated_input = materialized->input;
 	estimated_input.cte_materialization_rows = optional_idx();
-	const auto &resources = materialized->key.environment.resources;
+	const auto &resources = materialized->key->environment.resources;
 	const auto estimated = NativeCostModel().Estimate(
 	    estimated_input, resources, {materialized->children[0]->cost, materialized->children[1]->cost});
 	REQUIRE(estimated.feasible);

@@ -46,7 +46,7 @@ shared_ptr<const TableScanPlan> PrepareStagedFilter(GroupExpressionId expression
 	}
 	const auto &parent = memo.GetOperatorSnapshot(expression);
 	const auto &filter = parent.GetOperator().Cast<LogicalFilter>();
-	const auto group = memo.ResolveGroup(child.key.group);
+	const auto group = memo.ResolveGroup(child.key->group);
 
 	if (!cursor.parent_slots) {
 		cursor.parent_slots = memo.GetSlotMapping(

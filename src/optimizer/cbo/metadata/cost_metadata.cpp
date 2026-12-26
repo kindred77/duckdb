@@ -155,10 +155,10 @@ optional<vector<column_t>> CostMetadata::PartitionColumns(const CostContext &inp
 	budget.RecordMandatoryWork();
 	const auto implementation_version = GetVersion();
 	const auto statistics_version = statistics.GetVersion();
-	if (input.key.implementations != implementation_version || !(input.key.statistics == statistics_version)) {
+	if (input.key->implementations != implementation_version || !(input.key->statistics == statistics_version)) {
 		throw InternalException("Stale native partition source selection");
 	}
-	input.properties.Validate(input.key.environment.topology);
+	input.properties.Validate(input.key->environment.topology);
 	auto &source = input.properties.partition_source;
 	if (!source.source.IsValid()) {
 		return {};

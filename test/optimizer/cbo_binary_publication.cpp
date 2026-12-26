@@ -588,8 +588,8 @@ TEST_CASE("CBO published binary operators compete with native plans and retain t
 				CHECK(selected->snapshot->generation == 2);
 				CHECK(product->cost.child_cost == product->children[0]->cost.total + product->children[1]->cost.total);
 				CHECK(product->cost.total == Approx(product->cost.child_cost + 2.0 + 16.0 / 4096));
-				CHECK(product->children[1]->key.required.order.keys.empty() == (discounted == 1));
-				CHECK(product->children[0]->key.required.order.keys.empty());
+				CHECK(product->children[1]->key->required.order.keys.empty() == (discounted == 1));
+				CHECK(product->children[0]->key->required.order.keys.empty());
 				if (discounted == 2) {
 					CHECK(product->children[1]->enforcer);
 					CHECK(product->children[1]->properties.order.keys.at(0).direction == OrderType::DESCENDING);

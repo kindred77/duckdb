@@ -17,8 +17,8 @@ PhysicalSourceCapabilities DescribeSelectedSources(SearchSnapshot &query, const 
 		if (depth >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Selected native source graph exceeds its limit");
 		}
-		if (selected.key.implementations != implementation_version ||
-		    !(selected.key.statistics == statistics_version)) {
+		if (selected.key->implementations != implementation_version ||
+		    !(selected.key->statistics == statistics_version)) {
 			throw InternalException("Stale native source selection");
 		}
 		auto &recipe = recipes.Parameters(selected);

@@ -2323,7 +2323,7 @@ TEST_CASE("CBO native cost contexts own complete current and baseline statistics
 		REQUIRE(cost->baseline_statistics);
 		REQUIRE(cost->statistics->version == statistics.GetVersion());
 		REQUIRE(cost->baseline_statistics->version == cost->statistics->version);
-		REQUIRE(cost->statistics->bindings == memo.GetOriginalOutputBindings(cost->key.group));
+		REQUIRE(cost->statistics->bindings == memo.GetOriginalOutputBindings(cost->key->group));
 		REQUIRE(cost->baseline_statistics->bindings == cost->statistics->bindings);
 		auto native = cost->statistics->CopyStatistics(budget);
 		REQUIRE(native.relation.GetCardinalityForCost().GetDouble() == cost->cost.global_rows);
@@ -2390,18 +2390,20 @@ CostContext StatisticsParent(Memo &memo, NativeStatisticsProvider &provider, Gro
 	physical.implementation = PhysicalOperatorId(0);
 	physical.op = make_shared_ptr<TestPhysicalOperator>(physical.implementation);
 	auto insertion = memo.InsertPhysicalExpression(physical, groups);
-	CostContext parent;
+	auto parent_key = make_shared_ptr<OptimizationContextKey>();
+	parent_key->group = memo.GetExpressionGroup(expression);
+	parent_key->statistics = provider.GetVersion();
+	CostContext parent(std::move(parent_key));
 	parent.state = CostContextState::COSTING;
 	parent.derive_plan_statistics = true;
 	parent.expression = expression;
 	parent.physical_expression = insertion->expression;
-	parent.key.group = memo.GetExpressionGroup(expression);
-	parent.key.statistics = provider.GetVersion();
 	for (idx_t i = 0; i < groups.size(); i++) {
-		auto child = make_shared_ptr<CostContext>();
+		auto child_key = make_shared_ptr<OptimizationContextKey>();
+		child_key->group = groups[i];
+		child_key->statistics = provider.GetVersion();
+		auto child = make_shared_ptr<CostContext>(std::move(child_key));
 		child->state = CostContextState::COSTED;
-		child->key.group = groups[i];
-		child->key.statistics = provider.GetVersion();
 		child->statistics = current[i];
 		child->baseline_statistics = baseline[i];
 		child->cost.global_rows = double(current[i]->estimated_rows);
@@ -2488,8 +2490,8 @@ TEST_CASE("CBO reused costing statistics validate both frozen frame identities",
 		version.memo++;
 		break;
 	case 5:
-		group = parent.children[0]->key.group;
-		REQUIRE(group != parent.key.group);
+		group = parent.children[0]->key->group;
+		REQUIRE(group != parent.key->group);
 		break;
 	}
 	auto source = field == 5 ? provider.GetGroupStatisticsSnapshot(group) : saved;
@@ -2530,7 +2532,7 @@ TEST_CASE("CBO failed plan statistics never publish a partial pair", "[cbo][cbo_
 		auto version = provider.GetVersion();
 		version.session++;
 		child->statistics = make_shared_ptr<const NativeStatisticsSnapshot>(
-		    version, child->key.group, child->statistics->CopyStatistics(budget), budget,
+		    version, child->key->group, child->statistics->CopyStatistics(budget), budget,
 		    child->statistics->group_version, child->statistics->dependencies);
 		REQUIRE_THROWS_MATCHES(parent.DeriveStatistics(memo, provider, budget), std::exception,
 		                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CBO plan statistics")));
@@ -2730,7 +2732,7 @@ TEST_CASE("CBO incomplete cost statistics cannot pass execution or extraction ad
 	                    Catch::Contains("Infeasible native selection"));
 	auto foreign = *result.best;
 	REQUIRE(foreign.children.size() == 1);
-	REQUIRE(foreign.children[0]->statistics->group != foreign.key.group);
+	REQUIRE(foreign.children[0]->statistics->group != foreign.key->group);
 	foreign.statistics = foreign.children[0]->statistics;
 	REQUIRE_THROWS_WITH(NativePlanSelection::ExtractPhysicalTree(memo, root, foreign, provider, budget),
 	                    Catch::Contains("statistics do not match their context"));
@@ -2769,8 +2771,8 @@ TEST_CASE("CBO child statistics columns cross merged groups in raw child coordin
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto result = engine.Optimize(root, required);
 	REQUIRE(result.best);
-	REQUIRE(result.best->children[0]->key.group == memo.ResolveGroup(swapped));
-	const auto &needed = result.best->children[0]->key.inputs.relational.statistics_columns;
+	REQUIRE(result.best->children[0]->key->group == memo.ResolveGroup(swapped));
+	const auto &needed = result.best->children[0]->key->inputs.relational.statistics_columns;
 	REQUIRE(needed.size() == 1);
 	REQUIRE(needed[0].slot == 1);
 	REQUIRE(result.best->statistics->GetColumns()[0].statistics);
@@ -3756,12 +3758,13 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 	CHECK_THROWS_MATCHES(
 	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {}, {{TableIndex(78), current}}), std::exception,
 	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
-	CostContext cost;
+	auto cost_key = make_shared_ptr<OptimizationContextKey>();
+	cost_key->group = aliases[0];
+	cost_key->statistics = provider.GetVersion();
+	cost_key->inputs.cte_statistics = {{TableIndex(77), current, baseline}};
+	CostContext cost(std::move(cost_key));
 	cost.state = CostContextState::COSTING;
 	cost.expression = expression;
-	cost.key.group = aliases[0];
-	cost.key.statistics = provider.GetVersion();
-	cost.key.inputs.cte_statistics = {{TableIndex(77), current, baseline}};
 	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
 	if (cost.statistics && cost.baseline_statistics) {
 		CHECK(cost.statistics->estimated_rows == 3);
@@ -3797,11 +3800,11 @@ TEST_CASE("CBO CTE consumers rebind complete producer populations and costing st
 	    provider.GetPlanStatisticsSnapshot(expression, aliases[0], {}, {},
 	                                       {{TableIndex(77), foreign.GetGroupStatisticsSnapshot(source)}}),
 	    std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
-	CostContext missing_baseline;
+	auto missing_baseline_key = make_shared_ptr<OptimizationContextKey>(*cost.key);
+	missing_baseline_key->inputs.cte_statistics[0].baseline = nullptr;
+	CostContext missing_baseline(std::move(missing_baseline_key));
 	missing_baseline.state = CostContextState::COSTING;
 	missing_baseline.expression = expression;
-	missing_baseline.key = cost.key;
-	missing_baseline.key.inputs.cte_statistics[0].baseline = nullptr;
 	CHECK_THROWS_MATCHES(missing_baseline.DeriveStatistics(memo, provider, budget), std::exception,
 	                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("CTE")));
 	CHECK(current->estimated_rows == 3);
@@ -3973,7 +3976,9 @@ TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected sta
 	child->statistics = current;
 	child->baseline_statistics = baseline;
 	cost.children[0] = child;
-	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	auto cost_key = make_shared_ptr<OptimizationContextKey>(*cost.key);
+	cost_key->inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	cost.key = std::move(cost_key);
 	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
 	if (selected && reference && cost.statistics && cost.baseline_statistics) {
 		const idx_t current_groups = empty_current ? 0 : local_group ? 2 : 1;
@@ -4012,14 +4017,14 @@ TEST_CASE("CBO scoped Aggregate groups use one outer value and keep selected sta
 			CHECK(view.relation.columns[0].total_domain.distinct_count == 50);
 			CHECK(view.relation.columns[0].current_domain.distinct_count == (empty_current || null_parameter ? 0 : 1));
 		}
-		CostContext missing;
+		auto missing_key = make_shared_ptr<OptimizationContextKey>(*cost.key);
+		missing_key->inputs.outer_statistics[0].baseline = nullptr;
+		CostContext missing(std::move(missing_key));
 		missing.state = CostContextState::COSTING;
 		missing.derive_plan_statistics = true;
 		missing.expression = cost.expression;
 		missing.physical_expression = cost.physical_expression;
-		missing.key = cost.key;
 		missing.children = cost.children;
-		missing.key.inputs.outer_statistics[0].baseline = nullptr;
 		CHECK_THROWS_MATCHES(missing.DeriveStatistics(memo, provider, budget), std::exception,
 		                     ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("outer")));
 		CHECK_FALSE(missing.statistics);
@@ -4148,7 +4153,9 @@ TEST_CASE("CBO scoped semi and anti joins bind parameters on the preserved side 
 	CHECK_NOTHROW(reference =
 	                  provider.GetPlanStatisticsSnapshot(expression, root, baseline, {{outer_baseline, idx_t(depth)}}));
 	auto cost = StatisticsParent(memo, provider, expression, current, baseline);
-	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	auto cost_key = make_shared_ptr<OptimizationContextKey>(*cost.key);
+	cost_key->inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	cost.key = std::move(cost_key);
 	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
 	if (selected && reference && cost.statistics && cost.baseline_statistics) {
 		CHECK(selected->estimated_rows == (empty_rhs ? (anti ? 60 : 0) : (anti ? 54 : 6)));
@@ -4221,7 +4228,9 @@ TEST_CASE("CBO scoped outer mark and single joins preserve native bounds and nul
 	CHECK_NOTHROW(reference =
 	                  provider.GetPlanStatisticsSnapshot(expression, root, baseline, {{outer_baseline, idx_t(depth)}}));
 	auto cost = StatisticsParent(memo, provider, expression, current, baseline);
-	cost.key.inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	auto cost_key = make_shared_ptr<OptimizationContextKey>(*cost.key);
+	cost_key->inputs.outer_statistics = {{outer_current, outer_baseline, idx_t(depth)}};
+	cost.key = std::move(cost_key);
 	CHECK_NOTHROW(cost.DeriveStatistics(memo, provider, budget));
 	if (selected && reference && cost.statistics && cost.baseline_statistics) {
 		const idx_t estimate = hard_empty ? 0 : left_only ? 3 : (empty_right ? 3 : 9);

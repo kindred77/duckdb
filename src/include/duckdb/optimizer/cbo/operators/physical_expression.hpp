@@ -17,8 +17,8 @@ public:
 	    : PhysicalExpressionHandle(memo_p, selected.physical_expression) {
 		const auto &physical = Descriptor();
 		if (!selected.IsExecutable() || selected.expression != physical.origin ||
-		    selected.key.implementations != physical.implementation_version ||
-		    selected.key.group != memo->ResolveGroup(memo->GetExpressionGroup(expression))) {
+		    selected.key->implementations != physical.implementation_version ||
+		    selected.key->group != memo->ResolveGroup(memo->GetExpressionGroup(expression))) {
 			throw InternalException("Invalid fixed physical selection");
 		}
 		if (selected.children.size() != ChildGroups().size()) {
@@ -68,7 +68,7 @@ public:
 	const CostContext &SelectedChild(idx_t slot) const {
 		const auto &children = Selection().children;
 		if (slot >= children.size() || !children[slot] ||
-		    children[slot]->key.group != memo->ResolveGroup(ChildGroups()[slot])) {
+		    children[slot]->key->group != memo->ResolveGroup(ChildGroups()[slot])) {
 			throw InternalException("Invalid physical input selection");
 		}
 		return *children[slot];

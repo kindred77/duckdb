@@ -90,7 +90,7 @@ RecipeCatalog::ValidateParameters(const shared_ptr<const NativeCandidateParamete
 
 const NativeCandidateParameters &RecipeCatalog::Parameters(const CostContext &selected) const {
 	const auto &parameters = ValidateParameters(NativeParameters(selected.parameters), selected.implementation);
-	if (selected.key.implementations != parameters.provider_version || selected.expression != parameters.expression) {
+	if (selected.key->implementations != parameters.provider_version || selected.expression != parameters.expression) {
 		throw InternalException("Native selection belongs to different implementation parameters");
 	}
 	return parameters;

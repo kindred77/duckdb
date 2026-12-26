@@ -130,7 +130,7 @@ public:
 	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalTree(GroupId root, const CostContext &selected,
 	                                                        optional_ptr<Binder> binder,
 	                                                        optional_ptr<Optimizer> join_filters, bool verify) {
-		stage = selected.key.stage;
+		stage = selected.key->stage;
 		if (!stage.IsValid()) {
 			throw InternalException("Native selection has an invalid search stage");
 		}
@@ -190,21 +190,21 @@ private:
 	cbo::PhysicalExpressionHandle ValidateSelection(GroupId raw_group, const CostContext &plan) {
 		budget.RecordMandatoryWork();
 		CheckCurrent();
-		if (plan.key.group != memo.ResolveGroup(raw_group) || plan.key.implementations != provider_version ||
-		    !(plan.key.statistics == statistics_version)) {
+		if (plan.key->group != memo.ResolveGroup(raw_group) || plan.key->implementations != provider_version ||
+		    !(plan.key->statistics == statistics_version)) {
 			throw InternalException("Native selection belongs to a different context or provider");
 		}
-		if (!plan.IsExecutable() || !plan.properties.Satisfies(plan.key.required, plan.key.environment.topology)) {
+		if (!plan.IsExecutable() || !plan.properties.Satisfies(plan.key->required, plan.key->environment.topology)) {
 			throw InternalException("Infeasible native selection");
 		}
-		if (plan.key.stage != stage) {
+		if (plan.key->stage != stage) {
 			throw InternalException("Native selection mixes search stages");
 		}
 		auto validate = [&](const NativeStatisticsSnapshot &statistics) {
 			budget.RecordMandatoryWork();
-			if (!(statistics.version == statistics_version) || statistics.group != plan.key.group ||
+			if (!(statistics.version == statistics_version) || statistics.group != plan.key->group ||
 			    !statistics.HasCurrentGroup(memo, budget) ||
-			    statistics.bindings != memo.GetOriginalOutputBindings(plan.key.group)) {
+			    statistics.bindings != memo.GetOriginalOutputBindings(plan.key->group)) {
 				throw InternalException("Native selection statistics do not match their context");
 			}
 		};
@@ -220,7 +220,7 @@ private:
 	                                                        const vector<GroupId> &groups) {
 		auto &recipe = provider.GetParameters(plan);
 		if (recipe.expression != plan.expression ||
-		    memo.ResolveGroup(memo.GetExpressionGroup(plan.expression)) != plan.key.group ||
+		    memo.ResolveGroup(memo.GetExpressionGroup(plan.expression)) != plan.key->group ||
 		    plan.enforcer != !recipe.enforced_order.keys.empty()) {
 			throw InternalException("Native selection does not match its frozen implementation parameters");
 		}
@@ -229,7 +229,7 @@ private:
 			throw InternalException("Native selection does not match its physical Memo expression");
 		}
 		if (plan.enforcer) {
-			if (groups.size() != 1 || memo.ResolveGroup(groups[0]) != plan.key.group) {
+			if (groups.size() != 1 || memo.ResolveGroup(groups[0]) != plan.key->group) {
 				throw InternalException("Native enforcer has invalid physical Memo children");
 			}
 		} else if (recipe.implementation == NativePhysicalImplementation::PUBLISHED) {
@@ -264,7 +264,7 @@ private:
 		auto &binding = NativeBinding(*result);
 		binding.implementation = recipe.implementation;
 		binding.physical_operator = recipe.physical_operator;
-		result->source_stage = plan.key.stage.index;
+		result->source_stage = plan.key->stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;
 		result->known_rows = plan.statistics->rows;
@@ -372,7 +372,7 @@ private:
 		if (binder) {
 			if (plan.enforcer) {
 				const auto mapping =
-				    memo.GetSlotMapping(plan.key.group, raw_group, [&]() { budget.RecordMandatoryWork(); });
+				    memo.GetSlotMapping(plan.key->group, raw_group, [&]() { budget.RecordMandatoryWork(); });
 				result->mapping->BindEnforcer({*result, recipe, mapping, budget});
 			} else {
 				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder, cte_instance);
@@ -406,7 +406,7 @@ private:
 	void BindSelectedCTEReference(const CostContext &plan, LogicalCTERef &reference) {
 		auto producer = physical_cte_producers.find(reference.cte_index);
 		if (producer != physical_cte_producers.end()) {
-			for (const auto &input : plan.key.inputs.cte_plans) {
+			for (const auto &input : plan.key->inputs.cte_plans) {
 				budget.RecordMandatoryWork();
 				if (input == producer->second.selection) {
 					reference.cte_index = producer->second.instance;

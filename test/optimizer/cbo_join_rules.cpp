@@ -1013,7 +1013,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 			REQUIRE(result.best);
 			REQUIRE(result.best->IsExecutable());
-			REQUIRE(result.best->key.statistics == stats.GetVersion());
+			REQUIRE(result.best->key->statistics == stats.GetVersion());
 			if (result.outcome == SearchOutcome::COMPLETED) {
 				break;
 			}
@@ -1037,15 +1037,15 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		using Tree = pair<idx_t, string>;
 		std::function<Tree(const CostContext &)> tree = [&](const CostContext &plan) -> Tree {
 			REQUIRE(plan.IsExecutable());
-			REQUIRE(plan.key.stage == SearchStageId(7));
-			REQUIRE(plan.key.statistics == version);
+			REQUIRE(plan.key->stage == SearchStageId(7));
+			REQUIRE(plan.key->statistics == version);
 			auto implementation = provider.GetParameters(plan).implementation;
 			if (implementation == NativePhysicalImplementation::TABLE_SCAN) {
 				const auto &get = memo.GetOperatorSnapshot(plan.expression).GetOperator().Cast<LogicalGet>();
 				const auto position = positions.at(get.table_index);
 				return {idx_t(1) << position, "t" + to_string(position)};
 			}
-			const auto &inputs = plan.key.inputs;
+			const auto &inputs = plan.key->inputs;
 			if (!inputs.cte_plans.empty()) {
 				REQUIRE(shared);
 				REQUIRE(inputs.cte_plans.size() == 1);
@@ -1057,8 +1057,8 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				CHECK(stats_input.selected == binding.producer->statistics);
 				CHECK(stats_input.baseline == binding.producer->baseline_statistics);
 				for (auto &child : plan.children) {
-					CHECK(child->key.inputs.cte_plans == inputs.cte_plans);
-					CHECK(child->key.inputs.cte_statistics == inputs.cte_statistics);
+					CHECK(child->key->inputs.cte_plans == inputs.cte_plans);
+					CHECK(child->key->inputs.cte_statistics == inputs.cte_statistics);
 				}
 			}
 			if (implementation == Impl::COLUMN_DATA_SCAN) {
@@ -1069,7 +1069,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			if (plan.children.size() == 1) {
 				REQUIRE(grouped);
 				auto child = tree(*plan.children[0]);
-				REQUIRE(child.first == (plan.key.inputs.cte_plans.empty() ? all : 0));
+				REQUIRE(child.first == (plan.key->inputs.cte_plans.empty() ? all : 0));
 				return {child.first, to_string(static_cast<idx_t>(implementation)) + "(" + child.second + ")"};
 			}
 			REQUIRE(plan.children.size() == 2);
@@ -1080,7 +1080,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				REQUIRE(shared);
 				REQUIRE(left.first == all);
 				REQUIRE(right.first == 0);
-				const auto &bindings = plan.children[1]->key.inputs.cte_plans;
+				const auto &bindings = plan.children[1]->key->inputs.cte_plans;
 				REQUIRE(bindings.size() == 1);
 				CHECK(bindings[0].producer == plan.children[0]);
 				CHECK(bindings[0].execution_policy == plan.input.cte_policy);
@@ -1113,7 +1113,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 			for (auto &child : plan.children) {
 				children.push_back(child->cost);
 			}
-			const auto recalculated = NativeCostModel().Estimate(plan.input, plan.key.environment.resources, children);
+			const auto recalculated = NativeCostModel().Estimate(plan.input, plan.key->environment.resources, children);
 			const auto &cost = plan.cost;
 			REQUIRE(recalculated.feasible);
 			if (plan.input.operation == CostOperation::INTERSECT_ALL ||
@@ -1128,7 +1128,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					CHECK(window.grouping.global_rows ==
 					      plan.children[i]->statistics->GetCardinalityForCost().GetDouble());
 				}
-				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key.environment.resources, children);
+				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key->environment.resources, children);
 				CHECK(lower.total <= cost.total);
 				CHECK(lower.peak_memory_bytes <= cost.peak_memory_bytes);
 			}
@@ -1142,13 +1142,13 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					stage.topology = plan.input.topology;
 					stage.threads = plan.input.threads;
 					stage.parallel = plan.input.parallel;
-					running = NativeCostModel().Estimate(stage, plan.key.environment.resources, {running});
+					running = NativeCostModel().Estimate(stage, plan.key->environment.resources, {running});
 					REQUIRE(running.feasible);
 				}
 				CHECK(running.total == cost.total);
 				CHECK(running.peak_memory_bytes == cost.peak_memory_bytes);
 				CHECK(cost.child_cost == children.front().total);
-				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key.environment.resources, children);
+				auto lower = NativeCostModel().GetLowerBound(plan.input, plan.key->environment.resources, children);
 				CHECK(lower.total <= cost.total);
 				CHECK(lower.peak_memory_bytes <= cost.peak_memory_bytes);
 			}
@@ -1161,8 +1161,8 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		idx_t skipped = 0, tightened = 0;
 		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			const auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
-			if (context.key.stage != SearchStageId(7) || !(context.key.statistics == version) ||
-			    context.key.implementations != provider.GetVersion()) {
+			if (context.key->stage != SearchStageId(7) || !(context.key->statistics == version) ||
+			    context.key->implementations != provider.GetVersion()) {
 				continue;
 			}
 			for (auto &record : context.cost_contexts) {
@@ -1178,7 +1178,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					for (auto &child : record->children) {
 						children.push_back(child->cost);
 					}
-					const auto &resources = context.key.environment.resources;
+					const auto &resources = context.key->environment.resources;
 					const auto full = NativeCostModel().Estimate(record->input, resources, children);
 					REQUIRE(full.feasible);
 					total = full.total;

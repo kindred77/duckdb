@@ -83,9 +83,9 @@ SearchCandidateBatch PhysicalSearchSession::PrepareCandidate(GroupExpressionId p
 
 SearchCandidateBatch PhysicalSearchSession::GetEnforcers(const CostContext &selected, SearchBudget &budget,
                                                          optional_ptr<RequestCursor> cursor) {
-	auto group = selected.key.group;
-	auto &required = selected.key.required;
-	auto &environment = selected.key.environment;
+	auto group = selected.key->group;
+	auto &required = selected.key->required;
+	auto &environment = selected.key->environment;
 	if (selected.properties.Satisfies(required, environment.topology)) {
 		return {};
 	}
