@@ -81,42 +81,42 @@ static unique_ptr<Expression> RemoveCapturedDynamicHints(unique_ptr<Expression> 
 	}
 	if (expression->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 		auto &children = expression->Cast<BoundConjunctionExpression>().GetChildrenMutable();
-		vector<unique_ptr<Expression>> retained;
+		idx_t retained = 0;
 		for (auto &child : children) {
-			auto copy = RemoveCapturedDynamicHints(std::move(child));
-			if (copy) {
-				retained.push_back(std::move(copy));
+			auto predicate = RemoveCapturedDynamicHints(std::move(child));
+			if (predicate) {
+				children[retained++] = std::move(predicate);
 			}
 		}
-		if (retained.empty()) {
+		children.resize(retained);
+		if (children.empty()) {
 			return nullptr;
 		}
-		if (retained.size() == 1) {
-			return std::move(retained[0]);
+		if (children.size() == 1) {
+			return std::move(children[0]);
 		}
-		children = std::move(retained);
 	}
 	return expression;
 }
 
-static TableFilterSet CopyCapturedScanFilters(const TableFilterSet &source) {
+static TableFilterSet TakeCapturedScanFilters(TableFilterSet source) {
 	TableFilterSet result;
-	auto copy_filter = [](const TableFilter &filter) -> unique_ptr<TableFilter> {
+	auto take_filter = [](TableFilter &filter) -> unique_ptr<TableFilter> {
 		auto &source_filter = ExpressionFilter::GetExpressionFilter(filter, "Memo scan snapshot");
-		auto expression = RemoveCapturedDynamicHints(source_filter.expr->Copy());
+		auto expression = RemoveCapturedDynamicHints(std::move(source_filter.expr));
 		if (!expression) {
 			return nullptr;
 		}
-		return make_uniq<ExpressionFilter>(std::move(expression), source_filter.column_indexes);
+		return make_uniq<ExpressionFilter>(std::move(expression), std::move(source_filter.column_indexes));
 	};
 	for (auto &entry : source.ColumnFilters()) {
-		auto filter = copy_filter(entry.Filter());
+		auto filter = take_filter(entry.Filter());
 		if (filter) {
 			result.PushFilter(entry.GetIndex(), std::move(filter));
 		}
 	}
 	for (auto &entry : source.GetMultiColumnFilters()) {
-		auto filter = copy_filter(*entry);
+		auto filter = take_filter(*entry);
 		if (filter) {
 			result.PushMultiColumnFilter(std::move(filter));
 		}
@@ -369,7 +369,7 @@ CapturedNativeOperator NativeOperatorSnapshot::CaptureOperator(unique_ptr<Logica
 	}
 	if (node->type == LogicalOperatorType::LOGICAL_GET) {
 		auto &get = node->Cast<LogicalGet>();
-		get.table_filters = CopyCapturedScanFilters(get.table_filters);
+		get.table_filters = TakeCapturedScanFilters(std::move(get.table_filters));
 	}
 	CapturedNativeOperator result;
 	result.snapshot = make_uniq<NativeOperatorSnapshot>();

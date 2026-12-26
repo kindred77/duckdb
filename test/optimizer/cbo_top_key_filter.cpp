@@ -488,14 +488,18 @@ TEST_CASE("CBO scan snapshots retain static optional pruning hints", "[cbo][cbo_
 	get.table_filters.ClearFilters();
 	auto predicate = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_GREATERTHAN, Value::BIGINT(2));
 	auto optional = CreateOptionalFilterExpression(std::move(predicate->expr), LogicalType::BIGINT);
+	optional_ptr<const Expression> original = *optional;
 	auto expected = optional->Copy();
 	get.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(optional)));
 	REQUIRE(CostBasedOptimizer::CanOptimize(*con.context, get));
 	auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(scan));
+	const auto &frozen = captured.snapshot->GetOperator().Cast<LogicalGet>().table_filters;
+	REQUIRE(frozen.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>().expr.get() == original.get());
 	auto copy = captured.snapshot->CopyOperatorWithoutChildren();
 	auto &filters = copy->Cast<LogicalGet>().table_filters;
 	REQUIRE(filters.ColumnFilterCount() == 1);
 	auto &retained = filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>();
+	REQUIRE(retained.expr.get() != original.get());
 	REQUIRE(retained.expr->Equals(*expected));
 	con.Rollback();
 }
