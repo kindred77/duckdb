@@ -184,13 +184,17 @@ private:
 		if (plan.key.stage != stage) {
 			throw InternalException("Native selection mixes search stages");
 		}
-		for (auto &statistics : {plan.statistics, plan.baseline_statistics}) {
+		auto validate = [&](const NativeStatisticsSnapshot &statistics) {
 			budget.RecordMandatoryWork();
-			if (!(statistics->version == statistics_version) || statistics->group != plan.key.group ||
-			    !statistics->HasCurrentGroup(memo, budget) ||
-			    statistics->bindings != memo.GetOriginalOutputBindings(plan.key.group)) {
+			if (!(statistics.version == statistics_version) || statistics.group != plan.key.group ||
+			    !statistics.HasCurrentGroup(memo, budget) ||
+			    statistics.bindings != memo.GetOriginalOutputBindings(plan.key.group)) {
 				throw InternalException("Native selection statistics do not match their context");
 			}
+		};
+		validate(*plan.statistics);
+		if (plan.baseline_statistics != plan.statistics) {
+			validate(*plan.baseline_statistics);
 		}
 		return cbo::PhysicalExpressionHandle(memo, plan);
 	}

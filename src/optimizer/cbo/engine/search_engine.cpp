@@ -116,6 +116,14 @@ static bool SameStatisticsSnapshot(const shared_ptr<const NativeStatisticsSnapsh
 	return left == right || (left && right && *left == *right);
 }
 
+static bool SameStatisticsPair(const shared_ptr<const NativeStatisticsSnapshot> &left,
+                               const shared_ptr<const NativeStatisticsSnapshot> &left_baseline,
+                               const shared_ptr<const NativeStatisticsSnapshot> &right,
+                               const shared_ptr<const NativeStatisticsSnapshot> &right_baseline) {
+	return SameStatisticsSnapshot(left, right) && ((left == left_baseline && right == right_baseline) ||
+	                                               SameStatisticsSnapshot(left_baseline, right_baseline));
+}
+
 static void CanonicalizeStatistics(shared_ptr<const NativeStatisticsSnapshot> &current,
                                    shared_ptr<const NativeStatisticsSnapshot> &baseline,
                                    const shared_ptr<const NativeStatisticsSnapshot> &group) {
@@ -181,11 +189,15 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		throw InvalidInputException("CBO plan statistics belong to a different query or Memo version");
 	}
 	if (statistics || baseline_statistics) {
-		for (auto &snapshot : {statistics, baseline_statistics}) {
+		auto validate = [&](const auto &snapshot) {
 			if (snapshot && (!(snapshot->version == key.statistics) || snapshot->group != key.group ||
 			                 !snapshot->HasCurrentGroup(memo, budget))) {
 				throw InvalidInputException("stale or foreign CBO cost context statistics identity");
 			}
+		};
+		validate(statistics);
+		if (baseline_statistics != statistics) {
+			validate(baseline_statistics);
 		}
 		if (!statistics || !baseline_statistics) {
 			throw InternalException("CBO cost context has a partial statistics pair");
@@ -295,13 +307,11 @@ bool RequiredRelationalProperties::operator==(const RequiredRelationalProperties
 }
 
 bool StatisticsContextInput::operator==(const StatisticsContextInput &other) const {
-	return depth == other.depth && SameStatisticsSnapshot(selected, other.selected) &&
-	       SameStatisticsSnapshot(baseline, other.baseline);
+	return depth == other.depth && SameStatisticsPair(selected, baseline, other.selected, other.baseline);
 }
 
 bool CTEStatisticsInput::operator==(const CTEStatisticsInput &other) const {
-	return cte == other.cte && SameStatisticsSnapshot(selected, other.selected) &&
-	       SameStatisticsSnapshot(baseline, other.baseline);
+	return cte == other.cte && SameStatisticsPair(selected, baseline, other.selected, other.baseline);
 }
 
 bool CTEPlanInput::operator==(const CTEPlanInput &other) const {
@@ -324,11 +334,6 @@ namespace {
 bool SameParentCostInputs(const CostContext &left, const CostContext &right) {
 	return left.input.output.SameBatching(right.input.output) &&
 	       GetFinalizeSource(left.input.operation) == GetFinalizeSource(right.input.operation);
-}
-
-bool SamePlanStatistics(const CostContext &left, const CostContext &right) {
-	return SameStatisticsSnapshot(left.statistics, right.statistics) &&
-	       SameStatisticsSnapshot(left.baseline_statistics, right.baseline_statistics);
 }
 
 bool DominatesMemory(const CostEstimate &left, const CostEstimate &right) {
@@ -357,28 +362,34 @@ hash_t MixContextHash(hash_t seed, hash_t value) {
 	return CombineHash(Hash(seed), value);
 }
 
+pair<hash_t, hash_t> StatisticsHashes(const shared_ptr<const NativeStatisticsSnapshot> &selected,
+                                      const shared_ptr<const NativeStatisticsSnapshot> &baseline) {
+	const auto current = selected ? selected->HashValue() : 0;
+	return {current, baseline == selected ? current : (baseline ? baseline->HashValue() : 0)};
+}
+
 hash_t HashContextKey(const OptimizationContextKey &key) {
 	auto hash = MixContextHash(Hash(key.group.index), Hash(key.stage.index));
 	for (auto &column : key.inputs.relational.statistics_columns) {
 		hash = MixContextHash(MixContextHash(hash, Hash(column.slot)), column.type.Hash());
 	}
+	auto mix_statistics = [&](const auto &input) {
+		const auto hashes = StatisticsHashes(input.selected, input.baseline);
+		hash = MixContextHash(hash, hashes.first);
+		hash = MixContextHash(hash, Hash(bool(input.baseline)));
+		if (input.baseline) {
+			hash = MixContextHash(hash, hashes.second);
+		}
+	};
 	hash = MixContextHash(hash, Hash(key.inputs.outer_statistics.size()));
 	for (auto &input : key.inputs.outer_statistics) {
 		hash = MixContextHash(hash, Hash(input.depth));
-		hash = MixContextHash(hash, input.selected ? input.selected->HashValue() : 0);
-		hash = MixContextHash(hash, Hash(bool(input.baseline)));
-		if (input.baseline) {
-			hash = MixContextHash(hash, input.baseline->HashValue());
-		}
+		mix_statistics(input);
 	}
 	hash = MixContextHash(hash, Hash(key.inputs.cte_statistics.size()));
 	for (auto &input : key.inputs.cte_statistics) {
 		hash = MixContextHash(hash, Hash(input.cte.index));
-		hash = MixContextHash(hash, input.selected ? input.selected->HashValue() : 0);
-		hash = MixContextHash(hash, Hash(bool(input.baseline)));
-		if (input.baseline) {
-			hash = MixContextHash(hash, input.baseline->HashValue());
-		}
+		mix_statistics(input);
 	}
 	hash = MixContextHash(hash, Hash(key.inputs.cte_plans.size()));
 	for (auto &input : key.inputs.cte_plans) {
@@ -613,7 +624,7 @@ struct SearchEngine::State {
 	void ValidateStatisticsPair(const shared_ptr<const NativeStatisticsSnapshot> &selected,
 	                            const shared_ptr<const NativeStatisticsSnapshot> &baseline) {
 		ValidateStatisticsSnapshot(selected);
-		if (baseline) {
+		if (baseline && baseline != selected) {
 			ValidateStatisticsSnapshot(baseline);
 			if (memo.ResolveGroup(selected->group) != memo.ResolveGroup(baseline->group) ||
 			    selected->bindings != baseline->bindings) {
@@ -670,8 +681,8 @@ struct SearchEngine::State {
 			auto population = std::find_if(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
 			                               [&](const CTEStatisticsInput &entry) { return entry.cte == input.cte; });
 			if (population == inputs.cte_statistics.end() ||
-			    !SameStatisticsSnapshot(population->selected, producer->statistics) ||
-			    !SameStatisticsSnapshot(population->baseline, producer->baseline_statistics)) {
+			    !SameStatisticsPair(population->selected, population->baseline, producer->statistics,
+			                        producer->baseline_statistics)) {
 				throw InvalidInputException("CBO CTE physical input changes its selected producer statistics pair");
 			}
 			if (!plans.empty() && plans.back().cte == input.cte) {
@@ -948,7 +959,9 @@ struct SearchEngine::State {
 	}
 
 	static bool Comparable(const CostContext &left, const CostContext &right) {
-		return SameParentCostInputs(left, right) && SamePlanStatistics(left, right) &&
+		return SameParentCostInputs(left, right) &&
+		       SameStatisticsPair(left.statistics, left.baseline_statistics, right.statistics,
+		                          right.baseline_statistics) &&
 		       left.properties == right.properties;
 	}
 
@@ -1130,8 +1143,8 @@ struct SearchEngine::State {
 			auto hash = MixContextHash(Hash(plan.input.output.batch_rows),
 			                           Hash(idx_t(GetFinalizeSource(plan.input.operation))));
 			hash = MixContextHash(hash, Hash(plan.properties.order.keys.size()));
-			hash = MixContextHash(hash, plan.statistics ? plan.statistics->HashValue() : 0);
-			cursor.hash = MixContextHash(hash, plan.baseline_statistics ? plan.baseline_statistics->HashValue() : 0);
+			const auto hashes = StatisticsHashes(plan.statistics, plan.baseline_statistics);
+			cursor.hash = MixContextHash(MixContextHash(hash, hashes.first), hashes.second);
 		}
 		auto entry = context.frontier_index.find(*cursor.hash);
 		if (entry == context.frontier_index.end()) {
