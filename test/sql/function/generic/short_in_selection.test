@@ -1,0 +1,54 @@
+# name: test/sql/function/generic/short_in_selection.test
+# description: Select numeric IN and NOT IN lists over nullable probes and subsets
+# group: [generic]
+
+statement ok
+SET disabled_optimizers='in_clause,filter_pushdown'
+
+statement ok
+CREATE TABLE probes AS SELECT i, nullif(i%5,4) AS k FROM range(10000) t(i)
+
+query I
+SELECT count(*) FROM probes WHERE k IN (0, 3)
+----
+4000
+
+query I
+SELECT count(*) FROM probes WHERE k NOT IN (0, 3, 3)
+----
+4000
+
+query I
+SELECT count(*) FROM probes WHERE i%2=0 AND k::SMALLINT IN (0,1,2,3)
+----
+4000
+
+query I
+SELECT count(*) FROM probes WHERE k IN (0, NULL) OR k NOT IN (1, 2)
+----
+4000
+
+query I
+SELECT count(*) FROM probes WHERE k NOT IN (0, NULL)
+----
+0
+
+query I
+SELECT count(*) FROM probes WHERE k IN (i%5, 0)
+----
+8000
+
+query I
+SELECT count(*) FROM (VALUES ('NaN'::DOUBLE), (NULL), (-0.0), (4.0)) t(x) WHERE x IN ('NaN'::DOUBLE, 0::DOUBLE)
+----
+2
+
+query I
+SELECT count(*) FROM probes WHERE (k+1)::DECIMAL(9,2) IN (1.00, 2.00)
+----
+4000
+
+statement error
+SELECT count(*) FROM probes WHERE CAST(i AS TINYINT) IN (0,1)
+----
+<REGEX>:.*out of range.*

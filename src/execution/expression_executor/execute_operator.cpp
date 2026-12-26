@@ -1,3 +1,7 @@
+#include "duckdb/common/in_clause.hpp"
+#include "duckdb/common/operator/comparison_operators.hpp"
+#include "duckdb/common/vector_operations/unary_executor.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/common/vector_operations/null_selection.hpp"
 #include "duckdb/execution/expression_executor.hpp"
@@ -46,10 +50,82 @@ unique_ptr<ExpressionState> ExpressionExecutor::InitializeState(const BoundOpera
 	return result;
 }
 
+static bool HasShortConstantList(const BoundOperatorExpression &expr) {
+	auto &children = expr.GetChildren();
+	if (children.size() < 3 || children.size() >= IN_CLAUSE_REWRITE_THRESHOLD) {
+		return false;
+	}
+	for (idx_t i = 1; i < children.size(); i++) {
+		auto &item = *children[i];
+		if (item.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+		    item.GetReturnType() != children[0]->GetReturnType() ||
+		    item.Cast<BoundConstantExpression>().GetValue().IsNull()) {
+			return false;
+		}
+	}
+	return true;
+}
+
+template <class T, idx_t N>
+static idx_t SelectConstantList(const BoundOperatorExpression &expr, const Vector &input,
+                                optional_ptr<const SelectionVector> sel, idx_t count,
+                                optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
+	T values[N];
+	for (idx_t i = 0; i < N; i++) {
+		values[i] = expr.GetChildren()[i + 1]->Cast<BoundConstantExpression>().GetValue().GetValueUnsafe<T>();
+	}
+	const bool negate = expr.GetExpressionType() == ExpressionType::COMPARE_NOT_IN;
+	return UnaryExecutor::Select<T>(
+	    input, sel.get(), count,
+	    [&](T value) {
+		    // Keep the comparison loop independent of match selectivity.
+		    uint32_t found = 0;
+		    for (idx_t i = 0; i < N; i++) {
+			    found |= Equals::Operation(value, values[i]);
+		    }
+		    return bool(found) != negate;
+	    },
+	    true_sel.get(), false_sel.get());
+}
+
 idx_t ExpressionExecutor::Select(const BoundOperatorExpression &expr, ExpressionState &state,
                                  optional_ptr<const SelectionVector> sel, idx_t count,
                                  optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
 	const auto type = expr.GetExpressionType();
+	if ((type == ExpressionType::COMPARE_IN || type == ExpressionType::COMPARE_NOT_IN) && HasShortConstantList(expr)) {
+		auto &probe = *expr.GetChildren()[0];
+		auto select_list = [&](auto tag) {
+			using T = decltype(tag);
+			state.intermediate_chunk.Reset();
+			auto &input = state.intermediate_chunk.data[0];
+			Execute(probe, state.child_states[0].get(), sel.get(), count, input);
+			static_assert(IN_CLAUSE_REWRITE_THRESHOLD == 6, "Update short list lengths");
+			switch (expr.GetChildren().size()) {
+			case 3:
+				return SelectConstantList<T, 2>(expr, input, sel, count, true_sel, false_sel);
+			case 4:
+				return SelectConstantList<T, 3>(expr, input, sel, count, true_sel, false_sel);
+			default:
+				return SelectConstantList<T, 4>(expr, input, sel, count, true_sel, false_sel);
+			}
+		};
+		switch (probe.GetReturnType().InternalType()) {
+		case PhysicalType::INT8:
+			return select_list(int8_t {});
+		case PhysicalType::INT16:
+			return select_list(int16_t {});
+		case PhysicalType::INT32:
+			return select_list(int32_t {});
+		case PhysicalType::INT64:
+			return select_list(int64_t {});
+		case PhysicalType::FLOAT:
+			return select_list(float {});
+		case PhysicalType::DOUBLE:
+			return select_list(double {});
+		default:
+			break;
+		}
+	}
 	if (type != ExpressionType::OPERATOR_IS_NULL && type != ExpressionType::OPERATOR_IS_NOT_NULL) {
 		return DefaultSelect(expr, &state, sel.get(), count, true_sel.get(), false_sel.get());
 	}
