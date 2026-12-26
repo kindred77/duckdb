@@ -151,8 +151,9 @@ private:
 	void DecodePage(const BaseColumnSpec &column, BaseReadMetrics &sample, optional_ptr<ScanReadMetrics> scan,
 	                DataChunk &values) {
 		const auto &page = Page(column.column_id);
-		rocksdb::PinnableSlice value;
+		// Keep the charge until the slice has released its owned copy.
 		Reservation encoded(snapshot.domain->manager, 0);
+		rocksdb::PinnableSlice value;
 		std::string_view bytes;
 		if (entry.pending_data) {
 			Require(entry.pending_data->PageCount() == entry.pending->pages.size(),
@@ -646,6 +647,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 	if (scan_metrics && !overlay) {
 		++scan_metrics->delta_gets;
 	}
+	std::optional<Reservation> encoded;
 	rocksdb::PinnableSlice value;
 	const auto status = [&]() {
 		ScanReadTimer get_time(scan_metrics, &ScanReadMetrics::delta_get_ns);
@@ -661,7 +663,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		scan_metrics->delta_bytes += value.size();
 	}
 	Require(value.size() <= page_limit, "Original Delta page exceeds page limit");
-	Reservation encoded(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+	encoded.emplace(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
 	consume(value.ToStringView());
 }
 
