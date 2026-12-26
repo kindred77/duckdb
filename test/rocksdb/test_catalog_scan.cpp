@@ -2150,6 +2150,7 @@ TEST_CASE("Original SQL source metrics preserve EOF failure and disabled observa
 	const auto schema = *storage.CatalogName(0, "main");
 	const auto table = *storage.CatalogName(schema, "t");
 	auto entry = catalog.Table(transaction, catalog.Schema(transaction, schema), table);
+	WarmGroupSynopses(*catalog.Domain(), table, 1, 1);
 	ClientConfig::GetConfig(*connection.context).enable_profiler = mode != 0;
 	unique_ptr<FunctionData> bind;
 	auto function = entry->GetScanFunction(*connection.context, bind);

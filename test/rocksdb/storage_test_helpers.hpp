@@ -48,6 +48,15 @@ inline CommitOutcome Commit(StorageTransaction &transaction) {
 	return result;
 }
 
+// Include shared synopsis cache entries in the baseline before measuring transient memory.
+inline void WarmGroupSynopses(StorageDomain &domain, TableId table, TabletId tablet, uint32_t group) {
+	StatsOptions options;
+	options.collect_synopsis = true;
+	options.after_group_id = group - 1;
+	options.through_group_id = group;
+	REQUIRE(domain.CaptureSnapshot()->GetStats(table, tablet, options).group_count == 1);
+}
+
 inline void FlushBase(StorageDomain &domain, TableId table, TabletId tablet = 1, RowGroupId group = 0) {
 	const auto groups = group ? vector<RowGroupId> {group} : domain.CaptureSnapshot()->RowGroups(table, tablet);
 	if (groups.empty()) {
