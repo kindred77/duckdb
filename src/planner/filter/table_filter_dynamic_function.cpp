@@ -9,6 +9,7 @@
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "duckdb/planner/filter/table_filter_function_helpers.hpp"
 
+#include "duckdb/common/vector_operations/vector_operations.hpp"
 #include "duckdb/execution/expression_executor_state.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
@@ -92,26 +93,6 @@ bool DynamicFilterFunctionData::Equals(const FunctionData &other_p) const {
 	return filter_data.get() == other.filter_data.get();
 }
 
-static idx_t SelectDynamicFilter(Vector &input, ExpressionType comparison_type, const Value &constant,
-                                 SelectionVector &result_sel, idx_t count) {
-	UnifiedVectorFormat input_data;
-	input.ToUnifiedFormat(input_data);
-
-	idx_t approved_count = 0;
-	for (idx_t i = 0; i < count; i++) {
-		auto idx = input_data.sel->get_index(i);
-		if (!input_data.validity.RowIsValid(idx)) {
-			continue;
-		}
-		auto value = input.GetValue(idx);
-		if (!DynamicFilterData::CompareValue(comparison_type, constant, value)) {
-			continue;
-		}
-		result_sel.set_index(approved_count++, i);
-	}
-	return approved_count;
-}
-
 static idx_t DynamicFilterSelect(DataChunk &args, ExpressionState &state, optional_ptr<const SelectionVector> sel,
                                  optional_ptr<SelectionVector> true_sel, optional_ptr<SelectionVector> false_sel) {
 	auto &func_expr = state.expr.Cast<BoundFunctionExpression>();
@@ -129,10 +110,32 @@ static idx_t DynamicFilterSelect(DataChunk &args, ExpressionState &state, option
 		constant = func_data.filter_data->constant;
 	}
 
-	SelectionVector temp_true;
-	auto &result_true_sel = GetFilterResultSelection(count, sel, true_sel, temp_true);
-	auto approved_count = SelectDynamicFilter(args.data[0], comparison_type, constant, result_true_sel, count);
-	return TranslateSelection(count, sel, result_true_sel, approved_count, true_sel, false_sel);
+	auto &input = args.data[0];
+	if (count && input.GetVectorType() == VectorType::CONSTANT_VECTOR) {
+		auto value = input.GetValue(0);
+		if (!value.IsNull() && DynamicFilterData::CompareValue(comparison_type, constant, value)) {
+			return SetAllTrueSelection(count, sel, true_sel, false_sel);
+		}
+		SetAllTrueSelection(count, sel, false_sel, true_sel);
+		return 0;
+	}
+	Vector boundary(constant, count_t(count));
+	switch (comparison_type) {
+	case ExpressionType::COMPARE_EQUAL:
+		return VectorOperations::Equals(input, boundary, sel, count, true_sel, false_sel);
+	case ExpressionType::COMPARE_NOTEQUAL:
+		return VectorOperations::NotEquals(input, boundary, sel, count, true_sel, false_sel);
+	case ExpressionType::COMPARE_LESSTHAN:
+		return VectorOperations::LessThan(input, boundary, sel, count, true_sel, false_sel);
+	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
+		return VectorOperations::LessThanEquals(input, boundary, sel, count, true_sel, false_sel);
+	case ExpressionType::COMPARE_GREATERTHAN:
+		return VectorOperations::GreaterThan(input, boundary, sel, count, true_sel, false_sel);
+	case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
+		return VectorOperations::GreaterThanEquals(input, boundary, sel, count, true_sel, false_sel);
+	default:
+		throw InternalException("Unknown dynamic filter comparison");
+	}
 }
 
 ScalarFunction DynamicFilterScalarFun::GetFunction(const LogicalType &input_type) {

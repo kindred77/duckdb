@@ -7,6 +7,8 @@
 
 namespace duckdb {
 class TopN;
+class LogicalTopN;
+class ClientContext;
 
 //! Owned scan placements without producer state or references into a logical tree.
 class NativeDynamicFilterPlan {
@@ -14,6 +16,7 @@ class NativeDynamicFilterPlan {
 
 public:
 	NativeDynamicFilterPlan() = default;
+	static unique_ptr<NativeDynamicFilterPlan> ForHeap(ClientContext &context, LogicalTopN &top);
 	unique_ptr<NativeDynamicFilterPlan> Copy() const;
 	idx_t TargetCount() const {
 		return targets.size();
@@ -36,6 +39,7 @@ private:
 		unique_ptr<Expression> input;
 	};
 
+	unique_ptr<Expression> scan_predicate;
 	ColumnBinding binding;
 	LogicalType key_type;
 	bool nulls_first = false;

@@ -14,6 +14,8 @@
 #include "duckdb/execution/operator/join/join_filter_pushdown.hpp"
 #include "duckdb/optimizer/join_filter_pushdown_optimizer.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/storage/table/scan_state.hpp"
 #include "duckdb/common/optional_ptr.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
@@ -87,6 +89,45 @@ bool CollectDynamicFilterNodes(ClientContext &context, LogicalOperator &root,
 }
 } // namespace
 
+unique_ptr<NativeDynamicFilterPlan> NativeDynamicFilterPlan::ForHeap(ClientContext &context, LogicalTopN &top) {
+	auto plan = TopN::DescribeDynamicFilters(context, top);
+	// Apply a small heap's boundary while the scan already tests the key, before reading payload columns.
+	if (!plan || top.orders.size() != 1 || !top.limit || top.limit > STANDARD_VECTOR_SIZE ||
+	    top.offset > STANDARD_VECTOR_SIZE - top.limit || plan->targets.size() != 1 || !plan->key_type.IsNumeric()) {
+		return plan;
+	}
+	reference<LogicalOperator> input = *top.children.front();
+	if (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		for (auto &expr : input.get().expressions) {
+			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return plan;
+			}
+		}
+		input = *input.get().children.front();
+	}
+	auto &target = plan->targets.front();
+	if (input.get().type != LogicalOperatorType::LOGICAL_GET || target.storage_type != plan->key_type ||
+	    target.input->GetExpressionClass() != ExpressionClass::BOUND_REF) {
+		return plan;
+	}
+	auto &get = input.get().Cast<LogicalGet>();
+	if (!get.function.late_materialization || get.extra_info.sample_options || get.types.size() < 2 ||
+	    get.table_filters.HasMultiColumnFilters() || get.table_filters.ColumnFilterCount() != 1) {
+		return plan;
+	}
+	auto filter = get.table_filters.TryGetFilterByColumnIndex(target.column_index);
+	if (!filter || filter->filter_type != TableFilterType::EXPRESSION_FILTER) {
+		return plan;
+	}
+	auto &expr = *filter->Cast<ExpressionFilter>().expr;
+	ExpressionType comparison;
+	if (BoundComparisonExpression::IsComparison(expr) &&
+	    ExpressionFilter::TryGetColumnConstantComparison(expr.Cast<BoundFunctionExpression>(), comparison)) {
+		plan->scan_predicate = expr.Copy();
+	}
+	return plan;
+}
+
 unique_ptr<NativeDynamicFilterPlan> NativeDynamicFilterPlan::Copy() const {
 	auto result = make_uniq<NativeDynamicFilterPlan>();
 	result->binding = binding;
@@ -94,6 +135,7 @@ unique_ptr<NativeDynamicFilterPlan> NativeDynamicFilterPlan::Copy() const {
 	result->nulls_first = nulls_first;
 	result->comparison_type = comparison_type;
 	result->node_count = node_count;
+	result->scan_predicate = scan_predicate ? scan_predicate->Copy() : nullptr;
 	for (auto &target : targets) {
 		Target copy;
 		copy.node_index = target.node_index;
@@ -235,6 +277,9 @@ unique_ptr<Expression> TopN::DynamicFilterPredicate(const NativeDynamicFilterPla
 		or_filter->GetChildrenMutable().push_back(std::move(pushed));
 		pushed = std::move(or_filter);
 	}
+	if (plan.scan_predicate) {
+		return pushed;
+	}
 	return CreateOptionalFilterExpression(std::move(pushed), target.storage_type);
 }
 
@@ -310,8 +355,12 @@ void TopN::ValidateDynamicFilterBindingInternal(ClientContext &context, LogicalO
 		auto &get = nodes[target.node_index].get().Cast<LogicalGet>();
 		auto filter = get.table_filters.TryGetFilterByColumnIndex(target.column_index);
 		auto expected = DynamicFilterPredicate(plan, i, data);
-		if (!filter || !HasFrozenDynamicConjunct(
-		                   *ExpressionFilter::GetExpressionFilter(*filter, "Frozen dynamic binding").expr, *expected)) {
+		if (!filter) {
+			throw InternalException("Frozen dynamic filter receiver missing");
+		}
+		auto &expression = *ExpressionFilter::GetExpressionFilter(*filter, "Frozen dynamic binding").expr;
+		if (!HasFrozenDynamicConjunct(expression, *expected) ||
+		    (plan.scan_predicate && !HasFrozenDynamicConjunct(expression, *plan.scan_predicate))) {
 			throw InternalException("Frozen dynamic filter receiver changed");
 		}
 	}

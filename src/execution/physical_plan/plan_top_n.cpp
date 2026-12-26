@@ -31,7 +31,7 @@ NativeTopNRecipe::NativeTopNRecipe(ClientContext &context, LogicalTopN &logical,
 		orders.push_back(order.Copy());
 	}
 	if (strategy == TopNStrategy::HEAP) {
-		dynamic_program = TopN::DescribeDynamicFilters(context, logical);
+		dynamic_program = NativeDynamicFilterPlan::ForHeap(context, logical);
 	}
 }
 

@@ -1,0 +1,71 @@
+# name: test/optimizer/cbo/topn_scan_boundary.test
+# description: Apply a heap boundary on a scan key already filtered by a numeric comparison
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT k+1000 AS payload, nullif(k, 0)::DOUBLE AS k
+      FROM (SELECT (i*7919)%10000 AS k FROM range(100000) t(i)))
+TO '{TEST_DIR}/topn_boundary.parquet' (ROW_GROUP_SIZE 8192)
+
+statement ok
+CREATE VIEW scan_keys AS FROM '{TEST_DIR}/topn_boundary.parquet'
+
+query II
+EXPLAIN ANALYZE SELECT payload FROM scan_keys WHERE k>5.5 ORDER BY k LIMIT 5
+----
+analyzed_plan	<REGEX>:(?s).*Dynamic Filter \(k\).*
+
+query II
+EXPLAIN ANALYZE SELECT payload FROM scan_keys WHERE k>5.5 ORDER BY k LIMIT 5
+----
+analyzed_plan	<!REGEX>:(?s).*optional: Dynamic Filter.*
+
+# The minimum qualifying key occurs ten times across multiple row groups.
+query I
+SELECT payload FROM scan_keys WHERE k>5.5 ORDER BY k LIMIT 5 OFFSET 8
+----
+1006
+1006
+1007
+1007
+1007
+
+query I
+SELECT payload FROM scan_keys WHERE k<99.5 ORDER BY k DESC NULLS FIRST LIMIT 3
+----
+1099
+1099
+1099
+
+statement ok
+PREPARE ranked AS SELECT payload FROM scan_keys WHERE k>? ORDER BY k LIMIT 2
+
+query I
+EXECUTE ranked(8000.5)
+----
+9001
+9001
+
+query I
+EXECUTE ranked(1.5)
+----
+1002
+1002
+
+# A filter on the payload cannot pay for an extra key comparison.
+query II
+EXPLAIN ANALYZE SELECT payload FROM scan_keys WHERE payload>1005 ORDER BY k LIMIT 5
+----
+analyzed_plan	<REGEX>:(?s).*optional: Dynamic Filter.*
+
+query I
+SELECT payload FROM scan_keys WHERE k>9999 ORDER BY k LIMIT 5
+----
