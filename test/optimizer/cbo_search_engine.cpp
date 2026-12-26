@@ -3723,6 +3723,49 @@ TEST_CASE("CBO checks staged inputs once per canonical group and ignores unrelat
 	con.Rollback();
 }
 
+TEST_CASE("CBO physical templates isolate repeated requests by stage and environment", "[cbo][cbo_seed_template]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	auto batch = CollectTemplatesForTest(provider, source, budget);
+	REQUIRE(batch.complete);
+	REQUIRE_FALSE(batch.expressions.empty());
+	auto &entry = batch.expressions.front();
+	auto physical = memo.InsertPhysicalExpression(std::move(entry.physical), std::move(entry.children));
+	REQUIRE(physical);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEnvironment environment;
+	RequestCursor cursor;
+	auto prepare = [&]() {
+		auto start = budget.GetConsumedWork();
+		auto result = provider.PrepareCandidate(physical->expression, required, environment, budget, cursor);
+		REQUIRE(result.complete);
+		REQUIRE(result.candidates.size() == 1);
+		REQUIRE(result.candidates[0].children.size() == 1);
+		result.candidates[0].children.clear();
+		return budget.GetConsumedWork() - start;
+	};
+	prepare();
+	auto full = prepare();
+	auto reused = prepare();
+	CHECK(reused < full);
+	cursor.stage++;
+	CHECK(prepare() > reused);
+	CHECK(prepare() == reused);
+	environment.executions++;
+	CHECK(prepare() > reused);
+	SearchBudget::WorkScope stage(budget, 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+	CHECK(prepare() > reused);
+	con.Rollback();
+}
+
 TEST_CASE("CBO repeated seed requests isolate copies and invalidate on input changes", "[cbo][cbo_seed_template]") {
 	DuckDB db(nullptr);
 	Connection con(db);

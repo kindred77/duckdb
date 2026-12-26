@@ -103,8 +103,7 @@ vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, c
 	auto &cached = slot.first->second;
 	const auto version = query.GetVersion();
 	const auto statistics = query.statistics.GetVersion();
-	if (cached && cached->version == version && cached->statistics == statistics && cached->required == required &&
-	    cached->environment == environment) {
+	if (cached && cached->Matches(version, statistics, required, environment, 0)) {
 		budget.RecordMandatoryWork();
 		return cached->candidates;
 	}
@@ -112,7 +111,7 @@ vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, c
 	auto result = BuildSeeds(group, required, environment, budget);
 	// Skipping a fresh registration would change implementation IDs and tie breaking.
 	if (registrations == recipes.RegistrationCount() && result.size() <= 1) {
-		cached = make_uniq<SeedTemplate>(SeedTemplate {version, statistics, required, environment, result});
+		cached = make_uniq<PreparedTemplate>(PreparedTemplate {version, statistics, required, environment, result, 0});
 	}
 	return result;
 }

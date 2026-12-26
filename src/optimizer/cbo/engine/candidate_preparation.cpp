@@ -41,6 +41,20 @@ SearchCandidateBatch CandidatePreparation::Prepare(GroupId group, GroupExpressio
 		optional<SearchCandidate> candidate;
 
 		auto published = physical && physical->op ? physical->op->TryCast<PublishedOperator>() : nullptr;
+		// Producer bindings affect selected costs, but are not inputs to the physical template.
+		const bool reusable = cursor && !saved && !budget.HasLocalLimit() && physical && !published &&
+		                      !physical->enforcer && !query.memo.GetChildGroups(physical_expression).empty();
+		const bool repeated = reusable && !templates.try_emplace(physical_expression.index).second;
+		const auto registrations = recipes.RegistrationCount();
+		if (repeated) {
+			auto &cached = templates.at(physical_expression.index);
+			if (cached &&
+			    cached->Matches(version, query.statistics.GetVersion(), required, environment, cursor->stage)) {
+				work.Step();
+				result.candidates = cached->candidates;
+				return result;
+			}
+		}
 		if (published) {
 			const auto &stages = published->snapshot->stages;
 			if (stages && !stages->count(cursor ? cursor->stage : 0)) {
@@ -73,6 +87,10 @@ SearchCandidateBatch CandidatePreparation::Prepare(GroupId group, GroupExpressio
 				candidate->physical_expression = physical_expression;
 			}
 			result.candidates.push_back(std::move(*candidate));
+		}
+		if (repeated && registrations == recipes.RegistrationCount()) {
+			templates.at(physical_expression.index) = make_uniq<PreparedTemplate>(PreparedTemplate {
+			    version, query.statistics.GetVersion(), required, environment, result.candidates, cursor->stage});
 		}
 	} catch (const NativeCandidateBudgetExhausted &) {
 		if (resumable) {

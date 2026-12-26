@@ -27,14 +27,22 @@ struct CandidatePreparation {
 	                             SearchBudget &budget, optional_ptr<RequestCursor> cursor);
 
 private:
-	struct SeedTemplate {
+	struct PreparedTemplate {
 		idx_t version;
 		StatisticsVersion statistics;
 		RequiredProperties required;
 		SearchEnvironment environment;
 		vector<SearchCandidate> candidates;
+		idx_t stage;
+
+		bool Matches(idx_t current, const StatisticsVersion &stats, const RequiredProperties &request,
+		             const SearchEnvironment &env, idx_t current_stage) const {
+			return version == current && statistics == stats && stage == current_stage && required == request &&
+			       environment == env;
+		}
 	};
-	unordered_map<idx_t, unique_ptr<SeedTemplate>> seeds;
+	unordered_map<idx_t, unique_ptr<PreparedTemplate>> seeds;
+	unordered_map<idx_t, unique_ptr<PreparedTemplate>> templates;
 	vector<SearchCandidate> BuildSeeds(GroupId group, const RequiredProperties &required,
 	                                   const SearchEnvironment &environment, SearchBudget &budget);
 
