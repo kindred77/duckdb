@@ -24,7 +24,7 @@ public:
 	static bool MatchesSharedRoot(const Memo &memo, GroupExpressionId expression);
 	bool CanMatchRoot(const Memo &memo, GroupExpressionId expression) const;
 	static bool MatchesSetOperation(LogicalOperatorType type, idx_t child_count);
-	static MemoPattern CreateProjectedJoinPattern(vector<MemoPattern> children);
+	static MemoPattern CreateProjectedJoinPattern(vector<MemoPattern> children, bool filters = false);
 	static MemoPattern CreateProjectionOrderPattern();
 	static MemoPattern CreateProjectionAggregatePattern();
 	static MemoPattern CreateAggregateOutputPattern();
@@ -55,7 +55,7 @@ private:
 	bool projected_join = false;
 	bool projection_order = false;
 	bool projection_aggregate = false;
-	bool aggregate_output_filters = false;
+	bool allow_filters = false;
 	bool aggregate_input = false;
 	bool filter_region = false;
 	bool delim_region = false;

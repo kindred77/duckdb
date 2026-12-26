@@ -963,11 +963,12 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 	if (projection_order || projection_aggregate) {
 		return child_count == 1 &&
 		       (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
-		        (aggregate_output_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) ||
+		        (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) ||
 		        operator_type == (projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
 		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
 	}
-	if (projected_join && operator_type == LogicalOperatorType::LOGICAL_PROJECTION) {
+	if (projected_join && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+	                       (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER))) {
 		return child_count == 1;
 	}
 	if (operator_type != type) {
@@ -1007,9 +1008,10 @@ MemoPattern MemoPattern::CreateGroupPattern() {
 	return MemoPattern();
 }
 
-MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children) {
+MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children, bool filters) {
 	auto result = CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, std::move(children));
 	result.projected_join = true;
+	result.allow_filters = filters;
 	result.opaque_inputs = false;
 	return result;
 }
@@ -1086,7 +1088,7 @@ MemoPattern MemoPattern::CreateProjectionAggregatePattern() {
 
 MemoPattern MemoPattern::CreateAggregateOutputPattern() {
 	auto result = CreateProjectionAggregatePattern();
-	result.aggregate_output_filters = true;
+	result.allow_filters = true;
 	return result;
 }
 
@@ -1268,14 +1270,15 @@ struct NativeBindingCursor::State {
 		} else if (pattern.delim_region || pattern.filter_region || pattern.column_lifetime || pattern.filter_local ||
 		           pattern.fixed_key || pattern.empty_input || pattern.partition_input) {
 			frame.child_pattern = pattern;
-		} else if (pattern.projected_join && type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		} else if (pattern.projected_join && (type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                                      (pattern.allow_filters && type == LogicalOperatorType::LOGICAL_FILTER))) {
 			if (memo.GetOperatorSnapshot(expression).RequiresSeparateEvaluation()) {
 				return false;
 			}
 			frame.child_pattern = pattern;
 		} else if (pattern.projection_order || pattern.projection_aggregate) {
 			const bool recurse = type == LogicalOperatorType::LOGICAL_PROJECTION ||
-			                     (pattern.aggregate_output_filters && type == LogicalOperatorType::LOGICAL_FILTER);
+			                     (pattern.allow_filters && type == LogicalOperatorType::LOGICAL_FILTER);
 			frame.child_pattern = recurse ? pattern : group_leaf;
 		} else if (pattern.aggregate_input) {
 			const auto &snapshot = memo.GetOperatorSnapshot(expression);

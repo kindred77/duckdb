@@ -1090,7 +1090,8 @@ struct NativeRuleFragment::Generation {
 				    context.memo, region ? *region : binding, context.budget, context.optimizer.binder, copy, false,
 				    maximum_nodes, maximum_depth,
 				    operation &&
-				        (*operation == OptimizerType::JOIN_ORDER || *operation == OptimizerType::SELF_JOIN_AGGREGATE ||
+				        (*operation == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
+				         *operation == OptimizerType::JOIN_ORDER || *operation == OptimizerType::SELF_JOIN_AGGREGATE ||
 				         *operation == OptimizerType::SCALAR_AGGREGATE_MERGE ||
 				         *operation == OptimizerType::AGGREGATE_REUSE));
 				if (!fragment) {
@@ -1104,6 +1105,16 @@ struct NativeRuleFragment::Generation {
 					changed = RewriteLateFetch(binding, context);
 				} else if (*operation == OptimizerType::JOIN_ORDER) {
 					changed = GenerateJoinLayout(context);
+				} else if (*operation == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) {
+					auto &plan = fragment->GetPlan();
+					ColumnLifetimeAnalyzer::ClearProjectionMaps(*plan);
+					plan->ResolveOperatorTypes();
+					FilterPushdown push(context.optimizer,
+					                    FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+					plan->children[0] = push.Rewrite(std::move(plan->children[0]));
+					plan->ResolveOperatorTypes();
+					PartialAggregatePushdown generator(context.optimizer);
+					changed = generator.TryGenerateSingleSideCandidate(plan);
 				} else if (*operation == OptimizerType::BUILD_SIDE_PROBE_SIDE) {
 					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
 					BuildProbeSideOptimizer::FlipChildren(join);
@@ -2362,19 +2373,59 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
 	auto join = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN, {scan, scan});
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
-	                                                  {MemoPattern::CreateProjectedJoinPattern({scan, scan})});
+	                                                  {MemoPattern::CreateProjectedJoinPattern({scan, scan}, true)});
 	rule.root_predicate = [](const LogicalOperator &op) {
 		return MatchesPartialAggregate(op, true) && !op.HasVolatileExpressions();
 	};
 	rule.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
-	rule.generate = CreateFrozenFragmentGenerator(
+	auto plain = CreateFrozenFragmentGenerator(
 	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
 		    PartialAggregatePushdown generator(optimizer);
 		    return generator.TryGenerateSingleSideCandidate(plan);
 	    },
 	    64, 64);
+	auto filtered = CreateFragmentGenerator(nullptr, 64, 64, rule.option);
+	rule.generate = [plain, filtered](const MemoBinding &binding, NativeRuleContext &context,
+	                                  NativeCandidateEmitter &emit) {
+		reference<const MemoBinding> current = binding.children.front();
+		while (current.get().children.size() == 1) {
+			auto &node = context.memo.GetOperatorSnapshot(current.get().expression).GetOperator();
+			if (node.type == LogicalOperatorType::LOGICAL_FILTER) {
+				if (context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) ||
+				    context.GetStatistics().HasRecursiveCTE()) {
+					return;
+				}
+				auto &input = current.get().children.front();
+				auto &join = context.memo.GetOperatorSnapshot(input.expression).GetOperator();
+				if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+				    join.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER) {
+					return;
+				}
+				auto safe = [&](const MemoBinding &part) {
+					return context.memo.GetOperatorSnapshot(part.expression).IsLocalRewriteSafe([&]() {
+						return context.budget.TryConsumeWork(SearchWork::GENERATE);
+					});
+				};
+				if (!safe(current.get()) || !safe(input)) {
+					return;
+				}
+				for (auto &child : input.children) {
+					if (!safe(child) || context.memo.GetOperatorSnapshot(child.expression)
+					                            .GetOperator()
+					                            .Cast<LogicalGet>()
+					                            .function.stability == FunctionStability::VOLATILE) {
+						return;
+					}
+				}
+				filtered(binding, context, emit);
+				return;
+			}
+			current = current.get().children.front();
+		}
+		plain(binding, context, emit);
+	};
 	registry.RegisterBuiltin(std::move(rule));
 
 	NativeRuleDefinition functions;

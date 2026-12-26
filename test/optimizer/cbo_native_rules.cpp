@@ -1847,10 +1847,16 @@ TEST_CASE("CBO generates partial aggregates through safe projection chains",
 	DuckDB db(nullptr);
 	Connection con(db);
 	NativeAggregateTables(con);
-	const auto scenario = GENERATE(0, 1, 2, 3, 4, 5);
+	const auto scenario = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8);
 	CAPTURE(scenario);
 	if (scenario == 3) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	}
+	if (scenario >= 6) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO native_fact VALUES (300, 10, '10')"));
+		if (scenario == 7) {
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+		}
 	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
@@ -1858,8 +1864,17 @@ TEST_CASE("CBO generates partial aggregates through safe projection chains",
 	// MAX is order independent. Combining partial DOUBLE sums can change the result.
 	const string aggregate = scenario == 5 ? "sum" : "max";
 	const string argument = scenario == 4 ? "m+m" : "m";
-	parser.ParseQuery("SELECT k," + aggregate + "(" + argument + ") FROM (SELECT k, v*2.0 AS m FROM (SELECT d.k AS k," +
-	                  measure + " AS v FROM native_fact f JOIN native_dim d ON f.k=d.k) x) y GROUP BY k");
+	if (scenario >= 6) {
+		const string source = scenario == 8 ? "fk" : "v";
+		parser.ParseQuery("SELECT k, fk, max(" + source +
+		                  ") FROM (SELECT k, fk, v*2.0 AS v FROM "
+		                  "(SELECT d.k, f.k::TINYINT AS fk, f.v::DOUBLE AS v FROM native_fact f JOIN native_dim d ON "
+		                  "f.k=d.k WHERE f.k>0) x) y GROUP BY k, fk");
+	} else {
+		parser.ParseQuery("SELECT k," + aggregate + "(" + argument +
+		                  ") FROM (SELECT k, v*2.0 AS m FROM (SELECT d.k AS k," + measure +
+		                  " AS v FROM native_fact f JOIN native_dim d ON f.k=d.k) x) y GROUP BY k");
+	}
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan->children.at(0));
@@ -1894,10 +1909,10 @@ TEST_CASE("CBO generates partial aggregates through safe projection chains",
 		REQUIRE(result->RowCount() == 2);
 		auto &rows = result->Collection();
 		auto first = rows.GetValue(0, 0) == Value::INTEGER(1) ? 0 : 1;
-		CHECK(rows.GetValue(1, first) == Value::DOUBLE(40));
-		CHECK(rows.GetValue(1, 1 - first).IsNull());
+		CHECK(rows.GetValue(scenario >= 6 ? 2 : 1, first) == Value::DOUBLE(40));
+		CHECK(rows.GetValue(scenario >= 6 ? 2 : 1, 1 - first).IsNull());
 	}
-	CHECK(rules.size() == (scenario == 0 ? 2 : 0));
+	CHECK(rules.size() == (scenario == 0 ? 2 : scenario == 6 ? 1 : 0));
 	con.Rollback();
 }
 

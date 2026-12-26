@@ -8,6 +8,7 @@
 #include "duckdb/function/scalar/generic_common.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
@@ -288,6 +289,20 @@ static bool GetExpressionSide(const Expression &expr, const unordered_set<TableI
 	return false;
 }
 
+// Keep the conversion above the join: unmatched source values may be out of range.
+static bool IsIntegralGroupCast(const Expression &expr) {
+	if (!expr.GetReturnType().IsIntegral() || !RuntimeFilterCastUtil::IsBuiltinCast(expr)) {
+		return false;
+	}
+	auto &child = BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>());
+	return child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF && child.GetReturnType().IsIntegral();
+}
+
+static const Expression &GroupInput(const Expression &group) {
+	return BoundCastExpression::IsCast(group) ? BoundCastExpression::Child(group.Cast<BoundFunctionExpression>())
+	                                          : group;
+}
+
 // Lower aggregate groups are join keys followed by same-side grouping columns.
 static idx_t CollectLowerSideGroups(TableIndex group_index, const vector<ColumnBinding> &join_keys,
                                     const vector<LogicalType> &join_key_types,
@@ -309,7 +324,7 @@ static idx_t CollectLowerSideGroups(TableIndex group_index, const vector<ColumnB
 	}
 	const idx_t join_key_count = out_groups.size();
 	for (auto &group : aggr_groups) {
-		auto &ref = group->Cast<BoundColumnRefExpression>();
+		auto &ref = GroupInput(*group).Cast<BoundColumnRefExpression>();
 		idx_t s;
 		if (GetExpressionSide(*group, side_bindings, s) && s == side) {
 			add(ref.Binding(), ref.GetReturnType());
@@ -416,11 +431,11 @@ static bool ValidateJoinConditions(LogicalComparisonJoin &join, const PartialAgg
 	return true;
 }
 
-static bool HasDimensionGroup(const LogicalAggregate &aggr, const PartialAggregatePushdownInfo &info) {
+static bool HasDimensionGroup(const LogicalAggregate &aggr, const PartialAggregatePushdownInfo &info, bool allow_cast) {
 	idx_t dimension_group_count = 0;
 	for (auto &group : aggr.groups) {
 		ColumnBinding group_binding;
-		if (!GetColumnBinding(*group, group_binding)) {
+		if (!GetColumnBinding(*group, group_binding) && !(allow_cast && IsIntegralGroupCast(*group))) {
 			return false;
 		}
 		idx_t side;
@@ -469,7 +484,7 @@ static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join,
 	if (!ValidateJoinConditions(join, info)) {
 		return false;
 	}
-	return HasDimensionGroup(aggr, info);
+	return HasDimensionGroup(aggr, info, !apply_heuristics && join.join_type == JoinType::INNER);
 }
 
 static void BuildLowerGroupMap(LogicalAggregate &aggr, LogicalComparisonJoin &join,
@@ -601,14 +616,20 @@ static vector<unique_ptr<Expression>> CreateUpperGroups(LogicalAggregate &aggr, 
                                                         const PartialAggregatePushdownInfo &info) {
 	vector<unique_ptr<Expression>> upper_groups;
 	for (auto &group : aggr.groups) {
-		auto &group_ref = group->Cast<BoundColumnRefExpression>();
+		auto &group_ref = GroupInput(*group).Cast<BoundColumnRefExpression>();
 		auto entry = info.lower_group_map.find(group_ref.Binding());
 		if (entry == info.lower_group_map.end()) {
 			upper_groups.push_back(group->Copy());
 			continue;
 		}
 		auto type = new_join.children[info.aggregate_side]->types[entry->second.column_index.GetIndex()];
-		upper_groups.push_back(make_uniq<BoundColumnRefExpression>(type, entry->second));
+		unique_ptr<Expression> key = make_uniq<BoundColumnRefExpression>(type, entry->second);
+		if (BoundCastExpression::IsCast(*group)) {
+			auto cast = group->Copy();
+			BoundCastExpression::ChildMutable(cast->Cast<BoundFunctionExpression>()) = std::move(key);
+			key = std::move(cast);
+		}
+		upper_groups.push_back(std::move(key));
 	}
 	return upper_groups;
 }
@@ -1296,8 +1317,17 @@ bool PartialAggregatePushdown::FuseInterveningProjections(LogicalOperator &op, b
 		auto &proj = entry.get();
 		if (restrict_inlining) {
 			optimizer.context.InterruptCheck();
-			for (auto &expr : proj.expressions) {
-				if (expr->CanThrow()) {
+			column_binding_set_t group_keys;
+			for (auto &group : aggr.groups) {
+				ColumnBinding binding;
+				if (GetColumnBinding(*group, binding)) {
+					group_keys.insert(binding);
+				}
+			}
+			for (idx_t i = 0; i < proj.expressions.size(); i++) {
+				auto &expr = *proj.expressions[i];
+				if (expr.CanThrow() && (!group_keys.count(ColumnBinding(proj.table_index, ProjectionIndex(i))) ||
+				                        !IsIntegralGroupCast(expr))) {
 					return false;
 				}
 			}
