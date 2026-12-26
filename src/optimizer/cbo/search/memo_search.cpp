@@ -418,7 +418,7 @@ struct MemoSearch::State {
 		      identity(search.memo.GetLogicalExpressionIdentity(expression)) {
 		}
 		bool CanResumeScheduling() const override {
-			return version == search.CurrentVersion() && (!transformations_scheduled);
+			return version == search.CurrentVersion() && phase != Phase::FINALIZE;
 		}
 		SearchJobResult Execute() override {
 			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
@@ -427,7 +427,7 @@ struct MemoSearch::State {
 			}
 			const auto current_version = search.CurrentVersion();
 			if (version != current_version) {
-				if (transformations_scheduled) {
+				if (phase == Phase::FINALIZE) {
 					const bool completed = HaveCurrentRuleApplications();
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
@@ -437,57 +437,50 @@ struct MemoSearch::State {
 						search.drained_initial_expressions.insert(identity);
 						return SearchJobResult::COMPLETED;
 					}
-				} else if (children_scheduled &&
+				} else if (phase == Phase::TRANSFORMS &&
 				           (!search.CanReuseExploration() || !search.HasExploredChildren(expression, validation))) {
 					if (search.budget.IsExhausted()) {
 						return SearchJobResult::YIELD;
 					}
-					state = Phase::INITIALIZED;
-					children_scheduled = false;
+					phase = Phase::CHILDREN;
 				}
-				if (!children_scheduled) {
+				if (phase == Phase::CHILDREN) {
 					child_cursor = {};
 				}
 				rule_visit = RuleVisit();
 				version = current_version;
 			}
-			if (state == Phase::INITIALIZED) {
-				if (!children_scheduled) {
-					search.ValidateScope();
-					search.lifecycle.SetState(expression, MemoState::EXPLORING);
-					if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, child_cursor)) {
-						return SearchJobResult::YIELD;
-					}
-					children_scheduled = true;
+			if (phase == Phase::CHILDREN) {
+				search.ValidateScope();
+				search.lifecycle.SetState(expression, MemoState::EXPLORING);
+				if (!search.RequireChildExploration(scheduler, GetTaskId(), expression, child_cursor)) {
 					return SearchJobResult::YIELD;
 				}
-				state = Phase::CHILDREN_EXPLORED;
+				phase = Phase::TRANSFORMS;
+				return SearchJobResult::YIELD;
 			}
-			if (state == Phase::CHILDREN_EXPLORED) {
-				if (!transformations_scheduled) {
-					// Rule applications belong to the owner seen at dispatch, after the children have drained.
-					properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
-					auto schedule = [&](RuleId rule) {
-						optional<NativeRuleSearch::ApplicationCheck> checked;
-						auto complete = search.rules->CanSkipApplication(expression, rule, checked);
-						if (!complete) {
-							return false;
-						}
-						if (*complete) {
-							return true;
-						}
-						auto task = scheduler.ScheduleJob(
-						    {SearchTaskType::TRANSFORM, expression.index, rule.index, search.Revision()},
-						    make_uniq<TransformationJob>(search, scheduler, expression, rule, checked));
-						return scheduler.AddDependency(GetTaskId(), task);
-					};
-					if (!search.VisitMatchingRules(expression, schedule, rule_visit)) {
-						return SearchJobResult::YIELD;
+			if (phase == Phase::TRANSFORMS) {
+				// Rule applications belong to the owner seen at dispatch, after the children have drained.
+				properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
+				auto schedule = [&](RuleId rule) {
+					optional<NativeRuleSearch::ApplicationCheck> checked;
+					auto complete = search.rules->CanSkipApplication(expression, rule, checked);
+					if (!complete) {
+						return false;
 					}
-					transformations_scheduled = true;
+					if (*complete) {
+						return true;
+					}
+					auto task = scheduler.ScheduleJob(
+					    {SearchTaskType::TRANSFORM, expression.index, rule.index, search.Revision()},
+					    make_uniq<TransformationJob>(search, scheduler, expression, rule, checked));
+					return scheduler.AddDependency(GetTaskId(), task);
+				};
+				if (!search.VisitMatchingRules(expression, schedule, rule_visit)) {
 					return SearchJobResult::YIELD;
 				}
-				state = Phase::SELF_EXPLORED;
+				phase = Phase::FINALIZE;
+				return SearchJobResult::YIELD;
 			}
 			return search.CompleteExpression(expression, completion) ? SearchJobResult::COMPLETED
 			                                                         : SearchJobResult::YIELD;
@@ -517,21 +510,19 @@ struct MemoSearch::State {
 			    rule_visit);
 		}
 
-		enum class Phase : uint8_t { INITIALIZED, CHILDREN_EXPLORED, SELF_EXPLORED };
+		enum class Phase : uint8_t { CHILDREN, TRANSFORMS, FINALIZE };
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		const idx_t identity;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 		GroupPropertyVersion properties {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
-		Phase state = Phase::INITIALIZED;
+		Phase phase = Phase::CHILDREN;
 		InputCursor child_cursor;
 		RuleVisit rule_visit;
 		idx_t checked_revision = DConstants::INVALID_INDEX;
 		InputValidation validation;
 		CompletionProof completion;
-		bool children_scheduled = false;
-		bool transformations_scheduled = false;
 	};
 
 	struct GroupJobTarget {
@@ -559,7 +550,7 @@ struct MemoSearch::State {
 		    : search(search), scheduler(scheduler), target(search.memo, group), queued_properties(queued_properties) {
 		}
 		bool CanResumeScheduling() const override {
-			return version == search.CurrentVersion() && (!expressions_scheduled || !children_scheduled);
+			return version == search.CurrentVersion() && phase != Phase::LATE_BINDINGS;
 		}
 		SearchJobResult Execute() override {
 			search.ValidateScope();
@@ -589,7 +580,7 @@ struct MemoSearch::State {
 				if (!(queued_properties == properties)) {
 					scheduler.ReleasePendingJob(GetTaskId());
 				}
-				if (expressions_scheduled && next_expression == late_expressions.size() && member_properties &&
+				if (phase != Phase::MEMBERS && next_expression == late_expressions.size() && member_properties &&
 				    *member_properties == properties && search.CompleteGroup(group, members, group_completion, true)) {
 					return SearchJobResult::COMPLETED;
 				}
@@ -602,7 +593,7 @@ struct MemoSearch::State {
 				if (resume_late_bindings) {
 					search.lifecycle.SetState(group, MemoState::EXPLORING);
 				} else {
-					expressions_scheduled = children_scheduled = false;
+					phase = Phase::MEMBERS;
 					member_cursor = {};
 					members.clear();
 					next_expression = 0;
@@ -614,7 +605,7 @@ struct MemoSearch::State {
 				rule_visit = RuleVisit();
 				application.reset();
 			}
-			if (!expressions_scheduled) {
+			if (phase == Phase::MEMBERS) {
 				search.lifecycle.SetState(group, MemoState::EXPLORING);
 				member_properties = search.memo.GetLogicalPropertiesVersion(group);
 				while (auto member = member_cursor.Read(search, group)) {
@@ -638,10 +629,10 @@ struct MemoSearch::State {
 				if (search.budget.IsExhausted()) {
 					return SearchJobResult::YIELD;
 				}
-				expressions_scheduled = true;
+				phase = Phase::LATE_CHILDREN;
 				return SearchJobResult::YIELD;
 			}
-			if (!children_scheduled && !late_expressions.empty()) {
+			if (phase == Phase::LATE_CHILDREN && !late_expressions.empty()) {
 				for (; next_child_expression < late_expressions.size(); next_child_expression++) {
 					if (!search.RequireChildExploration(scheduler, GetTaskId(), late_expressions[next_child_expression],
 					                                    child_cursor)) {
@@ -649,7 +640,7 @@ struct MemoSearch::State {
 					}
 					child_cursor = {};
 				}
-				children_scheduled = true;
+				phase = Phase::LATE_BINDINGS;
 				return SearchJobResult::YIELD;
 			}
 			while (next_expression < late_expressions.size()) {
@@ -689,7 +680,7 @@ struct MemoSearch::State {
 
 	private:
 		bool CanResumeLateBindings(GroupPropertyVersion properties) {
-			if (!expressions_scheduled || next_expression == late_expressions.size() || !member_properties ||
+			if (phase == Phase::MEMBERS || next_expression == late_expressions.size() || !member_properties ||
 			    !(*member_properties == properties) || !search.CanReuseExploration()) {
 				return false;
 			}
@@ -706,7 +697,7 @@ struct MemoSearch::State {
 				}
 				if (pending < late_expressions.size() && expression == late_expressions[pending]) {
 					// The group's version covers membership, including expressions owned by merged groups.
-					if (children_scheduled && !search.HasExploredChildren(expression, validation)) {
+					if (phase == Phase::LATE_BINDINGS && !search.HasExploredChildren(expression, validation)) {
 						return false;
 					}
 					validation.next_child = 0;
@@ -718,13 +709,13 @@ struct MemoSearch::State {
 			return pending == late_expressions.size();
 		}
 
+		enum class Phase : uint8_t { MEMBERS, LATE_CHILDREN, LATE_BINDINGS };
 		State &search;
 		SearchScheduler &scheduler;
 		GroupJobTarget target;
 		const GroupPropertyVersion queued_properties;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
-		bool expressions_scheduled = false;
-		bool children_scheduled = false;
+		Phase phase = Phase::MEMBERS;
 		optional<GroupPropertyVersion> member_properties;
 		vector<GroupExpressionId> members;
 		vector<GroupExpressionId> late_expressions;
@@ -855,60 +846,55 @@ struct MemoSearch::State {
 		}
 		bool CanResumeScheduling() const override {
 			return version == search.CurrentVersion() &&
-			       (!children_scheduled || (transformation_scheduled && !physical_children_scheduled));
+			       (phase == Phase::LOGICAL_CHILDREN || phase == Phase::PHYSICAL_CHILDREN);
 		}
 		SearchJobResult Execute() override {
-			if (!search.memo.IsCurrentLogicalExpression(expression, identity) ||
-			    search.lifecycle.GetState(expression) == MemoState::IMPLEMENTED) {
+			if (!search.memo.IsCurrentLogicalExpression(expression, identity)) {
 				return SearchJobResult::COMPLETED;
 			}
-			if (version != search.CurrentVersion()) {
-				version = search.CurrentVersion();
-				phase = Phase::INITIALIZED;
-				children_scheduled = transformation_scheduled = physical_children_scheduled = false;
+			const auto state = search.lifecycle.GetState(expression);
+			if (state == MemoState::IMPLEMENTED) {
+				return SearchJobResult::COMPLETED;
+			}
+			const auto current_version = search.CurrentVersion();
+			if (version != current_version) {
+				version = current_version;
+				phase = Phase::LOGICAL_CHILDREN;
 				child_cursor = {};
 				previous_physical = GroupExpressionId();
 			}
-			if (phase == Phase::INITIALIZED) {
-				if (search.lifecycle.GetState(expression) < MemoState::EXPLORED) {
-					auto task = scheduler.ScheduleJob(
-					    {SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, search.Revision()},
-					    make_uniq<ExpressionExplorationJob>(search, scheduler, expression));
-					scheduler.AddDependency(GetTaskId(), task);
-					return SearchJobResult::YIELD;
-				}
-				if (!children_scheduled) {
-					search.lifecycle.SetState(expression, MemoState::IMPLEMENTING);
-					if (!ScheduleChildren(expression)) {
-						return SearchJobResult::YIELD;
-					}
-					children_scheduled = true;
-					return SearchJobResult::YIELD;
-				}
-				phase = Phase::CHILDREN_IMPLEMENTED;
+			if (state < MemoState::EXPLORED && (phase == Phase::LOGICAL_CHILDREN || phase == Phase::TRANSFORMS)) {
+				auto task =
+				    scheduler.ScheduleJob({SearchTaskType::EXPLORE_EXPRESSION, expression.index, 0, search.Revision()},
+				                          make_uniq<ExpressionExplorationJob>(search, scheduler, expression));
+				scheduler.AddDependency(GetTaskId(), task);
+				return SearchJobResult::YIELD;
 			}
-			if (phase == Phase::CHILDREN_IMPLEMENTED) {
-				if (!transformation_scheduled) {
-					auto task = scheduler.ScheduleJob(
-					    {SearchTaskType::IMPLEMENT_TRANSFORM, expression.index, 0, search.Revision()},
-					    make_uniq<ImplementationTransformationJob>(search, expression));
-					if (!scheduler.AddDependency(GetTaskId(), task)) {
+			if (phase == Phase::LOGICAL_CHILDREN) {
+				search.lifecycle.SetState(expression, MemoState::IMPLEMENTING);
+				if (ScheduleChildren(expression)) {
+					phase = Phase::TRANSFORMS;
+				}
+				return SearchJobResult::YIELD;
+			}
+			if (phase == Phase::TRANSFORMS) {
+				auto task =
+				    scheduler.ScheduleJob({SearchTaskType::IMPLEMENT_TRANSFORM, expression.index, 0, search.Revision()},
+				                          make_uniq<ImplementationTransformationJob>(search, expression));
+				if (scheduler.AddDependency(GetTaskId(), task)) {
+					phase = Phase::PHYSICAL_CHILDREN;
+				}
+				return SearchJobResult::YIELD;
+			}
+			if (phase == Phase::PHYSICAL_CHILDREN) {
+				while (auto id = search.memo.NextImplementation(expression, previous_physical)) {
+					if (!ScheduleChildren(*id)) {
 						return SearchJobResult::YIELD;
 					}
-					transformation_scheduled = true;
-					return SearchJobResult::YIELD;
+					previous_physical = *id;
 				}
-				if (!physical_children_scheduled) {
-					while (auto id = search.memo.NextImplementation(expression, previous_physical)) {
-						if (!ScheduleChildren(*id)) {
-							return SearchJobResult::YIELD;
-						}
-						previous_physical = *id;
-					}
-					physical_children_scheduled = true;
-					return SearchJobResult::YIELD;
-				}
-				phase = Phase::SELF_IMPLEMENTED;
+				phase = Phase::FINALIZE;
+				return SearchJobResult::YIELD;
 			}
 			search.lifecycle.SetState(expression, MemoState::IMPLEMENTED);
 			return SearchJobResult::COMPLETED;
@@ -932,16 +918,13 @@ struct MemoSearch::State {
 			return true;
 		}
 
-		enum class Phase : uint8_t { INITIALIZED, CHILDREN_IMPLEMENTED, SELF_IMPLEMENTED };
+		enum class Phase : uint8_t { LOGICAL_CHILDREN, TRANSFORMS, PHYSICAL_CHILDREN, FINALIZE };
 		State &search;
 		SearchScheduler &scheduler;
 		GroupExpressionId expression;
 		const idx_t identity;
 		Version version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
-		Phase phase = Phase::INITIALIZED;
-		bool children_scheduled = false;
-		bool transformation_scheduled = false;
-		bool physical_children_scheduled = false;
+		Phase phase = Phase::LOGICAL_CHILDREN;
 		InputCursor child_cursor;
 		GroupExpressionId previous_physical;
 	};
