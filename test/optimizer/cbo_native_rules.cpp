@@ -8336,6 +8336,60 @@ void RegisterAggregateOutputContextRules(NativeRuleRegistry &registry) {
 }
 } // namespace
 
+TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled passes",
+          "[cbo][cbo_native_rules][cbo_grouped_join_layout]") {
+	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"));
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i%5 k, i%3 j, i::DOUBLE v FROM range(30) t(i);"
+	                          "CREATE TABLE d AS SELECT i k, i%2 g FROM range(5) t(i);"
+	                          "CREATE TABLE e AS SELECT i j FROM range(3) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	vector<RuleId> selected;
+	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+		if (registry.GetRuleName(RuleId(i)) == "grouped_join_layout") {
+			selected.emplace_back(i);
+		}
+	}
+	REQUIRE(selected.size() == 1);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto &jobs = search.GetMemoSearch();
+	jobs.Prepare(0, jobs.SelectExplorationRules(selected));
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleExploration(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	if (disabled.empty()) {
+		REQUIRE(search.GetCandidateRecords().size() == 1);
+		auto &record = search.GetCandidateRecords().front();
+		REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
+		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->RowCount() == 2);
+		for (idx_t row = 0; row < 2; row++) {
+			auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
+			CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+		}
+	} else {
+		CHECK(search.GetCandidateRecords().empty());
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO scan pushdown resumes without publishing a partial scan", "[cbo][cbo_native_rules][cbo_scan_resume]") {
 	const auto allowance = GENERATE(idx_t(100000), idx_t(8), idx_t(6));
 	const auto residual = GENERATE(false, true);

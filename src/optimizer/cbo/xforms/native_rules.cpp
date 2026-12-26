@@ -9,6 +9,8 @@
 #include "duckdb/planner/operator/logical_top_n.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/optimizer/build_probe_side_optimizer.hpp"
+#include "duckdb/optimizer/column_lifetime_analyzer.hpp"
+#include "duckdb/optimizer/join_order/join_order_optimizer.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/optimizer/window_self_join.hpp"
 #include "duckdb/optimizer/cbo/base/native_filter_properties.hpp"
@@ -727,6 +729,42 @@ struct NativeRuleFragment::Generation {
 		return true;
 	}
 
+	bool GenerateJoinLayout(NativeRuleContext &context) {
+		auto &plan = fragment->GetPlan();
+		auto &optimizer = context.optimizer;
+		JoinOrderOptimizer order(optimizer.context);
+		plan = order.Optimize(std::move(plan));
+		plan->ResolveOperatorTypes();
+		ColumnLifetimeAnalyzer lifetime(optimizer, *plan, true);
+		lifetime.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		context.budget.CheckInterrupt();
+		BuildProbeSideOptimizer sides(optimizer.context, *plan);
+		sides.VisitOperator(*plan);
+		plan->ResolveOperatorTypes();
+		StatisticsPropagator statistics(optimizer, plan);
+		statistics.PropagateStatistics(plan);
+		plan->ResolveOperatorTypes();
+		// Propagation may prove a branch empty. Only publish layouts retaining every scan.
+		idx_t scans = 0;
+		vector<reference<LogicalOperator>> pending {*plan};
+		while (!pending.empty()) {
+			context.budget.CheckInterrupt();
+			auto &node = pending.back().get();
+			pending.pop_back();
+			if (node.children.empty()) {
+				if (!fragment->GetInputGroup(node)) {
+					return false;
+				}
+				scans++;
+			}
+			for (auto &child : node.children) {
+				pending.emplace_back(*child);
+			}
+		}
+		return scans == fragment->boundaries.size();
+	}
+
 	bool RemoveFixedRestriction(NativeRuleContext &context) {
 		auto &plan = fragment->GetPlan();
 		auto &group = *plan->children[1]->children[0];
@@ -1051,9 +1089,10 @@ struct NativeRuleFragment::Generation {
 				fragment = NativeRuleFragment::ResumeBindingCopy(
 				    context.memo, region ? *region : binding, context.budget, context.optimizer.binder, copy, false,
 				    maximum_nodes, maximum_depth,
-				    operation && (*operation == OptimizerType::SELF_JOIN_AGGREGATE ||
-				                  *operation == OptimizerType::SCALAR_AGGREGATE_MERGE ||
-				                  *operation == OptimizerType::AGGREGATE_REUSE));
+				    operation &&
+				        (*operation == OptimizerType::JOIN_ORDER || *operation == OptimizerType::SELF_JOIN_AGGREGATE ||
+				         *operation == OptimizerType::SCALAR_AGGREGATE_MERGE ||
+				         *operation == OptimizerType::AGGREGATE_REUSE));
 				if (!fragment) {
 					return;
 				}
@@ -1063,6 +1102,8 @@ struct NativeRuleFragment::Generation {
 					changed = rewrite(context.optimizer, fragment->GetPlan());
 				} else if (*operation == OptimizerType::LATE_MATERIALIZATION) {
 					changed = RewriteLateFetch(binding, context);
+				} else if (*operation == OptimizerType::JOIN_ORDER) {
+					changed = GenerateJoinLayout(context);
 				} else if (*operation == OptimizerType::BUILD_SIDE_PROBE_SIDE) {
 					auto &join = fragment->GetPlan()->Cast<LogicalComparisonJoin>();
 					BuildProbeSideOptimizer::FlipChildren(join);
@@ -2210,6 +2251,88 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	}
 }
 
+static bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
+	return bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT &&
+	       !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating();
+}
+
+bool MatchesGroupedJoinLayout(const LogicalOperator &op) {
+	auto &aggr = op.Cast<LogicalAggregate>();
+	if (aggr.groups.empty() || aggr.preserve_input_order || aggr.grouping_sets.size() > 1 ||
+	    !aggr.grouping_functions.empty()) {
+		return false;
+	}
+	bool sensitive = false;
+	for (auto &expr : op.expressions) {
+		auto &bound = expr->Cast<BoundAggregateExpression>();
+		if (bound.IsDistinct() || bound.GetOrderBys() || bound.GetFilter() ||
+		    bound.StateExportMode() != AggregateStateExportMode::NONE) {
+			return false;
+		}
+		sensitive |= OrderSensitiveFloat(bound);
+	}
+	return sensitive;
+}
+
+static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext &context) {
+	if (context.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) ||
+	    context.OptimizerDisabled(OptimizerType::BUILD_SIDE_PROBE_SIDE) ||
+	    context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) ||
+	    context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) || context.GetStatistics().HasRecursiveCTE()) {
+		return false;
+	}
+	auto step = [&]() {
+		return context.budget.TryConsumeWork(SearchWork::GENERATE);
+	};
+	vector<reference<const MemoBinding>> pending {binding};
+	idx_t leaves = 0, splits = 1, nodes = 0;
+	while (!pending.empty()) {
+		auto &current = pending.back().get();
+		pending.pop_back();
+		if (!step() || !current.expression.IsValid() || ++nodes > 16 ||
+		    context.memo.GetExpressionOrigin(current.expression)) {
+			return false;
+		}
+		auto &snapshot = context.memo.GetOperatorSnapshot(current.expression);
+		if (!snapshot.IsLocalRewriteSafe(step)) {
+			return false;
+		}
+		auto &op = snapshot.GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_GET) {
+			if (++leaves > 8 || op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+				return false;
+			}
+			splits *= 3;
+		} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			if (join.join_type != JoinType::INNER || join.HasProjectionMap() || join.HasArbitraryConditions() ||
+			    join.conditions.size() != 1 || !join.expressions.empty()) {
+				return false;
+			}
+			auto &key = join.conditions.front();
+			if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+			    key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+		for (auto &child : current.children) {
+			pending.push_back(child);
+		}
+	}
+	// Each leaf is on the left, on the right or outside a split. Reserve the local passes before copying.
+	auto work = splits + 4 * nodes;
+	if (leaves < 3 || context.budget.GetRemainingWork() < work) {
+		return false;
+	}
+	while (work--) {
+		if (!step()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	if (aggr.preserve_input_order || aggr.groups.empty() || aggr.expressions.empty() ||
@@ -2219,8 +2342,7 @@ static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side)
 	for (auto &expr : aggr.expressions) {
 		auto &bound = expr->Cast<BoundAggregateExpression>();
 		// Combining floating partial states by join key can change even HAVING membership.
-		if (bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT &&
-		    !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating()) {
+		if (OrderSensitiveFloat(bound)) {
 			return false;
 		}
 		if (bound.IsDistinct() || (!single_side && bound.GetFilter()) || bound.GetOrderBys() ||
@@ -2579,6 +2701,20 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	    },
 	    64, 64);
 	registry.RegisterBuiltin(std::move(eager));
+
+	NativeRuleDefinition layout;
+	layout.name = "grouped_join_layout";
+	layout.option = OptimizerType::JOIN_ORDER;
+	layout.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	layout.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                                                    {MemoPattern::CreateJoinRegionPattern()});
+	layout.root_predicate = MatchesGroupedJoinLayout;
+	layout.compatible = [](optional<cbo::TransformId> origin) {
+		return !origin;
+	};
+	layout.legal = CanGenerateJoinLayout;
+	layout.generate = CreateFragmentGenerator(nullptr, 64, 64, layout.option);
+	registry.RegisterBuiltin(std::move(layout));
 }
 
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry) {

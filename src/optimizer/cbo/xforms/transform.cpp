@@ -149,6 +149,7 @@ TransformId BuiltinTransform(const string &name, TransformKind kind) {
 	    "bound_top_n",
 	    "TopNToBucketTopN",
 	    "composite_window_top_n",
+	    "grouped_join_layout",
 	};
 	static_assert(sizeof(names) / sizeof(names[0]) == idx_t(TransformId::BUILTIN_COUNT), "Incomplete transform names");
 	for (idx_t i = 0; i < idx_t(TransformId::BUILTIN_COUNT); i++) {
@@ -187,6 +188,7 @@ TransformSet LogicalCandidates(LogicalOperatorType root) {
 		break;
 	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
 		result.Include(TransformId::SINGLE_SIDE_AGGREGATE_PUSHDOWN);
+		result.Include(TransformId::GROUPED_JOIN_LAYOUT);
 		result.Include(TransformId::NATIVE_AGGREGATE_FUNCTIONS);
 		result.Include(TransformId::NATIVE_DISTINCT_AGGREGATE_STAGES);
 		result.Include(TransformId::NATIVE_AGGREGATE_INPUT_FUNCTIONS);

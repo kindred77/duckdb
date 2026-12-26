@@ -234,6 +234,7 @@ struct InputRuleEligibility {
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
+	bool grouped_join_layout = false;
 	bool grouped_inner_join = false;
 	bool has_conditional_join = false;
 	bool price_conditional_layouts = false;
@@ -398,7 +399,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
 				eligible->grouped_inner_join = true;
 				for (auto &child : op.children.front()->children) {
-					eligible->grouped_join_graph |= inner_join(*child);
+					if (inner_join(*child)) {
+						eligible->grouped_join_graph = true;
+						eligible->grouped_join_layout |= !entry.cte_scope.IsValid() && MatchesGroupedJoinLayout(op);
+						break;
+					}
 				}
 				// Normalization leaves these CASE arguments intact for partial aggregation.
 				auto &inputs = op.children.front()->children;
@@ -1168,6 +1173,22 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph || (filtered_scalar_outer_join && build_side) ||
 	           (partial && grouped_inner_join && !multi_branch_distinct)) {
+		// Price the complete layout before exploring its individual join inputs.
+		if (grouped_join_layout && grouped_aggregates == 1 && pushdown && build_side &&
+		    !policy.disabled.count(OptimizerType::JOIN_ORDER) &&
+		    !policy.disabled.count(OptimizerType::COLUMN_LIFETIME) &&
+		    !policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
+			vector<RuleId> layouts, others;
+			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+				auto id = registry.GetExplorationRule(RuleId(i)).id;
+				(id && *id == cbo::TransformId::GROUPED_JOIN_LAYOUT ? layouts : others).emplace_back(i);
+			}
+			const auto layout_work = remaining / 32;
+			stages[1] = {SearchStageId(1), std::move(layouts), layout_work};
+			stages.push_back({SearchStageId(2), std::move(others), remaining / 8 - layout_work});
+			stages.push_back({SearchStageId(3), vector<RuleId> {}});
+			return;
+		}
 		// Aggregate rewrites can exhaust the budget before either join orientation is repriced.
 		stages[1].optional_work_limit = remaining / 8;
 		stages.push_back({SearchStageId(2), vector<RuleId> {}});
