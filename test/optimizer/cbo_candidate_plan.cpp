@@ -47,13 +47,13 @@ TEST_CASE("CBO multi-node candidate submission retains originals and deduplicate
 	REQUIRE(memo.GetLogicalGroupExpressions(target).size() == 2);
 	REQUIRE(memo.GetLogicalGroupExpressions(target)[0] == source);
 	REQUIRE(sink.GetCandidateRecords().size() == 1);
-	REQUIRE(sink.GetCandidateRecords()[0].invalidates_all);
+	REQUIRE(sink.GetCandidateRecords()[0].memo_changed);
 	auto version = memo.GetVersion();
 	auto count = memo.GetExpressionCount();
 	REQUIRE(sink.InsertPlanCandidate(RuleId(0), source, target, FilteredCandidate(child)));
 	REQUIRE(memo.GetVersion() == version);
 	REQUIRE(memo.GetExpressionCount() == count);
-	REQUIRE_FALSE(sink.GetCandidateRecords()[1].invalidates_all);
+	REQUIRE_FALSE(sink.GetCandidateRecords()[1].memo_changed);
 }
 
 TEST_CASE("CBO publishes wide explicit and implicit output mappings intact",

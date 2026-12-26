@@ -85,7 +85,7 @@ public:
 			}
 			auto select = [&](GroupId group) {
 				for (auto it = search.GetCandidateRecords().rbegin(); it != search.GetCandidateRecords().rend(); ++it) {
-					if (memo.ResolveGroup(it->target) == group && it->invalidates_all) {
+					if (memo.ResolveGroup(it->target) == group && it->memo_changed) {
 						auto type = memo.GetOperatorSnapshot(it->source).GetOperator().type;
 						info.aggregate_choices += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 						info.join_choices += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;

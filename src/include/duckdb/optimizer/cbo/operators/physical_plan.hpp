@@ -107,7 +107,6 @@ private:
 
 struct PhysicalPlan {
 	unique_ptr<PhysicalExpression> root;
-	idx_t unordered_offset_warnings = 0;
 };
 
 } // namespace cbo

@@ -146,12 +146,14 @@ struct NativeCandidateRecord {
 	MemoInsertion insertion;
 	vector<idx_t> output_mapping;
 	idx_t memo_version;
-	bool invalidates_all;
+	bool memo_changed;
 };
+
+enum class NativeRuleHistory : uint8_t { DISCARD, KEEP };
 
 class NativeCandidateSink {
 public:
-	NativeCandidateSink(Memo &memo, SearchBudget &budget);
+	NativeCandidateSink(Memo &memo, SearchBudget &budget, NativeRuleHistory history = NativeRuleHistory::KEEP);
 	NativeCandidateSink(const NativeCandidateSink &) = delete;
 	NativeCandidateSink &operator=(const NativeCandidateSink &) = delete;
 	NativeCandidateSink(NativeCandidateSink &&) = delete;
@@ -171,7 +173,9 @@ private:
 		bool identity = false;
 		vector<idx_t> mapping;
 	};
-	bool PrepareRecord(PublicationProgress &progress, idx_t nodes, idx_t width, vector<idx_t> &output_mapping);
+	void RecordInsertion(RuleId rule, GroupExpressionId source, GroupId target, const MemoInsertion &insertion,
+	                     PublicationProgress &progress, idx_t previous_version);
+	bool PreparePublication(PublicationProgress &progress, idx_t nodes, idx_t width, vector<idx_t> &output_mapping);
 	optional<MemoInsertion> TryInsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
 	                                           unique_ptr<NativeOperatorSnapshot> &&snapshot,
 	                                           vector<GroupId> &&children, vector<idx_t> &&output_mapping,
@@ -181,6 +185,7 @@ private:
 	                                               PublicationProgress &progress);
 	Memo &memo;
 	SearchBudget &budget;
+	const bool record_history;
 	vector<NativeCandidateRecord> records;
 };
 

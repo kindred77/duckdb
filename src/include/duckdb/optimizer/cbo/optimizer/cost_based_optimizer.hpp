@@ -81,7 +81,7 @@ private:
 	                                  const SearchInspection &inspect = {},
 	                                  NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION);
 	void CheckCurrent() const;
-	void EmitSelectedWarnings(idx_t &unordered_offset_warnings);
+	void EmitSelectedWarnings(const cbo::PhysicalExpression &node);
 
 private:
 	Binder &binder;
@@ -89,6 +89,7 @@ private:
 	shared_ptr<const cbo::PublicationSnapshot> publications;
 	CostBasedOptimizerOptions options;
 	CostBasedOptimizerInfo info;
+	bool collect_details = true;
 	bool running = false;
 	bool failed = false;
 	std::function<void()> validate_configuration;

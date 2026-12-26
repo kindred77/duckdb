@@ -1552,7 +1552,7 @@ TEST_CASE("CBO candidate submission retains alternatives and deduplicates repeat
 	REQUIRE(sink.GetCandidateRecords().size() == 1);
 	REQUIRE(sink.GetCandidateRecords()[0].rule == RuleId(3));
 	REQUIRE(sink.GetCandidateRecords()[0].source == source);
-	REQUIRE(sink.GetCandidateRecords()[0].invalidates_all);
+	REQUIRE(sink.GetCandidateRecords()[0].memo_changed);
 	auto version = memo.GetVersion();
 	auto count = memo.GetExpressionCount();
 	auto repeated = sink.InsertCandidate(RuleId(3), source, target, RuleConstantSnapshot(2, 42), {child}, {0});
@@ -1560,7 +1560,7 @@ TEST_CASE("CBO candidate submission retains alternatives and deduplicates repeat
 	REQUIRE(repeated->expression == inserted->expression);
 	REQUIRE(memo.GetExpressionCount() == count);
 	REQUIRE(memo.GetVersion() == version);
-	REQUIRE_FALSE(sink.GetCandidateRecords()[1].invalidates_all);
+	REQUIRE_FALSE(sink.GetCandidateRecords()[1].memo_changed);
 }
 
 TEST_CASE("CBO candidate history moves linearly across repeated publications", "[cbo][cbo_rules][cbo_record_growth]") {
@@ -1598,7 +1598,7 @@ TEST_CASE("CBO candidate history moves linearly across repeated publications", "
 		CHECK(records[i].rule == RuleId(i));
 		CHECK(records[i].insertion.expression == records.front().insertion.expression);
 		CHECK(records[i].output_mapping == vector<idx_t> {0});
-		CHECK(records[i].invalidates_all == (i == 0));
+		CHECK(records[i].memo_changed == (i == 0));
 	}
 }
 
@@ -1709,6 +1709,8 @@ TEST_CASE("CBO relative work limits reject invalid reserve divisors", "[cbo][cbo
 }
 
 TEST_CASE("CBO registered exploration converges without replacing the original", "[cbo][cbo_rules]") {
+	const bool trace = GENERATE(false, true);
+	CAPTURE(trace);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -1719,12 +1721,14 @@ TEST_CASE("CBO registered exploration converges without replacing the original",
 	NativeRuleRegistry registry;
 	auto rule = registry.RegisterRule(RegistryConstantRule("constant_alternative"));
 	SearchBudget budget(*con.context, 1000);
-	NativeRuleSearch search(optimizer, memo, budget, registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, nullptr,
+	                        trace ? NativeRuleHistory::KEEP : NativeRuleHistory::DISCARD);
 	REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 	auto expressions = memo.GetLogicalGroupExpressions(root);
 	REQUIRE(expressions.size() == 2);
 	REQUIRE(expressions[0] == original);
-	REQUIRE_FALSE(search.GetCandidateRecords().empty());
+	REQUIRE(search.GetCandidateRecords().empty() == !trace);
+	REQUIRE(search.GetRuleTriggers().empty() == !trace);
 	for (auto &record : search.GetCandidateRecords()) {
 		REQUIRE(record.rule == rule);
 		REQUIRE(memo.ResolveGroup(memo.GetExpressionGroup(record.source)) == memo.ResolveGroup(root));
@@ -3441,7 +3445,8 @@ TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_expl
 TEST_CASE("CBO paused publication reports the original rule limit to the transformation job",
           "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool work = GENERATE(false, true);
-	CAPTURE(work);
+	const bool trace = GENERATE(false, true);
+	CAPTURE(work, trace);
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -3469,7 +3474,8 @@ TEST_CASE("CBO paused publication reports the original rule limit to the transfo
 	};
 	registry.RegisterRule(std::move(rule));
 	SearchBudget budget(*con.context, 10000);
-	NativeRuleSearch search(optimizer, memo, budget, registry);
+	NativeRuleSearch search(optimizer, memo, budget, registry, nullopt, nullptr,
+	                        trace ? NativeRuleHistory::KEEP : NativeRuleHistory::DISCARD);
 	auto &jobs = search.GetMemoSearch();
 	jobs.Prepare();
 	vector<SearchEvent> events;
@@ -3478,11 +3484,14 @@ TEST_CASE("CBO paused publication reports the original rule limit to the transfo
 	{
 		SearchBudget::WorkScope slice(budget, 144, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
-		REQUIRE_FALSE(search.GetCandidateRecords().empty());
+		REQUIRE(search.GetCandidateRecords().empty() == !trace);
+		REQUIRE(budget.GetConsumedWork(SearchWork::INSERT) > 0);
+		REQUIRE(budget.GetConsumedWork(SearchWork::INSERT) < emitted);
 		REQUIRE(search.GetCandidateRecords().size() < emitted);
 	}
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
-	CHECK(search.GetCandidateRecords().size() == emitted);
+	CHECK(search.GetCandidateRecords().size() == (trace ? emitted : 0));
+	CHECK(search.GetRuleTriggers().empty() == !trace);
 	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == emitted);
 	vector<idx_t> states;
 	for (auto &event : events) {

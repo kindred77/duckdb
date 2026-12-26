@@ -100,7 +100,7 @@ TEST_CASE("CBO full-query extraction composes aggregate and join alternatives", 
 	idx_t join_choices = 0;
 	auto selected = [&](GroupId group) {
 		for (auto it = search.GetCandidateRecords().rbegin(); it != search.GetCandidateRecords().rend(); ++it) {
-			if (memo.ResolveGroup(it->target) == group && it->invalidates_all) {
+			if (memo.ResolveGroup(it->target) == group && it->memo_changed) {
 				auto type = memo.GetOperatorSnapshot(it->source).GetOperator().type;
 				aggregate_choices += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 				join_choices += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;

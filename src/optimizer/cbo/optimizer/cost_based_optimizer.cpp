@@ -1211,7 +1211,6 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator
 				throw NotImplementedException("CBO statement is outside the registered native capability domain");
 			}
 			auto branch = SelectStatement(std::move(action), depth + 1, inspect, purpose);
-			selected.unordered_offset_warnings += branch.unordered_offset_warnings;
 			actions.push_back(std::move(branch.root));
 		}
 		plan->types = actions.front()->output_types;
@@ -1277,7 +1276,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator
 	if (type == LogicalOperatorType::LOGICAL_EXPLAIN) {
 		auto &explain = plan->Cast<LogicalExplain>();
 		if (explain.explain_type == ExplainType::EXPLAIN_SQL) {
-			EmitSelectedWarnings(selected.unordered_offset_warnings);
+			EmitSelectedWarnings(*selected.root);
 			plan->children[0] = NativePlanSelection::ConsumeLogicalTree(std::move(selected.root), checkpoint);
 			auto result = explain.CreateSQLResult(context, binder.GenerateTableIndex());
 			selected.root = MakePhysicalStatementNode(std::move(result), NativePhysicalImplementation::COLUMN_DATA_SCAN,
@@ -1291,7 +1290,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator
 		auto renderer = TreeRenderer::CreateRenderer(context, explain.format);
 		if (explain.explain_type == ExplainType::EXPLAIN_STANDARD && (!renderer || !renderer->RendersSinglePlan()) &&
 		    Settings::Get<ExplainOutputSetting>(context) == ExplainOutputType::OPTIMIZED_ONLY) {
-			EmitSelectedWarnings(selected.unordered_offset_warnings);
+			EmitSelectedWarnings(*selected.root);
 			auto result = LogicalExplain::CreateResult(context, binder.GenerateTableIndex(),
 			                                           {{"logical_opt", explain.logical_plan_opt}});
 			selected.root = MakePhysicalStatementNode(std::move(result), NativePhysicalImplementation::COLUMN_DATA_SCAN,
@@ -1321,13 +1320,17 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectStatement(unique_ptr<LogicalOperator
 	return selected;
 }
 
-void CostBasedOptimizer::EmitSelectedWarnings(idx_t &unordered_offset_warnings) {
-	for (idx_t i = 0; i < unordered_offset_warnings; i++) {
+// Logical-only EXPLAIN skips the physical constructors that issue these warnings.
+void CostBasedOptimizer::EmitSelectedWarnings(const cbo::PhysicalExpression &node) {
+	context.InterruptCheck();
+	if (node.warn_unordered_offset) {
 		CheckCurrent();
 		LogicalLimit::WarnUnorderedOffset(context);
+		CheckCurrent();
 	}
-	unordered_offset_warnings = 0;
-	CheckCurrent();
+	for (auto &child : node.children) {
+		EmitSelectedWarnings(*child);
+	}
 }
 
 void CostBasedOptimizer::CheckCurrent() const {
@@ -1452,7 +1455,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	environment.resources.memory_limit_bytes =
 	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
-	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics);
+	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics,
+	                       collect_details ? NativeRuleHistory::KEEP : NativeRuleHistory::DISCARD);
 	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules, false,
 	                    profile_enabled ? &task_profile : nullptr,
 	                    inspect ? SearchEngine::CostHistory::KEEP : SearchEngine::CostHistory::DISCARD);
@@ -1476,11 +1480,10 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		joins += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 		         type == LogicalOperatorType::LOGICAL_ANY_JOIN || type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
 	};
-	const auto &records = rules.GetCandidateRecords();
 	unordered_map<idx_t, LogicalOperatorType> alternatives;
-	for (auto &record : records) {
+	for (auto &record : rules.GetCandidateRecords()) {
 		budget.RecordMandatoryWork();
-		if (!record.invalidates_all || record.source == record.insertion.expression) {
+		if (!record.memo_changed || record.source == record.insertion.expression) {
 			continue;
 		}
 		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
@@ -1493,10 +1496,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		info.outcome = result.outcome;
 	}
 	info.search_finished = true;
-	for (const auto &stage : engine.GetStageResults()) {
-		budget.RecordMandatoryWork();
-		info.stages.push_back({stage.stage, stage.result.outcome, stage.optional_work, stage.result.best != nullptr,
-		                       stage.result.best ? stage.result.best->cost.total : 0, stage.exploration_rules});
+	if (collect_details) {
+		for (const auto &stage : engine.GetStageResults()) {
+			budget.RecordMandatoryWork();
+			info.stages.push_back({stage.stage, stage.result.outcome, stage.optional_work, stage.result.best != nullptr,
+			                       stage.result.best ? stage.result.best->cost.total : 0, stage.exploration_rules});
+		}
 	}
 	info.groups += memo.GetGroupCount();
 	info.expressions += memo.GetExpressionCount();
@@ -1521,39 +1526,38 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (inspect) {
 		inspect(memo, engine, *result.best);
 	}
-	auto checkpoint = [&]() {
-		budget.RecordMandatoryWork();
-	};
 	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
 	const bool verify = Settings::Get<DebugVerifyColumnBindingsSetting>(context);
 	cbo::PhysicalPlan artifact;
 	artifact.root = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget, binder,
 	                                                         purpose, enable_filters ? &native : nullptr, verify);
-	struct SelectedOccurrence {
-		reference<const cbo::PhysicalExpression> physical;
-		reference<const CostContext> cost;
-	};
-	vector<SelectedOccurrence> pending {{*artifact.root, *result.best}};
-	while (!pending.empty()) {
-		checkpoint();
-		const auto entry = pending.back();
-		pending.pop_back();
-		const auto &node = entry.physical.get();
-		const auto &cost = entry.cost.get();
-		const auto &binding = NativeBinding(node);
-		D_ASSERT(node.layout || node.source_cost_context == cost.id.index);
-		if (!node.layout && !cost.enforcer) {
-			auto found = alternatives.find(cost.expression.index);
-			if (found != alternatives.end()) {
-				count_alternative(found->second, info.selected_aggregate_alternatives, info.selected_join_alternatives);
+	if (collect_details) {
+		struct SelectedOccurrence {
+			reference<const cbo::PhysicalExpression> physical;
+			reference<const CostContext> cost;
+		};
+		vector<SelectedOccurrence> pending {{*artifact.root, *result.best}};
+		while (!pending.empty()) {
+			budget.RecordMandatoryWork();
+			const auto entry = pending.back();
+			pending.pop_back();
+			const auto &node = entry.physical.get();
+			const auto &cost = entry.cost.get();
+			const auto &binding = NativeBinding(node);
+			D_ASSERT(node.layout || node.source_cost_context == cost.id.index);
+			if (!node.layout && !cost.enforcer) {
+				auto found = alternatives.find(cost.expression.index);
+				if (found != alternatives.end()) {
+					count_alternative(found->second, info.selected_aggregate_alternatives,
+					                  info.selected_join_alternatives);
+				}
 			}
-		}
-		info.implementations.push_back(binding.implementation);
-		artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
-		// Layout restoration wraps the selected occurrence without introducing a cost context.
-		D_ASSERT(node.children.size() == (node.layout ? 1 : cost.children.size()));
-		for (idx_t i = node.children.size(); i > 0; --i) {
-			pending.push_back({*node.children[i - 1], node.layout ? cost : *cost.children[i - 1]});
+			info.implementations.push_back(binding.implementation);
+			// Layout restoration wraps the selected occurrence without introducing a cost context.
+			D_ASSERT(node.children.size() == (node.layout ? 1 : cost.children.size()));
+			for (idx_t i = node.children.size(); i > 0; --i) {
+				pending.push_back({*node.children[i - 1], node.layout ? cost : *cost.children[i - 1]});
+			}
 		}
 	}
 	CheckCurrent();
@@ -1607,6 +1611,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 void CostBasedOptimizer::BeginPlanning(const unique_ptr<LogicalOperator> &plan, CBOAdmission admission) {
 	publications = cbo::PublicationSnapshot::Capture(context);
 	info = CostBasedOptimizerInfo();
+	collect_details = admission == CBOAdmission::DIRECT;
 	validate_configuration = {};
 	// Client admission covers all direct checks on the unchanged bound statement.
 	if (!plan || (admission == CBOAdmission::DIRECT && !CanOptimizeStatement(context, *plan, 0, admission))) {

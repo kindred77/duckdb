@@ -1536,8 +1536,8 @@ MemoMatchResult NativeRuleAdapter::EnumerateBindings(const Memo &memo, GroupExpr
 	return EnumerateBindings(memo, cursor, budget, binding, emit);
 }
 
-bool NativeCandidateSink::PrepareRecord(PublicationProgress &progress, idx_t nodes, idx_t width,
-                                        vector<idx_t> &output_mapping) {
+bool NativeCandidateSink::PreparePublication(PublicationProgress &progress, idx_t nodes, idx_t width,
+                                             vector<idx_t> &output_mapping) {
 	while (progress.paid < nodes) {
 		if (!budget.TryConsumeWork(SearchWork::INSERT)) {
 			return false;
@@ -1549,35 +1549,39 @@ bool NativeCandidateSink::PrepareRecord(PublicationProgress &progress, idx_t nod
 		output_mapping.reserve(width);
 	}
 	const auto count = progress.identity ? width : output_mapping.size();
-	progress.mapping.reserve(count);
-	while (progress.mapping.size() < count) {
-		const auto slot = progress.mapping.size();
+	if (record_history) {
+		progress.mapping.reserve(count);
+	}
+	for (auto slot = record_history ? progress.mapping.size() : output_mapping.size(); slot < count; ++slot) {
 		if (slot % 64 == 0 && budget.DeadlineReached()) {
 			return false;
 		}
 		if (progress.identity) {
 			output_mapping.push_back(slot);
 		}
-		progress.mapping.push_back(output_mapping[slot]);
+		if (record_history) {
+			progress.mapping.push_back(output_mapping[slot]);
+		}
 	}
 	// Reserve before changing the Memo so recording a successful insertion cannot reallocate.
-	if (records.size() == records.capacity()) {
+	if (record_history && records.size() == records.capacity()) {
 		records.reserve(NextPowerOfTwo(records.size() + 1));
 	}
 	return !budget.DeadlineReached();
 }
 
-static NativeCandidateRecord MakeCandidateRecord(RuleId rule, GroupExpressionId source, GroupId target,
-                                                 vector<idx_t> mapping) {
-	NativeCandidateRecord record {};
-	record.rule = rule;
-	record.source = source;
-	record.target = target;
-	record.output_mapping = std::move(mapping);
-	return record;
+void NativeCandidateSink::RecordInsertion(RuleId rule, GroupExpressionId source, GroupId target,
+                                          const MemoInsertion &insertion, PublicationProgress &progress,
+                                          idx_t previous_version) {
+	if (record_history) {
+		const auto version = memo.GetVersion();
+		records.push_back(
+		    {rule, source, target, insertion, std::move(progress.mapping), version, previous_version != version});
+	}
 }
 
-NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p) : memo(memo_p), budget(budget_p) {
+NativeCandidateSink::NativeCandidateSink(Memo &memo_p, SearchBudget &budget_p, NativeRuleHistory history)
+    : memo(memo_p), budget(budget_p), record_history(history == NativeRuleHistory::KEEP) {
 }
 
 optional<MemoInsertion> NativeCandidateSink::InsertCandidate(RuleId rule, GroupExpressionId source, GroupId target,
@@ -1600,18 +1604,14 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertCandidate(RuleId rule, Gro
 	if (memo.ResolveGroup(memo.GetExpressionGroup(source)) != memo.ResolveGroup(target)) {
 		throw InternalException("Candidate source does not belong to target group");
 	}
-	if (!PrepareRecord(progress, 1, snapshot->GetOutputBindings().size(), output_mapping)) {
+	if (!PreparePublication(progress, 1, snapshot->GetOutputBindings().size(), output_mapping)) {
 		return nullopt;
 	}
-	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
 	auto previous_version = memo.GetVersion();
 	auto insertion =
 	    memo.InsertEquivalentExpression(target, std::move(snapshot), std::move(children), std::move(output_mapping),
 	                                    ExpressionOrigin {rule, source, false}, [&]() { budget.CheckInterrupt(); });
-	record.insertion = insertion;
-	record.memo_version = memo.GetVersion();
-	record.invalidates_all = previous_version != record.memo_version;
-	records.push_back(std::move(record));
+	RecordInsertion(rule, source, target, insertion, progress, previous_version);
 	return insertion;
 }
 
@@ -1631,10 +1631,9 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule,
 		throw InternalException("Native plan candidate requires a rule and source in the target group");
 	}
 	auto &root_bindings = candidate.GetRootOutputBindings();
-	if (!PrepareRecord(progress, candidate.GetExpressionCount(), root_bindings.size(), output_mapping)) {
+	if (!PreparePublication(progress, candidate.GetExpressionCount(), root_bindings.size(), output_mapping)) {
 		return nullopt;
 	}
-	auto record = MakeCandidateRecord(rule, source, target, std::move(progress.mapping));
 	auto previous_version = memo.GetVersion();
 	auto insertion = memo.InsertEquivalentPlan(
 	    target, std::move(candidate), std::move(output_mapping), {}, [&]() { budget.CheckInterrupt(); },
@@ -1642,10 +1641,7 @@ optional<MemoInsertion> NativeCandidateSink::TryInsertPlanCandidate(RuleId rule,
 	if (!insertion) {
 		return nullopt;
 	}
-	record.insertion = *insertion;
-	record.memo_version = memo.GetVersion();
-	record.invalidates_all = previous_version != record.memo_version;
-	records.push_back(std::move(record));
+	RecordInsertion(rule, source, target, *insertion, progress, previous_version);
 	return insertion;
 }
 

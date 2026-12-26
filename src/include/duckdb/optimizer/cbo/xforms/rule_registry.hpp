@@ -287,7 +287,8 @@ class NativeRuleSearch {
 public:
 	NativeRuleSearch(Optimizer &optimizer, Memo &memo, SearchBudget &budget, NativeRuleRegistry &registry,
 	                 optional<NativeRulePolicy> policy = nullopt,
-	                 optional_ptr<NativeStatisticsProvider> statistics = nullptr);
+	                 optional_ptr<NativeStatisticsProvider> statistics = nullptr,
+	                 NativeRuleHistory history = NativeRuleHistory::KEEP);
 	~NativeRuleSearch();
 	NativeRuleSearch(const NativeRuleSearch &) = delete;
 	NativeRuleSearch &operator=(const NativeRuleSearch &) = delete;
@@ -501,9 +502,10 @@ private:
 	SearchBudget &budget;
 	NativeRuleRegistry &registry;
 	optional<NativeRulePolicy> policy;
-	SearchScheduler scheduler;
+	// Only standalone exploration owns a scheduler. SearchEngine supplies its own jobs.
+	unique_ptr<SearchScheduler> standalone_scheduler;
 	NativeCandidateSink sink;
-	unique_ptr<MemoSearch> jobs;
+	unique_ptr<MemoSearch> standalone_jobs;
 	unique_ptr<NativeFilterProperties> filter_properties;
 	unique_ptr<NativeStatisticsProvider> owned_statistics;
 	optional_ptr<NativeStatisticsProvider> statistics_provider;

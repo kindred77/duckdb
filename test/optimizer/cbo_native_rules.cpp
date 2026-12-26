@@ -5581,11 +5581,11 @@ TEST_CASE("Aggregate function rewrites finish wide AVG passes under repeated sta
 			                   record.target.index,
 			                   record.insertion.group.index,
 			                   record.insertion.expression.index,
-			                   idx_t(record.invalidates_all)};
+			                   idx_t(record.memo_changed)};
 			key.insert(key.end(), record.output_mapping.begin(), record.output_mapping.end());
 			by_source.push_back(key);
 			// Only a no-op on the original expression may interleave with another source's publications.
-			if (record.invalidates_all || record.insertion.expression != record.source) {
+			if (record.memo_changed || record.insertion.expression != record.source) {
 				key.push_back(record.memo_version);
 				publications.push_back(std::move(key));
 			}
@@ -10314,7 +10314,7 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 	CHECK(selected.outcome == SearchOutcome::COMPLETED);
 	CHECK(selected.best->cost.total < incumbent->cost.total);
 	for (auto &record : rules.GetCandidateRecords()) {
-		if (!record.invalidates_all || record.rule.index < compression_start ||
+		if (!record.memo_changed || record.rule.index < compression_start ||
 		    record.rule.index >= compression_start + 3) {
 			continue;
 		}
@@ -10353,7 +10353,7 @@ TEST_CASE("CBO group output metadata preserves bounded compression search and ag
 		}
 		for (auto &record : rules.GetCandidateRecords()) {
 			report << "candidate rule=" << record.rule.index << " source=" << record.source.index
-			       << " inserted=" << record.insertion.expression.index << " new=" << record.invalidates_all << "\n"
+			       << " inserted=" << record.insertion.expression.index << " new=" << record.memo_changed << "\n"
 			       << memo.GetOperatorSnapshot(record.insertion.expression).GetOperator().ToString() << "\n";
 		}
 		auto fixed =
@@ -10543,7 +10543,7 @@ TEST_CASE("CBO fixed compression preserves opaque volatile input evaluation",
 		REQUIRE(rules.Explore(root) == SchedulerResult::COMPLETED);
 		GroupExpressionId candidate;
 		for (auto &record : rules.GetCandidateRecords()) {
-			if (record.source == source && record.invalidates_all) {
+			if (record.source == source && record.memo_changed) {
 				candidate = record.insertion.expression;
 				break;
 			}

@@ -450,10 +450,9 @@ void NativeRuleRegistry::Freeze() {
 
 NativeRuleSearch::NativeRuleSearch(Optimizer &optimizer_p, Memo &memo_p, SearchBudget &budget_p,
                                    NativeRuleRegistry &registry_p, optional<NativeRulePolicy> policy_p,
-                                   optional_ptr<NativeStatisticsProvider> statistics_p)
+                                   optional_ptr<NativeStatisticsProvider> statistics_p, NativeRuleHistory history)
     : optimizer(optimizer_p), memo(memo_p), budget(budget_p), registry(registry_p), policy(std::move(policy_p)),
-      scheduler(budget), sink(memo, budget), jobs(make_uniq<MemoSearch>(memo, budget, this)),
-      statistics_provider(statistics_p) {
+      sink(memo, budget, history), statistics_provider(statistics_p) {
 	if (statistics_provider) {
 		statistics_provider->ValidateSession(optimizer.context, memo, budget);
 	}
@@ -1136,7 +1135,7 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 }
 
 NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleId rule_id) {
-	return ApplyRule(expression, rule_id, jobs->GetExplorationStage());
+	return ApplyRule(expression, rule_id, standalone_jobs ? standalone_jobs->GetExplorationStage() : 0);
 }
 
 namespace {
@@ -1260,7 +1259,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				progress.generation_work--;
 			}
 			outputs = progress.pending_trigger->candidates;
-			triggers.push_back(*progress.pending_trigger);
+			if (sink.record_history) {
+				triggers.push_back(*progress.pending_trigger);
+			}
 			progress.pending_trigger = nullopt;
 			return true;
 		};
@@ -1293,9 +1294,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return true;
 				}
 			}
-			auto trigger_index = triggers.size();
-			triggers.push_back({rule_id, group, binding.expression, memo.GetVersion()});
-			auto &trigger = triggers[trigger_index];
+			NativeRuleTrigger current {rule_id, group, binding.expression, memo.GetVersion()};
+			auto &trigger = sink.record_history ? triggers.emplace_back(current) : current;
 			const bool resume_batch = rule.resumable_batch && progress.resume_generation;
 			if (saved) {
 				context.resume_legal = progress.resume_legal;
@@ -1307,7 +1307,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 				const bool stopped = progress.resume_generation ? budget.DeadlineReached() || budget.IsExhausted()
 				                                                : !budget.TryConsumeWork(SearchWork::GENERATE);
 				if (stopped) {
-					if (saved) {
+					if (saved && sink.record_history) {
 						triggers.pop_back();
 					}
 					return false;
@@ -1356,13 +1356,15 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			if (progress.generation_work) {
 				// Keep the trigger private alongside the staged candidates and binding history until fully charged.
 				progress.pending_trigger = trigger;
-				triggers.pop_back();
+				if (sink.record_history) {
+					triggers.pop_back();
+				}
 				return finish_generation();
 			}
 			if (completed && trigger.legal) {
 				outputs = trigger.candidates;
 			}
-			if (saved && !completed) {
+			if (saved && !completed && sink.record_history) {
 				triggers.pop_back();
 			}
 			return completed;
@@ -1576,7 +1578,10 @@ void NativeRuleSearch::ValidateSession(const Memo &session_memo, const SearchBud
 }
 
 MemoSearch &NativeRuleSearch::GetMemoSearch() {
-	return *jobs;
+	if (!standalone_jobs) {
+		standalone_jobs = make_uniq<MemoSearch>(memo, budget, this);
+	}
+	return *standalone_jobs;
 }
 
 SchedulerResult NativeRuleSearch::Explore(optional<GroupId> root) {
@@ -1587,26 +1592,31 @@ SchedulerResult NativeRuleSearch::Explore(optional<GroupId> root) {
 		throw InternalException("Cannot resume running native rule search");
 	}
 	budget.CheckInterrupt();
+	auto &jobs = GetMemoSearch();
 	running = true;
 	try {
-		jobs->Prepare();
+		jobs.Prepare();
 		if (root) {
 			root = memo.ResolveGroup(*root);
 		}
-		if (!jobs->HasExplorationRules() || (root && jobs->GetState(*root) >= MemoState::EXPLORED)) {
+		if (!jobs.HasExplorationRules() || (root && jobs.GetState(*root) >= MemoState::EXPLORED)) {
 			running = false;
 			return SchedulerResult::COMPLETED;
 		}
+		if (!standalone_scheduler) {
+			standalone_scheduler = make_uniq<SearchScheduler>(budget);
+		}
+		auto &scheduler = *standalone_scheduler;
 		if (root) {
-			jobs->ScheduleExploration(scheduler, *root);
+			jobs.ScheduleExploration(scheduler, *root);
 		} else {
-			jobs->ScheduleAllExploration(scheduler);
+			jobs.ScheduleAllExploration(scheduler);
 		}
 		auto result = scheduler.ExecuteTasks();
 		running = false;
 		return result;
 	} catch (...) {
-		jobs->Clear();
+		jobs.Clear();
 		failed = true;
 		running = false;
 		throw;
