@@ -361,6 +361,9 @@ struct PartitionStatsProgress {
 // Merge one node per checkpoint and keep the two read positions until the run is complete.
 struct PartitionSortProgress {
 	idx_t next = 1;
+	bool separate = false;
+	idx_t last_start = 0;
+	idx_t first_end = 0;
 	vector<idx_t> ends;
 	idx_t run = 0;
 	idx_t left = 0;
@@ -374,12 +377,34 @@ struct PartitionSortProgress {
 		}
 		// Row groups often arrive in key order. Only allocate merge storage after finding a descent.
 		const auto count = nodes.size();
+		// Overlapping row groups can have long ordered runs of starts and ends separately.
+		if (next == 1 && count >= 6) {
+			separate = nodes[2] < nodes[1] && nodes[4] < nodes[3];
+		}
+		auto at = [&](idx_t pos) -> PartitionedExecutionStatsNode & {
+			if (!separate) {
+				return nodes[pos];
+			}
+			return nodes[pos < count / 2 ? pos * 2 : (pos - count / 2) * 2 + 1];
+		};
 		if (next < count) {
 			for (; next < count; next++) {
 				checkpoint();
-				if (nodes[next] < nodes[next - 1]) {
+				if (separate) {
+					if (next < count / 2 && at(last_start).val < at(next).val) {
+						last_start = next;
+					} else if (next == count / 2 || (next > count / 2 && at(next).val < at(first_end).val)) {
+						first_end = next;
+					}
+				}
+				if (at(next) < at(next - 1)) {
 					ends.push_back(next);
 				}
+			}
+			// With every start before every end, Grow can only produce one range.
+			if (separate && at(last_start).val <= at(first_end).val) {
+				nodes.clear();
+				return;
 			}
 			if (ends.empty()) {
 				return;
@@ -397,8 +422,8 @@ struct PartitionSortProgress {
 				}
 				while (merged.size() < end) {
 					checkpoint();
-					const bool take_left = right == end || (left < middle && nodes[left] < nodes[right]);
-					merged.emplace_back(std::move(nodes[take_left ? left++ : right++]));
+					const bool take_left = right == end || (left < middle && at(left) < at(right));
+					merged.emplace_back(std::move(at(take_left ? left++ : right++)));
 				}
 				// Reuse the consumed prefix for the next pass, including an unpaired final run.
 				ends[run / 2] = end;
@@ -407,6 +432,7 @@ struct PartitionSortProgress {
 			}
 			ends.resize(run / 2);
 			nodes.swap(merged);
+			separate = false;
 			merged.clear();
 			run = 0;
 		}

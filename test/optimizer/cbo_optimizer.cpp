@@ -2148,14 +2148,16 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
           "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_keys AS SELECT i::INTEGER k, (i%10)::INTEGER v,"
-	                          " CASE WHEN i=0 THEN 4900000 ELSE i END AS j, "
-	                          "CASE WHEN i=0 THEN 9000000 ELSE i END AS w, "
-	                          "CASE WHEN i IN (0,2000000) THEN i+500000 ELSE i END AS u FROM range(10000000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(
+	    "SET threads=1; CREATE TABLE pt_keys AS SELECT i::INTEGER k, (i%10)::INTEGER v, (i//2000000)::INTEGER d,"
+	    " CASE WHEN i=0 THEN 4900000 ELSE i END AS j, "
+	    "CASE WHEN i=0 THEN 9000000 ELSE i END AS w, "
+	    "CASE WHEN i IN (0,2000000) THEN i+500000 ELSE i END AS u FROM range(10000000) t(i)"));
 	con.BeginTransaction();
-	for (const string sql : {"SELECT u FROM pt_keys ORDER BY u", "SELECT w FROM pt_keys ORDER BY w",
-	                         "SELECT j FROM pt_keys ORDER BY j DESC", "SELECT k FROM pt_keys ORDER BY k",
-	                         "SELECT sum(k) OVER (PARTITION BY v,k) FROM pt_keys"}) {
+	for (const string sql :
+	     {"SELECT d FROM pt_keys ORDER BY d", "SELECT u FROM pt_keys ORDER BY u", "SELECT w FROM pt_keys ORDER BY w",
+	      "SELECT j FROM pt_keys ORDER BY j DESC", "SELECT k FROM pt_keys ORDER BY k",
+	      "SELECT sum(k) OVER (PARTITION BY v,k) FROM pt_keys"}) {
 		CAPTURE(sql);
 		shared_ptr<Binder> binder;
 		auto plan = BindOptimizerQuery(con, sql, binder);
