@@ -197,39 +197,20 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 	}
 	const bool correlated = !memo.GetCorrelatedColumns(key.group).empty();
 	auto canonical = provider.GetGroupStatisticsSnapshot(key.group);
-	vector<shared_ptr<const NativeStatisticsSnapshot>> current_children;
-	vector<shared_ptr<const NativeStatisticsSnapshot>> baseline_children;
 	bool needs_new = derive_plan_statistics || correlated;
 	if (!enforcer) {
 		const auto type = memo.GetOperatorSnapshot(expression).GetOperator().type;
 		needs_new =
 		    needs_new || type == LogicalOperatorType::LOGICAL_CTE_REF || type == LogicalOperatorType::LOGICAL_DELIM_GET;
 	}
-	bool child_delta = false;
-	vector<NativeStatisticsScope> current_outer;
-	vector<NativeStatisticsScope> baseline_outer;
-	for (auto &input : key.inputs.outer_statistics) {
-		budget.RecordMandatoryWork();
-		current_outer.push_back({input.selected, input.depth});
-		if (input.baseline) {
-			baseline_outer.push_back({input.baseline, input.depth});
-			child_delta = child_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
-		}
-	}
-	vector<NativeCTEStatistics> current_ctes;
-	vector<NativeCTEStatistics> baseline_ctes;
-	for (auto &input : key.inputs.cte_statistics) {
-		budget.RecordMandatoryWork();
-		current_ctes.push_back({input.cte, input.selected});
-		if (input.baseline) {
-			baseline_ctes.push_back({input.cte, input.baseline});
-			child_delta = child_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
-		}
+	bool has_delta = false;
+	vector<shared_ptr<const NativeStatisticsSnapshot>> inputs;
+	if (!enforcer) {
+		inputs.reserve(children.size());
 	}
 	for (auto &child : children) {
 		budget.RecordMandatoryWork();
-		if (!child || !child->IsExecutable() || child->key.stage != key.stage || !child->statistics ||
-		    !child->baseline_statistics) {
+		if (!child || !child->IsExecutable() || child->key.stage != key.stage) {
 			throw InvalidInputException("CBO plan statistics require completed children with a baseline");
 		}
 		if (!(child->statistics->version == key.statistics) ||
@@ -241,53 +222,66 @@ void CostContext::DeriveStatistics(const Memo &memo, NativeStatisticsProvider &p
 		    child->baseline_statistics->bindings != child->statistics->bindings) {
 			throw InvalidInputException("CBO plan statistics change the selected child's output coordinates");
 		}
-		current_children.push_back(child->statistics);
-		baseline_children.push_back(child->baseline_statistics);
-		child_delta = child_delta || !SameStatisticsSnapshot(child->statistics, child->baseline_statistics);
-		needs_new = needs_new || child->OwnsStatistics();
+		if (!enforcer) {
+			inputs.push_back(child->baseline_statistics);
+			has_delta = has_delta || !SameStatisticsSnapshot(child->statistics, child->baseline_statistics);
+			needs_new = needs_new || child->OwnsStatistics();
+		}
 	}
-	shared_ptr<const NativeStatisticsSnapshot> current;
-	shared_ptr<const NativeStatisticsSnapshot> baseline;
+	PlanStatistics result;
 	if (enforcer) {
-		if (children.size() != 1 || current_children[0]->bindings != canonical->bindings ||
-		    baseline_children[0]->bindings != canonical->bindings ||
+		if (children.size() != 1 || children[0]->statistics->bindings != canonical->bindings ||
 		    memo.ResolveGroup(children[0]->key.group) != memo.ResolveGroup(key.group)) {
 			throw InvalidInputException("CBO plan statistics require a same-group enforcer child");
 		}
-		current = current_children[0];
-		baseline = baseline_children[0];
+		result = {children[0]->statistics, children[0]->baseline_statistics};
 	} else if (needs_new) {
-		if (physical_expression.IsValid()) {
-			const auto &op = memo.GetPhysicalExpression(physical_expression).op;
-			if (op->UnaryCoverage()) {
-				const auto &cover = *op->UnaryCoverage();
-				for (idx_t i = cover.size(); i > 1; i--) {
-					budget.RecordMandatoryWork();
-					const auto step = cover[i - 1];
-					const auto group = memo.GetExpressionGroup(step);
-					baseline_children = {provider.GetPlanStatisticsSnapshot(step, group, baseline_children,
-					                                                        baseline_outer, baseline_ctes)};
-					current_children =
-					    child_delta
-					        ? vector<shared_ptr<const NativeStatisticsSnapshot>> {provider.GetPlanStatisticsSnapshot(
-					              step, group, current_children, current_outer, current_ctes)}
-					        : baseline_children;
+		auto derive = [&](bool baseline) {
+			vector<NativeStatisticsScope> outer;
+			for (auto &input : key.inputs.outer_statistics) {
+				budget.RecordMandatoryWork();
+				if (!baseline || input.baseline) {
+					outer.push_back({baseline ? input.baseline : input.selected, input.depth});
+					has_delta = has_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
 				}
 			}
-		}
-		baseline =
-		    provider.GetPlanStatisticsSnapshot(expression, key.group, baseline_children, baseline_outer, baseline_ctes);
-		current = child_delta ? provider.GetPlanStatisticsSnapshot(expression, key.group, current_children,
-		                                                           current_outer, current_ctes)
-		                      : baseline;
-		CanonicalizeStatistics(current, baseline, canonical);
+			vector<NativeCTEStatistics> ctes;
+			for (auto &input : key.inputs.cte_statistics) {
+				budget.RecordMandatoryWork();
+				if (!baseline || input.baseline) {
+					ctes.push_back({input.cte, baseline ? input.baseline : input.selected});
+					has_delta = has_delta || !SameStatisticsSnapshot(input.selected, input.baseline);
+				}
+			}
+			if (!baseline) {
+				inputs.clear();
+				for (auto &child : children) {
+					budget.RecordMandatoryWork();
+					inputs.push_back(child->statistics);
+				}
+			}
+			if (physical_expression.IsValid()) {
+				const auto &op = memo.GetPhysicalExpression(physical_expression).op;
+				if (const auto cover = op->UnaryCoverage()) {
+					for (idx_t i = cover->size(); i > 1; i--) {
+						budget.RecordMandatoryWork();
+						const auto step = (*cover)[i - 1];
+						inputs = {provider.GetPlanStatisticsSnapshot(step, memo.GetExpressionGroup(step), inputs, outer,
+						                                             ctes)};
+					}
+				}
+			}
+			return provider.GetPlanStatisticsSnapshot(expression, key.group, inputs, outer, ctes);
+		};
+		result.baseline = derive(true);
+		result.current = has_delta ? derive(false) : result.baseline;
+		CanonicalizeStatistics(result.current, result.baseline, canonical);
 	} else {
-		current = canonical;
-		baseline = canonical;
+		result = {canonical, canonical};
 	}
 	group_statistics = std::move(canonical);
-	statistics = std::move(current);
-	baseline_statistics = std::move(baseline);
+	statistics = std::move(result.current);
+	baseline_statistics = std::move(result.baseline);
 }
 
 bool SearchEnvironment::operator==(const SearchEnvironment &other) const {
