@@ -70,7 +70,7 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	return true;
 }
 
-bool PrepareLeftJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
+bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 	reference<LogicalOperator> current = plan;
 	while (current.get().children.size() == 1) {
 		budget.RecordMandatoryWork();
@@ -80,7 +80,8 @@ bool PrepareLeftJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 		return false;
 	}
 	auto &join = current.get().Cast<LogicalComparisonJoin>();
-	if (join.join_type != JoinType::LEFT || join.children.size() != 2) {
+	const bool anti = join.join_type == JoinType::ANTI;
+	if ((!anti && join.join_type != JoinType::LEFT) || join.children.size() != 2) {
 		return false;
 	}
 	auto &right = join.children[1];
@@ -89,7 +90,8 @@ bool PrepareLeftJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 		return false;
 	}
 	bool unmatched = false;
-	bool needs_bounds = false;
+	// A disjoint comparison can promote the preserved side of an anti join before Memo insertion.
+	bool needs_bounds = anti;
 	for (auto &condition : join.conditions) {
 		budget.RecordMandatoryWork();
 		if (condition.IsComparison()) {
@@ -98,6 +100,9 @@ bool PrepareLeftJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
 				return false;
 			}
 			continue;
+		}
+		if (anti) {
+			return false;
 		}
 		auto &expr = condition.GetJoinExpression();
 		if (expr.GetExpressionType() == ExpressionType::COMPARE_EQUAL && !expr.CanThrow() && !expr.IsVolatile() &&
@@ -392,6 +397,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_pullup_input = false;
 	bool has_materialized_cte = false;
 	bool has_outer_join = false;
+	bool has_anti_join = false;
 	bool has_single_join = false;
 	bool has_single_filter = false;
 	bool has_disjunction = false;
@@ -506,6 +512,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto type = op.Cast<LogicalComparisonJoin>().join_type;
 			has_single_join |= type == JoinType::SINGLE;
+			has_anti_join |= type == JoinType::ANTI;
 			has_outer_join |= type == JoinType::LEFT || type == JoinType::RIGHT || type == JoinType::OUTER;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_FILTER || op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
@@ -723,9 +730,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan->ResolveOperatorTypes();
 		budget.CheckInterrupt();
 	}
-	if (has_outer_join && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) && !plan->CTEContainsDML()) {
-		needs_statistics |= PrepareLeftJoinStatistics(*plan, budget);
-	}
+	const bool simplify_join = (has_outer_join || has_anti_join) &&
+	                           !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) &&
+	                           !plan->CTEContainsDML() && PrepareUnmatchedJoinStatistics(*plan, budget);
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    !optimizer.OptimizerDisabled(OptimizerType::DUPLICATE_GROUPS) && !plan->CTEContainsDML() &&
 	    ReserveInputPass(budget, nodes)) {
@@ -755,9 +762,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool simplify_filter = has_disjunction && HasDisjunctiveScan(*plan, budget);
 	const bool propagate = copy_owner || normalize || simplify_filter || needs_statistics || simplify_case ||
 	                       !views.empty() || eliminate_window || fuse_window;
-	if ((propagate || has_reader_pushdown) && !plan->CTEContainsDML() &&
+	if ((propagate || simplify_join || has_reader_pushdown) && !plan->CTEContainsDML() &&
 	    !optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) &&
-	    (propagate || (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
+	    (propagate || simplify_join ||
+	     (CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes)))) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
 		auto &root = copy_owner ? *copy_owner : plan;
@@ -766,7 +774,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			         !root->children[0]);
 			root->children[0] = std::move(plan);
 		}
-		StatisticsPropagator propagator(optimizer, root);
+		// Bounds alone must not insert compression projections before join alternatives are explored.
+		const auto mode = simplify_join && !propagate ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
+		                                              : StatisticsPropagationMode::FULL;
+		StatisticsPropagator propagator(optimizer, root, mode);
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {
 			plan = std::move(root->children[0]);
