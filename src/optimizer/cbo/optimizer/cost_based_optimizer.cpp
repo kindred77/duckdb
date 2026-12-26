@@ -1453,6 +1453,11 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	auto result = engine.OptimizeStages(root, required, stages, environment);
 	mark(3);
 	CheckCurrent();
+	auto count_alternative = [](LogicalOperatorType type, idx_t &aggregates, idx_t &joins) {
+		aggregates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+		joins += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+		         type == LogicalOperatorType::LOGICAL_ANY_JOIN || type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
+	};
 	const auto &records = rules.GetCandidateRecords();
 	unordered_map<idx_t, LogicalOperatorType> alternatives;
 	for (auto &record : records) {
@@ -1462,10 +1467,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 		}
 		auto type = memo.GetOperatorSnapshot(record.source).GetOperator().type;
 		info.logical_candidates++;
-		info.aggregate_candidates += type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-		info.join_candidates += type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-		                        type == LogicalOperatorType::LOGICAL_ANY_JOIN ||
-		                        type == LogicalOperatorType::LOGICAL_DELIM_JOIN;
+		count_alternative(type, info.aggregate_candidates, info.join_candidates);
 		alternatives.emplace(record.insertion.expression.index, type);
 	}
 
@@ -1501,27 +1503,6 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (inspect) {
 		inspect(memo, engine, *result.best);
 	}
-	vector<reference<const CostContext>> selected {*result.best};
-	idx_t nodes = 0;
-	while (!selected.empty()) {
-		budget.RecordMandatoryWork();
-		auto &node = selected.back().get();
-		selected.pop_back();
-		if (++nodes > 100000) {
-			throw InvalidInputException("CBO selected diagnostics graph limit exceeded");
-		}
-		auto found = alternatives.find(node.expression.index);
-		if (!node.enforcer && found != alternatives.end()) {
-			info.selected_aggregate_alternatives +=
-			    found->second == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-			info.selected_join_alternatives += found->second == LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
-			                                   found->second == LogicalOperatorType::LOGICAL_ANY_JOIN ||
-			                                   found->second == LogicalOperatorType::LOGICAL_DELIM_JOIN;
-		}
-		for (auto &child : node.children) {
-			selected.emplace_back(*child);
-		}
-	}
 	auto checkpoint = [&]() {
 		budget.RecordMandatoryWork();
 	};
@@ -1531,16 +1512,30 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool enable_filters = policy.enabled && !policy.disabled.count(OptimizerType::JOIN_FILTER_PUSHDOWN);
 	reference_set_t<LogicalOperator> endpoints;
 	bool has_join = false;
-	vector<pair<reference<const cbo::PhysicalExpression>, bool>> pending {{*artifact.root, false}};
+	struct SelectedOccurrence {
+		reference<const cbo::PhysicalExpression> physical;
+		reference<const CostContext> cost;
+		bool frozen;
+	};
+	vector<SelectedOccurrence> pending {{*artifact.root, *result.best, false}};
 	while (!pending.empty()) {
 		checkpoint();
-		const auto &node = pending.back().first.get();
-		const bool frozen =
-		    pending.back().second || NativeBinding(node).implementation == NativePhysicalImplementation::STAGED_FILTER;
+		const auto entry = pending.back();
 		pending.pop_back();
+		const auto &node = entry.physical.get();
+		const auto &cost = entry.cost.get();
+		const auto &binding = NativeBinding(node);
+		D_ASSERT(node.layout || node.source_cost_context == cost.id.index);
+		if (!node.layout && !cost.enforcer) {
+			auto found = alternatives.find(cost.expression.index);
+			if (found != alternatives.end()) {
+				count_alternative(found->second, info.selected_aggregate_alternatives, info.selected_join_alternatives);
+			}
+		}
+		const bool frozen = entry.frozen || binding.implementation == NativePhysicalImplementation::STAGED_FILTER;
 		if (enable_filters && !frozen) {
-			auto &op = *NativeBinding(node).local_operator;
-			switch (NativeBinding(node).implementation) {
+			auto &op = *binding.local_operator;
+			switch (binding.implementation) {
 			case NativePhysicalImplementation::TABLE_SCAN:
 				if (!op.Cast<LogicalGet>().has_pushed_projection) {
 					endpoints.insert(op);
@@ -1557,10 +1552,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 				break;
 			}
 		}
-		info.implementations.push_back(NativeBinding(node).implementation);
+		info.implementations.push_back(binding.implementation);
 		artifact.unordered_offset_warnings += node.warn_unordered_offset ? 1 : 0;
-		for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
-			pending.emplace_back(**child, frozen);
+		// Layout restoration wraps the selected occurrence without introducing a cost context.
+		D_ASSERT(node.children.size() == (node.layout ? 1 : cost.children.size()));
+		for (idx_t i = node.children.size(); i > 0; --i) {
+			pending.push_back({*node.children[i - 1], node.layout ? cost : *cost.children[i - 1], frozen});
 		}
 	}
 	const bool verify = Settings::Get<DebugVerifyColumnBindingsSetting>(context);
