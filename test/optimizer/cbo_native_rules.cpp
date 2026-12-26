@@ -10634,6 +10634,50 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 	con.Rollback();
 }
 
+TEST_CASE("CBO pre-encodes projected string CASE results only for constant arms", "[cbo][cbo_case_encoding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE events AS SELECT i FROM range(6) t(i); SET debug_enable_cbo=true"));
+	auto check = [&](string fallback, bool encoded, string disabled = "") {
+		CAPTURE(fallback, disabled);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		auto sql = "SELECT bucket, count(*) FROM (SELECT CASE WHEN prev < 2 THEN 'low' WHEN prev < 3 THEN 'low' ELSE " +
+		           fallback +
+		           " END AS bucket FROM (SELECT lag(i) OVER (ORDER BY i) prev FROM events) w "
+		           "WHERE prev IS NOT NULL) s GROUP BY bucket ORDER BY bucket";
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 300000);
+		auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+		idx_t cases = 0;
+		reference<LogicalOperator> current = *plan;
+		while (current.get().children.size() == 1) {
+			for (auto &expr : current.get().expressions) {
+				if (expr->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+					cases++;
+					CHECK((expr->GetReturnType().id() != LogicalTypeId::VARCHAR) == encoded);
+				}
+			}
+			current = *current.get().children.front();
+		}
+		CHECK(cases == 1);
+		con.Rollback();
+		return con.Query(sql);
+	};
+	auto result = check("NULL", true);
+	CheckCommonAggregateRows(*result,
+	                         {{Value("low"), Value::BIGINT(3)}, {Value(LogicalType::VARCHAR), Value::BIGINT(2)}});
+	result = check("'high'", false, "compressed_materialization");
+	CheckCommonAggregateRows(*result, {{Value("low"), Value::BIGINT(3)}, {Value("high"), Value::BIGINT(2)}});
+	result = check("CAST(prev AS VARCHAR)", false);
+	CheckCommonAggregateRows(
+	    *result, {{Value("low"), Value::BIGINT(3)}, {Value("3"), Value::BIGINT(1)}, {Value("4"), Value::BIGINT(1)}});
+}
+
 TEST_CASE("CBO compression charges grouping sets through the first missing key",
           "[cbo][cbo_native_rules][cbo_compression_sets]") {
 	DuckDB db(nullptr);

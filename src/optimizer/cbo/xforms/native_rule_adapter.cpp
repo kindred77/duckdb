@@ -1,3 +1,4 @@
+#include "compression_rules.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
@@ -466,6 +467,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_correlation_input = false;
 	bool has_unnest_input = false;
 	bool has_nested_projection = false;
+	bool projected_case = false;
 	bool has_conditional_aggregate = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
@@ -520,6 +522,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
 		}
 		if (entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
+			projected_case |= op.expressions.size() == 1 &&
+			                  op.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE;
 			const auto input_type = op.children.front()->type;
 			needs_output_pruning |=
 			    input_type == LogicalOperatorType::LOGICAL_WINDOW || input_type == LogicalOperatorType::LOGICAL_UNNEST;
@@ -860,6 +864,20 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {
 			plan = std::move(root->children[0]);
+		}
+		if (projected_case && mode == StatisticsPropagationMode::FULL &&
+		    reserve_pass(OptimizerType::COMPRESSED_MATERIALIZATION)) {
+			pending.emplace_back(*plan, 0);
+			while (!pending.empty()) {
+				auto entry = pending.back();
+				pending.pop_back();
+				budget.RecordMandatoryWork();
+				auto &op = entry.first.get();
+				FoldProjectedCaseEncoding(optimizer.context, op);
+				for (auto &child : op.children) {
+					pending.emplace_back(*child, entry.second + 1);
+				}
+			}
 		}
 		prune_payload = propagator.HasRemovedExpressions();
 		if (simplify_case) {

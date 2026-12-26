@@ -1,3 +1,5 @@
+#include "compression_rules.hpp"
+#include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rules.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
@@ -30,26 +32,36 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 }
 
 // A single outer encoder defines the representation for all branches, including NULL.
-void EncodeCaseConstants(ClientContext &context, unique_ptr<Expression> &key) {
+bool EncodeCaseConstants(ClientContext &context, unique_ptr<Expression> &key,
+                         optional_ptr<LogicalProjection> projection = nullptr) {
 	if (key->GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !CMUtils::CompressesInput(*key)) {
-		return;
+		return false;
 	}
 	auto &encoder = key->Cast<BoundFunctionExpression>();
 	auto &args = encoder.GetChildrenMutable();
-	if (args.size() != 1 || args[0]->GetExpressionClass() != ExpressionClass::BOUND_CASE ||
-	    args[0]->GetReturnType().id() != LogicalTypeId::VARCHAR) {
-		return;
+	if (args.size() != 1) {
+		return false;
 	}
-	auto &branch = args[0]->Cast<BoundCaseExpression>();
+	if (projection && (args[0]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	                   args[0]->Cast<BoundColumnRefExpression>().Binding() !=
+	                       ColumnBinding(projection->table_index, ProjectionIndex(0)))) {
+		return false;
+	}
+	auto &input = projection ? projection->expressions.front() : args[0];
+	if (input->GetExpressionClass() != ExpressionClass::BOUND_CASE ||
+	    input->GetReturnType().id() != LogicalTypeId::VARCHAR) {
+		return false;
+	}
+	auto &branch = input->Cast<BoundCaseExpression>();
 	if (branch.CaseChecks().size() > 16 || branch.Else().GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-		return;
+		return false;
 	}
 	for (auto &check : branch.CaseChecks()) {
 		if (check.then_expr->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-			return;
+			return false;
 		}
 	}
-	auto result = std::move(args[0]);
+	auto result = std::move(input);
 	auto encode = [&](unique_ptr<Expression> &value) {
 		args[0] = std::move(value);
 		value = make_uniq<BoundConstantExpression>(ExpressionExecutor::EvaluateScalar(context, encoder));
@@ -60,6 +72,7 @@ void EncodeCaseConstants(ClientContext &context, unique_ptr<Expression> &key) {
 	encode(branch.ElseMutable());
 	result->SetReturnType(encoder.GetReturnType());
 	key = std::move(result);
+	return true;
 }
 
 struct CompressionGeneration {
@@ -224,6 +237,20 @@ struct CompressionGeneration {
 	}
 };
 } // namespace
+
+void FoldProjectedCaseEncoding(ClientContext &context, LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.expressions.size() != 1 || op.children.size() != 1 ||
+	    op.children.front()->type != LogicalOperatorType::LOGICAL_PROJECTION) {
+		return;
+	}
+	// Both projections have one output, so no other consumer needs the original string.
+	auto &child = op.children.front()->Cast<LogicalProjection>();
+	if (child.expressions.size() == 1 && child.children.size() == 1 &&
+	    EncodeCaseConstants(context, op.expressions.front(), child)) {
+		auto input = std::move(child.children.front());
+		op.children.front() = std::move(input);
+	}
+}
 
 void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 	for (auto type : {LogicalOperatorType::LOGICAL_ORDER_BY, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
