@@ -4,6 +4,7 @@
 #include "duckdb/common/time_point.hpp"
 #include "duckdb/common/optional.hpp"
 #include "duckdb/common/optional_ptr.hpp"
+#include "duckdb/common/pair.hpp"
 #include "duckdb/common/typed_index.hpp"
 #include "duckdb/common/unordered_map.hpp"
 #include "duckdb/common/vector.hpp"

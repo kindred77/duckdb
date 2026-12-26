@@ -527,7 +527,6 @@ struct SearchEngine::State {
 	vector<unique_ptr<OptimizationContext>> contexts;
 	//! Sibling jobs can finalize before either cost is published. Do not retain discarded plans.
 	unordered_map<hash_t, weak_ptr<const CostContext>> logical_statistics;
-	unordered_map<idx_t, SearchTaskId> context_tasks;
 	MemoRequestRegistry requests;
 	MemoSearch jobs;
 	bool collect_trace;
@@ -565,7 +564,6 @@ struct SearchEngine::State {
 			requests.Clear();
 			logical_statistics.clear();
 			contexts.clear();
-			context_tasks.clear();
 			statistics_version = version;
 			implementation_version = provider_version;
 		}
@@ -581,7 +579,6 @@ struct SearchEngine::State {
 			requests.Clear();
 			logical_statistics.clear();
 			contexts.clear();
-			context_tasks.clear();
 			statistics_version = version;
 			implementation_version = provider_version;
 		}
@@ -1802,7 +1799,9 @@ struct SearchEngine::State {
 				if (root) {
 					search.RefreshRoot();
 					context = search.root_context;
-					search.context_tasks[context.index] = GetTaskId();
+					auto &owner = *search.contexts[context.index];
+					owner.optimization_task = GetTaskId();
+					owner.task_run = search.run;
 					search.optimization_started = true;
 				}
 				search.CheckStable();
@@ -2002,16 +2001,14 @@ struct SearchEngine::State {
 	};
 
 	SearchTaskId EnsureContextTask(OptimizationContextId id, bool root = false) {
-		auto existing = context_tasks.find(id.index);
-		if (existing != context_tasks.end()) {
-			return existing->second;
+		auto &owner = *contexts[id.index];
+		if (owner.task_run != run) {
+			owner.optimization_task =
+			    scheduler->ScheduleJob({SearchTaskType::OPTIMIZE, root ? DConstants::INVALID_INDEX : id.index, 0, run},
+			                           make_uniq<GroupOptimizationJob>(*this, id, root));
+			owner.task_run = run;
 		}
-		auto &context = *contexts[id.index];
-		auto task =
-		    scheduler->ScheduleJob({SearchTaskType::OPTIMIZE, root ? DConstants::INVALID_INDEX : id.index, 0, run},
-		                           make_uniq<GroupOptimizationJob>(*this, id, root));
-		context_tasks.emplace(id.index, task);
-		return task;
+		return owner.optimization_task;
 	}
 
 	OptimizationContextId Begin(GroupId group, RequiredProperties required, const SearchEnvironment &environment,
@@ -2088,7 +2085,6 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 			SearchBudget::WorkScope work(state->budget, stage.optional_work_limit,
 			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
 			if (!resume) {
-				state->context_tasks.clear();
 				state->scheduler =
 				    make_uniq<SearchScheduler>(state->budget, 100000, state->collect_trace ? &state->events : nullptr,
 				                               stage.id.index, state->profile);

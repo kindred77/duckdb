@@ -166,6 +166,9 @@ struct OptimizationContext {
 
 private:
 	friend class SearchEngine;
+	//! A new scheduler may reuse a task ID after a stage is abandoned.
+	idx_t task_run = 0;
+	SearchTaskId optimization_task;
 	unique_ptr<SearchCandidate> prepared_seed;
 	//! Keep insertion order for parents and stable positions for dominance checks.
 	using PeerGroup = vector<Frontier::iterator>;

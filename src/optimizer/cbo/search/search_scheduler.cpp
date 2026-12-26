@@ -505,10 +505,17 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				completed++;
 				// Leave the completed task at the front until all waiters have been notified.
 			} else {
-				ready.pop_front();
-				task.queued = false;
 				RecordEvent(SearchEventType::YIELDED, id);
-				EnqueueReadyTask(id);
+				if (task.waiting) {
+					ready.pop_front();
+					task.queued = false;
+					if (!task.pending) {
+						EnqueueReadyTask(id);
+					}
+				} else if (ready.size() > 1) {
+					ready.pop_front();
+					ready.push_back(id);
+				}
 			}
 		}
 		if (completed != tasks.size()) {
