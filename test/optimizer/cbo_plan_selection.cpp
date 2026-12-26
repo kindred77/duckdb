@@ -753,6 +753,12 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	const bool anti = GENERATE(false, true);
+	if (anti) {
+		REQUIRE_NO_FAIL(
+		    con.Query("SET threads=1; CREATE TABLE probe AS SELECT i AS id, i AS k FROM range(100000) t(i); "
+		              "CREATE TABLE lookup AS SELECT i AS id FROM range(1050000) t(i)"));
+	}
 	for (auto disabled : {false, true}) {
 		if (disabled) {
 			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
@@ -760,7 +766,9 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 		con.BeginTransaction();
 		{
 			Parser parser(*con.context);
-			parser.ParseQuery("COPY (SELECT NULL::INTEGER AS a, 42 AS b) TO 'writer_stats.csv' (FORMAT CSV)");
+			parser.ParseQuery(anti ? "COPY (SELECT count(*) FROM probe ANTI JOIN lookup ON probe.k=lookup.id "
+			                         "WHERE probe.id BETWEEN 10 AND 15) TO 'writer_stats.csv' (FORMAT CSV)"
+			                       : "COPY (SELECT NULL::INTEGER AS a, 42 AS b) TO 'writer_stats.csv' (FORMAT CSV)");
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			auto &copy = planner.plan->Cast<LogicalCopyToFile>();
@@ -779,7 +787,18 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 			auto &writer = NativeBinding(*selected.root).local_operator->Cast<LogicalCopyToFile>();
 			auto &data = writer.bind_data.read().Cast<WriterData>();
 			REQUIRE(data.calls == (disabled ? 0 : 1));
-			REQUIRE(data.ordered == !disabled);
+			if (anti) {
+				bool filtered_build = false;
+				VisitSelectedFixture(*selected.root, [&](cbo::PhysicalExpression &node) {
+					if (NativeBinding(node).implementation == NativePhysicalImplementation::HASH_JOIN) {
+						REQUIRE(node.children.size() == 2);
+						filtered_build = node.children[1]->estimated_cardinality < 100000;
+					}
+				});
+				REQUIRE(filtered_build);
+			} else {
+				REQUIRE(data.ordered == !disabled);
+			}
 			REQUIRE(original.read().Cast<WriterData>().calls == 0);
 		}
 		con.Commit();

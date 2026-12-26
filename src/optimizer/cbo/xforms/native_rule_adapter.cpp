@@ -774,9 +774,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			         !root->children[0]);
 			root->children[0] = std::move(plan);
 		}
-		// Bounds alone must not insert compression projections before join alternatives are explored.
-		const auto mode = simplify_join && !propagate ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
-		                                              : StatisticsPropagationMode::FULL;
+		// Keep join alternatives visible even when a writer also needs the output statistics.
+		const auto mode =
+		    simplify_join ? StatisticsPropagationMode::FILTER_SIMPLIFICATION : StatisticsPropagationMode::FULL;
 		StatisticsPropagator propagator(optimizer, root, mode);
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {
