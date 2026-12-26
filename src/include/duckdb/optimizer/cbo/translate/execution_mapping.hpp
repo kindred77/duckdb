@@ -11,7 +11,6 @@ class PhysicalPlanGenerator;
 
 namespace cbo {
 
-class SelectionBindings;
 struct ExtractedOccurrence;
 struct EnforcedOccurrence;
 struct ReboundOccurrence;

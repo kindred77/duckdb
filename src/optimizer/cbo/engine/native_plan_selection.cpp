@@ -83,21 +83,6 @@ void RestoreLogicalView(cbo::PhysicalExpression &selected, unique_ptr<LogicalOpe
 	NativeBinding(selected).local_operator = std::move(logical);
 }
 
-unique_ptr<cbo::PhysicalExpression> RunNativeLogicalView(unique_ptr<cbo::PhysicalExpression> root,
-                                                         const std::function<void(LogicalOperator &)> &inspect,
-                                                         const std::function<void()> &checkpoint) {
-	if (!root) {
-		throw InternalException("Native selected logical view has no root");
-	}
-	idx_t nodes = 0;
-	vector<NativeLogicalViewEntry> entries;
-	auto logical = TakeLogicalTree(*root, 0, nodes, checkpoint, entries);
-	inspect(*logical);
-	idx_t position = 0;
-	RestoreLogicalView(*root, std::move(logical), entries, position, checkpoint);
-	return root;
-}
-
 struct NativeSelectedCTEBinding {
 	CTEPlanInput selection;
 	TableIndex instance;
@@ -149,12 +134,12 @@ public:
 		auto tree = ExtractPhysicalNode(root, selected, 0, deepest_node, binder);
 		if (binder) {
 			tree = RestoreLayout(std::move(tree), *binder, deepest_node);
-			if (!bindings.Empty()) {
+			if (!bounds.Empty()) {
 				auto checkpoint = [&]() {
 					budget.RecordMandatoryWork();
 				};
-				tree = RunNativeLogicalView(
-				    std::move(tree), [&](LogicalOperator &root) { bindings.Bind(binder->context, root, checkpoint); },
+				tree = NativePlanSelection::WithLogicalView(
+				    std::move(tree), [&](LogicalOperator &root) { bounds.Bind(binder->context, root, checkpoint); },
 				    checkpoint);
 			}
 		}
@@ -174,7 +159,7 @@ private:
 	const idx_t selection_node_limit;
 	SearchStageId stage;
 	idx_t nodes = 0;
-	cbo::SelectionBindings bindings;
+	cbo::SelectedBounds bounds;
 	reference_set_t<const CostContext> active;
 	unordered_map<TableIndex, NativeSelectedCTEBinding> physical_cte_producers;
 
@@ -286,7 +271,7 @@ private:
 		if (!result->mapping) {
 			throw InternalException("Missing selected physical mapping");
 		}
-		result->mapping->Extract({*result, plan, recipe, bindings, purpose, budget});
+		result->mapping->Extract({*result, plan, recipe, bounds, purpose, budget});
 		TableIndex cte_id;
 		TableIndex cte_instance;
 		optional_ptr<const NativeCTEParameters> cte_parameters;
@@ -546,19 +531,16 @@ unique_ptr<cbo::PhysicalExpression>
 NativePlanSelection::WithLogicalView(unique_ptr<cbo::PhysicalExpression> root,
                                      const std::function<void(LogicalOperator &)> &inspect,
                                      const std::function<void()> &checkpoint) {
-	return RunNativeLogicalView(std::move(root), inspect, checkpoint);
-}
-
-unique_ptr<cbo::PhysicalExpression>
-NativePlanSelection::WithLogicalView(unique_ptr<cbo::PhysicalExpression> root,
-                                     const std::function<void(cbo::PhysicalExpression &, LogicalOperator &)> &inspect,
-                                     const std::function<void()> &checkpoint) {
 	if (!root) {
 		throw InternalException("Native selected logical view has no root");
 	}
-	auto &selected = *root;
-	return RunNativeLogicalView(
-	    std::move(root), [&](LogicalOperator &op) { inspect(selected, op); }, checkpoint);
+	idx_t nodes = 0;
+	vector<NativeLogicalViewEntry> entries;
+	auto logical = TakeLogicalTree(*root, 0, nodes, checkpoint, entries);
+	inspect(*logical);
+	idx_t position = 0;
+	RestoreLogicalView(*root, std::move(logical), entries, position, checkpoint);
+	return root;
 }
 
 } // namespace duckdb

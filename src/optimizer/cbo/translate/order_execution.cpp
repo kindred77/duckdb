@@ -2,7 +2,6 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "selection_bindings.hpp"
-#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/cbo/translate/order_mapping.hpp"
 #include "binding_validation.hpp"
 #include "duckdb/common/no_destructor.hpp"
@@ -21,40 +20,31 @@
 
 namespace duckdb {
 namespace cbo {
-namespace {
-struct SelectedBoundaryNode {
-	reference<cbo::PhysicalExpression> selected;
-	reference<LogicalOperator> logical;
-	TopNStrategy strategy = TopNStrategy::HEAP;
-};
-
-struct SelectedBounds final : TypedPhysicalBinding<SelectedBounds> {
-	reference_map_t<const LogicalTopKeyFilter, SelectedBoundaryNode> top_keys;
-	vector<SelectedBoundaryNode> top_ns;
-	void Bind(ClientContext &context, LogicalOperator &logical, const std::function<void()> &checkpoint) {
-		if (!top_keys.empty()) {
-			vector<NativeTopKeyPair> pairs;
-			if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, checkpoint, false)) {
-				throw InternalException("Selected native graph contains an unpaired TopKey filter");
-			}
-			for (auto &pair : pairs) {
-				checkpoint();
-				auto &entry = top_keys.at(*pair.filter);
-				auto &filter = entry.logical.get().Cast<LogicalTopKeyFilter>();
-				auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
-				program->Bind(context, filter);
-				NativeBinding(entry.selected.get()).Set(std::move(program));
-			}
+void SelectedBounds::Bind(ClientContext &context, LogicalOperator &logical, const std::function<void()> &checkpoint) {
+	if (!top_keys.empty()) {
+		vector<NativeTopKeyPair> pairs;
+		if (!GroupByTopKey::DescribeExistingPairs(logical, pairs, checkpoint, false)) {
+			throw InternalException("Selected native graph contains an unpaired TopKey filter");
 		}
-		for (auto &entry : top_ns) {
+		for (auto &pair : pairs) {
 			checkpoint();
-			auto &top = entry.logical.get().Cast<LogicalTopN>();
-			auto program = make_shared_ptr<NativeTopNRecipe>(context, top, entry.strategy);
-			program->Bind(context, top);
-			NativeBinding(entry.selected.get()).Set(std::move(program));
+			auto &entry = top_keys.at(*pair.filter);
+			auto &filter = entry.filter.get();
+			auto program = make_shared_ptr<NativeTopKeyRecipe>(context, filter, pair.dynamic_filter_candidate);
+			program->Bind(context, filter);
+			entry.binding.get().Set(std::move(program));
 		}
 	}
-};
+	for (auto &entry : top_ns) {
+		checkpoint();
+		auto &top = entry.logical.get();
+		auto program = make_shared_ptr<NativeTopNRecipe>(context, top, entry.strategy);
+		program->Bind(context, top);
+		entry.binding.get().Set(std::move(program));
+	}
+}
+
+namespace {
 void ValidateTopKeyPairs(ClientContext &context, LogicalOperator &logical) {
 	vector<NativeTopKeyPair> pairs;
 	if (!GroupByTopKey::DescribeExistingPairs(
@@ -135,14 +125,13 @@ template <class LOGICAL, class RECIPE, TopNStrategy STRATEGY = TopNStrategy::HEA
 class TopEmitter final : public NativeExecutionMapping {
 public:
 	void Extract(const ExtractedOccurrence &occurrence) const override {
-		auto &bounds = occurrence.bindings.Pass<SelectedBounds>();
-		auto &node = occurrence.node;
-		auto &logical = *NativeBinding(node).local_operator;
+		auto &binding = NativeBinding(occurrence.node);
+		auto &logical = binding.local_operator->Cast<LOGICAL>();
 		if constexpr (std::is_same<LOGICAL, LogicalTopKeyFilter>::value) {
-			bounds.top_keys.emplace(logical.Cast<LogicalTopKeyFilter>(), SelectedBoundaryNode {node, logical});
+			occurrence.bounds.top_keys.emplace(logical, SelectedBounds::TopKey {binding, logical});
 		} else {
-			bounds.top_ns.push_back({node, logical, STRATEGY});
-			node.warn_unordered_offset = logical.Cast<LogicalTopN>().warn_unordered_offset;
+			occurrence.bounds.top_ns.push_back({binding, logical, STRATEGY});
+			occurrence.node.warn_unordered_offset = logical.warn_unordered_offset;
 		}
 	}
 

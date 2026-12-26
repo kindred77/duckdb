@@ -109,10 +109,5 @@ public:
 	static unique_ptr<cbo::PhysicalExpression> WithLogicalView(unique_ptr<cbo::PhysicalExpression> root,
 	                                                           const std::function<void(LogicalOperator &)> &inspect,
 	                                                           const std::function<void()> &checkpoint);
-	//! Prepare an assembled subtree while its selected root is still owned.
-	static unique_ptr<cbo::PhysicalExpression>
-	WithLogicalView(unique_ptr<cbo::PhysicalExpression> root,
-	                const std::function<void(cbo::PhysicalExpression &, LogicalOperator &)> &inspect,
-	                const std::function<void()> &checkpoint);
 };
 } // namespace duckdb

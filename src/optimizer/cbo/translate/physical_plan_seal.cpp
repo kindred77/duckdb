@@ -193,16 +193,16 @@ static void FreezeSelectedBindings(ClientContext &context, cbo::PhysicalExpressi
 }
 
 cbo::SealedPhysicalPlan NativePlanSelection::Seal(ClientContext &context, cbo::PhysicalPlan plan) {
-	auto &selected = plan.root;
-	selected = NativePlanSelection::WithLogicalView(
-	    std::move(selected),
-	    [&](cbo::PhysicalExpression &root, LogicalOperator &logical) {
+	optional_ptr<cbo::PhysicalExpression> selected = plan.root;
+	plan.root = WithLogicalView(
+	    std::move(plan.root),
+	    [&](LogicalOperator &logical) {
 		    cbo::BindingValidation preflight(context);
-		    PreflightSelectedNode(context, root, logical, preflight);
+		    PreflightSelectedNode(context, *selected, logical, preflight);
 		    preflight.Resolve(logical);
 	    },
 	    [&]() { context.InterruptCheck(); });
-	FreezeSelectedBindings(context, *selected);
+	FreezeSelectedBindings(context, *plan.root);
 	return cbo::SealedPhysicalPlan(context, std::move(plan), NativeRootVerification(context));
 }
 
