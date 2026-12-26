@@ -264,7 +264,8 @@ NativeStatisticsSnapshot::NativeStatisticsSnapshot(StatisticsVersion version, Gr
       source(statistics.source), rows(statistics.rows), estimated_rows(statistics.GetEstimatedRows()),
       cardinality(statistics.relation.cardinality), max_cardinality(statistics.relation.max_cardinality),
       width_bytes(statistics.width_bytes), has_variable_width(statistics.has_variable_width),
-      bindings(SnapshotBindings(statistics, budget)), column_metadata(SnapshotMetadata(statistics.columns, budget)) {
+      bindings(SnapshotBindings(statistics, budget)), column_metadata(SnapshotMetadata(statistics.columns, budget)),
+      hash(ComputeHash()) {
 }
 
 NativeStatisticsView NativeStatisticsSnapshot::CopyStatistics(SearchBudget &budget) const {
@@ -356,7 +357,7 @@ bool NativeStatisticsSnapshot::operator==(const NativeStatisticsSnapshot &other)
 	return true;
 }
 
-hash_t NativeStatisticsSnapshot::HashValue() const {
+hash_t NativeStatisticsSnapshot::ComputeHash() const {
 	auto hash = CombineHash(Hash(version.session), Hash(group.index));
 	hash = CombineHash(hash, Hash(group_version.group_identity));
 	hash = CombineHash(hash, Hash(group_version.revision));

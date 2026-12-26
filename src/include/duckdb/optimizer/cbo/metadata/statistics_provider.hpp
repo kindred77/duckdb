@@ -94,7 +94,9 @@ public:
 	const vector<ColumnBinding> bindings;
 	const vector<string> column_metadata;
 	bool operator==(const NativeStatisticsSnapshot &other) const;
-	hash_t HashValue() const;
+	hash_t HashValue() const {
+		return hash;
+	}
 	bool HasCurrentGroup(const Memo &memo, SearchBudget &budget) const;
 	//! Check the original group bindings and types, including permutations after a Memo merge.
 	void ValidateLayout(const Memo &memo, SearchBudget &budget, const string &role = "CBO") const;
@@ -113,6 +115,10 @@ public:
 	const vector<CardinalityValue> &GetGroupingSetRows() const;
 	CardinalityValue GetCardinalityForCost() const;
 	idx_t GetCardinalityForPlan() const;
+
+private:
+	hash_t ComputeHash() const;
+	const hash_t hash;
 };
 
 //! Read-only query-local columns in the input group's original slot order.
