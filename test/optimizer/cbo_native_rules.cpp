@@ -11666,13 +11666,14 @@ TEST_CASE(
 TEST_CASE("CBO aggregate filter regions retain both input predicates and extractable filters",
           "[cbo][cbo_filter_locality][cbo_aggregate_filter_region]") {
 	const auto shape = GENERATE(0, 1, 2, 3, 4, 5);
+	const bool at_projection = GENERATE(false, true);
 	const vector<string> queries {"SELECT sum(k), max(k) FROM agg_region",
 	                              "SELECT sum(k) FILTER (WHERE k>1), max(k) FROM agg_region",
 	                              "SELECT sum(k), max(k) FILTER (WHERE k>1) FROM agg_region",
 	                              "SELECT k, max(k) FILTER (WHERE k>1) FROM agg_region GROUP BY k",
 	                              "SELECT sum(k) FILTER (WHERE k>1), max(k) FILTER (WHERE k>1) FROM agg_region",
 	                              "SELECT sum(k), max(k) FROM agg_region WHERE k>1"};
-	CAPTURE(queries[shape]);
+	CAPTURE(queries[shape], at_projection);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE agg_region(k INTEGER); INSERT INTO agg_region VALUES (1),(2),(NULL)"));
@@ -11685,8 +11686,8 @@ TEST_CASE("CBO aggregate filter regions retain both input predicates and extract
 	Memo memo;
 	auto group = memo.InsertLogicalPlan(std::move(planner.plan));
 	auto expression = memo.GetRepresentativeExpressionId(group);
-	while (memo.GetOperatorSnapshot(expression).GetOperator().type !=
-	       LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+	while (!at_projection && memo.GetOperatorSnapshot(expression).GetOperator().type !=
+	                             LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		REQUIRE(memo.GetChildGroups(expression).size() == 1);
 		expression = memo.GetRepresentativeExpressionId(memo.GetChildGroups(expression)[0]);
 	}
@@ -11696,8 +11697,9 @@ TEST_CASE("CBO aggregate filter regions retain both input predicates and extract
 	NativeRuleSearch search(optimizer, memo, budget, registry);
 	REQUIRE(search.ApplyRule(expression, RuleId(0)) == NativeRuleResult::COMPLETED);
 	REQUIRE(search.GetRuleTriggers().size() == 1);
-	CHECK(search.GetRuleTriggers().front().legal == (shape >= 4));
-	CHECK(search.GetCandidateRecords().empty() == (shape < 4));
+	const bool rewrite = shape == 4 || (shape == 5 && !at_projection);
+	CHECK(search.GetRuleTriggers().front().legal == rewrite);
+	CHECK(search.GetCandidateRecords().empty() == !rewrite);
 	con.Rollback();
 }
 

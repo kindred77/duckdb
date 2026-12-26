@@ -80,6 +80,7 @@ struct FilterRegionCheck {
 
 	vector<pair<reference<const MemoBinding>, idx_t>> pending;
 	bool may_rewrite;
+	bool projection_root = false;
 	idx_t nodes = 0;
 	idx_t position = 0;
 	bool paid = false;
@@ -108,9 +109,19 @@ struct FilterRegionCheck {
 				        [&]() { return context.budget.TryConsumeWork(SearchWork::GENERATE); })) {
 					return false;
 				}
-				may_rewrite = may_rewrite || MayChangeFilterRegion(snapshot.GetOperator(), node.children.empty(),
-				                                                   context.budget, position);
+				const auto &op = snapshot.GetOperator();
+				if (entry.second == 0) {
+					projection_root = op.type == LogicalOperatorType::LOGICAL_PROJECTION;
+				}
+				may_rewrite = may_rewrite || MayChangeFilterRegion(op, node.children.empty(), context.budget, position);
 				if (context.budget.IsExhausted()) {
+					return false;
+				}
+				// An ungrouped aggregate blocks pullup. Without an extractable filter the input
+				// is optimized independently of the projection above it.
+				if (projection_root && entry.second == 1 && !may_rewrite &&
+				    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
+				    op.Cast<LogicalAggregate>().groups.empty()) {
 					return false;
 				}
 			}
