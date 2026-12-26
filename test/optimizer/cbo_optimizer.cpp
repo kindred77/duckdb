@@ -4895,7 +4895,9 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE family_a AS SELECT i::INTEGER k, i::VARCHAR v "
 	                          "FROM range(10000) t(i); CREATE TABLE family_b AS SELECT * FROM family_a LIMIT 10"));
 	using Op = CostOperation;
-	auto compare = [&](const string &sql, const vector<Op> &expected, JoinType join = JoinType::INVALID) {
+	enum class Strategy { DEFAULT, FULL, BOUNDED_EXPANSION };
+	auto compare = [&](const string &sql, const vector<Op> &expected, JoinType join = JoinType::INVALID,
+	                   Strategy strategy = Strategy::DEFAULT) {
 		CAPTURE(sql);
 		auto run = [&](bool pruning) {
 			CAPTURE(pruning);
@@ -4904,6 +4906,9 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 			auto logical = BindOptimizerQuery(con, sql, binder);
 			CostBasedOptimizerOptions options;
 			options.enable_pruning = pruning;
+			if (strategy == Strategy::FULL) {
+				options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}, {SearchStageId(1)}};
+			}
 			CostBasedOptimizer optimizer(*binder, *con.context, options);
 			CandidateCostGraph graph;
 			set<Op> operations;
@@ -4923,7 +4928,17 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 				}
 			};
 			auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(logical), inspect);
-			REQUIRE(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+			const auto &info = optimizer.GetInfo();
+			if (strategy == Strategy::BOUNDED_EXPANSION) {
+				REQUIRE(info.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+				REQUIRE(info.stages.size() == 4);
+				CHECK(info.stages[2].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+				CHECK(info.stages[2].optional_work == 4096);
+				CHECK(info.stages.back().best_cost < info.stages[2].best_cost);
+			} else {
+				REQUIRE(info.outcome == SearchOutcome::COMPLETED);
+			}
+			REQUIRE(info.stages.back().outcome == SearchOutcome::COMPLETED);
 			for (auto op : expected) {
 				CAPTURE(idx_t(op));
 				REQUIRE(operations.count(op) == 1);
@@ -4944,7 +4959,10 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 	compare("SELECT v,k FROM family_a TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)", {Op::SAMPLE, Op::SAMPLE_SCAN});
 	compare("WITH x AS MATERIALIZED (SELECT v,k FROM family_a) SELECT * FROM x UNION ALL SELECT * FROM x",
 	        {Op::CTE, Op::UNION_ALL});
-	compare("SELECT k,count(*) FROM family_a GROUP BY k ORDER BY k LIMIT 3 OFFSET 1", {Op::TOP_KEY_FILTER, Op::TOP_N});
+	for (auto strategy : {Strategy::FULL, Strategy::BOUNDED_EXPANSION}) {
+		compare("SELECT k,count(*) FROM family_a GROUP BY k ORDER BY k LIMIT 3 OFFSET 1",
+		        {Op::TOP_KEY_FILTER, Op::TOP_N}, JoinType::INVALID, strategy);
+	}
 	const string left = "SELECT v,k FROM family_a ";
 	const string right = " SELECT v,k FROM family_b";
 	compare(left + "UNION ALL" + right, {Op::UNION_ALL});

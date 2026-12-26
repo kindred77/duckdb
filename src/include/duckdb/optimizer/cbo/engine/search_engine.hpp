@@ -406,10 +406,14 @@ struct SearchStageResult {
 
 class SearchEngine {
 public:
+	enum class CostHistory : uint8_t { DISCARD, KEEP };
+
+public:
 	SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	             PhysicalCandidateProvider &implementations, bool enable_pruning = true,
 	             idx_t maximum_contexts = 100000, optional_ptr<NativeRuleSearch> rules = nullptr,
-	             bool collect_trace = false, optional_ptr<SearchTaskProfile> profile = nullptr);
+	             bool collect_trace = false, optional_ptr<SearchTaskProfile> profile = nullptr,
+	             CostHistory history = CostHistory::KEEP);
 	~SearchEngine();
 	SearchEngine(const SearchEngine &) = delete;
 	SearchEngine &operator=(const SearchEngine &) = delete;

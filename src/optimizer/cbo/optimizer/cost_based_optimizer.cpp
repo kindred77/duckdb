@@ -1451,7 +1451,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
 	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics);
 	SearchEngine engine(memo, statistics, budget, provider, options.enable_pruning, 100000, &rules, false,
-	                    profile_enabled ? &task_profile : nullptr);
+	                    profile_enabled ? &task_profile : nullptr,
+	                    inspect ? SearchEngine::CostHistory::KEEP : SearchEngine::CostHistory::DISCARD);
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	if (default_search && remaining / 8 > 0) {

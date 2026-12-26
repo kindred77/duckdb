@@ -481,10 +481,12 @@ vector<reference<const DerivedProperties>> ChildPropertyReferences(const vector<
 struct SearchEngine::State {
 	State(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
 	      PhysicalCandidateProvider &implementations, bool pruning, idx_t maximum_contexts,
-	      optional_ptr<NativeRuleSearch> rules, bool collect_trace, optional_ptr<SearchTaskProfile> profile)
+	      optional_ptr<NativeRuleSearch> rules, bool collect_trace, optional_ptr<SearchTaskProfile> profile,
+	      CostHistory history)
 	    : memo(memo), statistics(statistics), budget(budget), implementations(implementations), pruning(pruning),
 	      maximum_contexts(ValidateSession(memo, budget, maximum_contexts, rules)), requests(memo),
-	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace), profile(profile) {
+	      jobs(memo, budget, rules, &implementations), collect_trace(collect_trace), profile(profile),
+	      history(history) {
 	}
 
 	static idx_t ValidateSession(const Memo &memo, const SearchBudget &budget, idx_t maximum_contexts,
@@ -525,12 +527,24 @@ struct SearchEngine::State {
 	idx_t pruned = 0;
 	idx_t frontier_comparisons = 0;
 	vector<unique_ptr<OptimizationContext>> contexts;
-	//! Sibling jobs can finalize before either cost is published. Do not retain discarded plans.
-	unordered_map<hash_t, weak_ptr<const CostContext>> logical_statistics;
+	// Estimates outlive discarded prices, including those prepared by sibling jobs before publication.
+	struct LogicalEstimate {
+		struct Input {
+			PlanStatistics statistics;
+			bool owned;
+		};
+		OptimizationContextId context;
+		GroupExpressionId expression;
+		shared_ptr<const NativeStatisticsSnapshot> group;
+		PlanStatistics result;
+		vector<Input> children;
+	};
+	unordered_map<hash_t, LogicalEstimate> logical_statistics;
 	MemoRequestRegistry requests;
 	MemoSearch jobs;
 	bool collect_trace;
 	optional_ptr<SearchTaskProfile> profile;
+	CostHistory history;
 	vector<SearchEvent> events;
 	struct RootRequest {
 		GroupId group;
@@ -1032,33 +1046,36 @@ struct SearchEngine::State {
 			record->parameters.reset();
 		}
 		record->state = CostContextState::COSTED;
-		context.cost_contexts.push_back(record);
+		if (history == CostHistory::KEEP) {
+			context.cost_contexts.push_back(record);
+		}
 	}
 
 	// Physical requests can share a logical estimate only for the same derivation inputs.
-	void ReuseLogicalStatistics(const CostContext &source, CostContext &plan) {
-		if (source.key->group != plan.key->group || source.expression != plan.expression ||
-		    !(source.key->statistics == plan.key->statistics) || source.children.size() != plan.children.size() ||
-		    source.key->inputs.outer_statistics != plan.key->inputs.outer_statistics ||
-		    source.key->inputs.cte_statistics != plan.key->inputs.cte_statistics) {
+	void ReuseLogicalStatistics(const LogicalEstimate &source, CostContext &plan) {
+		const auto &key = *contexts[source.context.index]->key;
+		if (key.group != plan.key->group || source.expression != plan.expression ||
+		    !(key.statistics == plan.key->statistics) || source.children.size() != plan.children.size() ||
+		    key.inputs.outer_statistics != plan.key->inputs.outer_statistics ||
+		    key.inputs.cte_statistics != plan.key->inputs.cte_statistics) {
 			return;
 		}
 		for (idx_t i = 0; i < plan.children.size(); i++) {
 			budget.RecordMandatoryWork();
-			auto &prior = *source.children[i];
+			const auto &prior = source.children[i];
 			auto &input = *plan.children[i];
-			if (input.key->group != prior.key->group || input.OwnsStatistics() != prior.OwnsStatistics() ||
-			    !SameStatisticsPair(input.statistics, input.baseline_statistics, prior.statistics,
-			                        prior.baseline_statistics)) {
+			if (input.key->group != prior.statistics.current->group || input.OwnsStatistics() != prior.owned ||
+			    !SameStatisticsPair(input.statistics, input.baseline_statistics, prior.statistics.current,
+			                        prior.statistics.baseline)) {
 				return;
 			}
 		}
-		if (source.group_statistics != statistics.GetGroupStatisticsSnapshot(plan.key->group)) {
+		if (source.group != statistics.GetGroupStatisticsSnapshot(plan.key->group)) {
 			return;
 		}
-		plan.group_statistics = source.group_statistics;
-		plan.statistics = source.statistics;
-		plan.baseline_statistics = source.baseline_statistics;
+		plan.group_statistics = source.group;
+		plan.statistics = source.result.current;
+		plan.baseline_statistics = source.result.baseline;
 	}
 
 	shared_ptr<CostContext> PrepareCostContext(OptimizationContext &context, OptimizationContextId id,
@@ -1078,8 +1095,9 @@ struct SearchEngine::State {
 			if (statistics_hash) {
 				auto prior = logical_statistics.find(*statistics_hash);
 				if (prior != logical_statistics.end()) {
-					if (auto source = prior->second.lock()) {
-						ReuseLogicalStatistics(*source, *plan);
+					ReuseLogicalStatistics(prior->second, *plan);
+					if (plan->statistics) {
+						statistics_hash.reset();
 					}
 				}
 			}
@@ -1130,7 +1148,16 @@ struct SearchEngine::State {
 			return nullptr;
 		}
 		if (statistics_hash && !plan->statistics_refined) {
-			logical_statistics.insert_or_assign(*statistics_hash, plan);
+			auto &estimate = logical_statistics[*statistics_hash];
+			estimate.context = id;
+			estimate.expression = plan->expression;
+			estimate.group = plan->group_statistics;
+			estimate.result = {plan->statistics, plan->baseline_statistics};
+			estimate.children.clear();
+			estimate.children.reserve(children.size());
+			for (auto &child : children) {
+				estimate.children.push_back({{child->statistics, child->baseline_statistics}, child->OwnsStatistics()});
+			}
 		}
 		return plan;
 	}
@@ -2033,9 +2060,9 @@ struct SearchEngine::State {
 SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
                            PhysicalCandidateProvider &implementations, bool enable_pruning, idx_t maximum_contexts,
                            optional_ptr<NativeRuleSearch> rules, bool collect_trace,
-                           optional_ptr<SearchTaskProfile> profile)
+                           optional_ptr<SearchTaskProfile> profile, CostHistory history)
     : state(make_uniq<State>(memo, statistics, budget, implementations, enable_pruning, maximum_contexts, rules,
-                             collect_trace, profile)) {
+                             collect_trace, profile, history)) {
 }
 
 SearchEngine::~SearchEngine() = default;

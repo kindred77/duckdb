@@ -2549,7 +2549,10 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
           "[cbo][cbo_input_contexts][cbo_seed_pair]") {
 	const bool refine = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
-	CAPTURE(refine, pruning);
+	const bool inspect = GENERATE(false, true);
+	CAPTURE(refine, pruning, inspect);
+	struct Binding : cbo::TypedPhysicalBinding<Binding> {};
+	weak_ptr<const cbo::PhysicalBinding> discarded;
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2593,6 +2596,11 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 			}
 		} else {
 			visits++;
+			if (plan.implementation == ImplementationId(3)) {
+				result.cost.extra_cpu_work += 100;
+				result.parameters = make_shared_ptr<Binding>();
+				discarded = result.parameters;
+			}
 			if (!sibling.current) {
 				sibling = {plan.statistics, plan.baseline_statistics};
 			} else {
@@ -2611,11 +2619,18 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 	other.pricing = parent.pricing;
 	provider.candidates = {leaf, parent, other};
 	provider.seeds = {1, 2};
-	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	SearchEngine engine(memo, statistics, budget, provider, pruning, 100000, nullptr, false, nullptr,
+	                    inspect ? SearchEngine::CostHistory::KEEP : SearchEngine::CostHistory::DISCARD);
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(seed.current);
 	CHECK(visits == 2);
+	REQUIRE(result.best);
+	CHECK(result.best->implementation == ImplementationId(2));
+	CHECK(engine.GetOptimizationContext(result.best->context).cost_contexts.empty() == !inspect);
+	if (!pruning) {
+		CHECK(discarded.expired() == !inspect);
+	}
 	con.Rollback();
 }
 
