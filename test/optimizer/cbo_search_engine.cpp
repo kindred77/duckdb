@@ -2740,6 +2740,8 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(child), 1, 1),
 	                       FrameworkParent(expression, 4, {child})};
 	provider.seeds = {1, 4};
+	const bool derive = GENERATE(false, true);
+	provider.candidates[1].derive_plan_statistics = derive;
 	auto required = FrameworkRequest();
 	required.correlations = {{ColumnBinding(TableIndex(77), ProjectionIndex(0)), 1, LogicalType::INTEGER}};
 	provider.candidates[1].properties = cbo::MakeFixtureProperties(
@@ -2776,6 +2778,21 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	        inputs.outer_statistics[0].baseline);
 	REQUIRE(valid.GetOptimizationContext(OptimizationContextId(1)).key.inputs.outer_statistics[0].selected ==
 	        inputs.outer_statistics[0].selected);
+
+	inputs.outer_statistics[0] = {frame(10), frame(100), 1};
+	auto equivalent = valid.Optimize(root, required, {}, SearchStageId(1), inputs);
+	REQUIRE(equivalent.best);
+	CHECK(equivalent.best->context != result.best->context);
+	if (derive) {
+		CHECK(equivalent.best->statistics == result.best->statistics);
+		CHECK(equivalent.best->baseline_statistics == result.best->baseline_statistics);
+	}
+
+	inputs.outer_statistics[0].baseline = frame(200);
+	auto changed = valid.Optimize(root, required, {}, SearchStageId(2), inputs);
+	REQUIRE(changed.best);
+	REQUIRE(changed.best->baseline_statistics->GetColumns()[0].statistics);
+	CHECK(NumericStats::Min(*changed.best->baseline_statistics->GetColumns()[0].statistics) == Value::INTEGER(200));
 	con.Rollback();
 }
 
