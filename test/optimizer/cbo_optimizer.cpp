@@ -1487,6 +1487,37 @@ TEST_CASE("CBO plain file filter pushdown preserves shared scan identity", "[cbo
 	con.Rollback();
 }
 
+TEST_CASE("CBO retains file tuple bounds through integer key projections", "[cbo][cbo_file_bound]") {
+	DuckDB db(nullptr);
+	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {
+		SKIP_TEST("require parquet");
+	}
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto path = "'" + StringUtil::Replace(TestCreatePath("cbo_tuple_bound.parquet"), "'", "''") + "'";
+	REQUIRE_NO_FAIL(con.Query("COPY (SELECT i//2048*1000000 AS a, i//2048*1000000 AS b FROM range(8192) t(i)) TO " +
+	                          path + " (FORMAT parquet, ROW_GROUP_SIZE 2048)"));
+	con.BeginTransaction();
+	for (const string key : {"a::INTEGER", "TRY_CAST(a AS INTEGER)", "a+1"}) {
+		CAPTURE(key);
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(
+		    con, "SELECT x,b,count(*) FROM (SELECT " + key + " AS x,b FROM read_parquet(" + path + ")) p GROUP BY x,b",
+		    binder);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(logical));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		const auto rows = statistics.GetGroupStatistics(root).GetEstimatedRows();
+		if (key == "a::INTEGER") {
+			CHECK(rows == 4);
+		} else {
+			CHECK(rows > 4);
+		}
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO bounds multi-column file filters by surviving row groups", "[cbo][cbo_scan_pushdown][cbo_file_bound]") {
 	DuckDB db(nullptr);
 	if (ExtensionHelper::LoadExtension(db, "parquet") != ExtensionLoadResult::LOADED_EXTENSION) {

@@ -2130,16 +2130,53 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 	    Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
 		return;
 	}
+	vector<ColumnBinding> keys;
+	keys.reserve(aggregate.groups.size());
+	for (auto &key : aggregate.groups) {
+		budget.RecordMandatoryWork();
+		if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    key->Cast<BoundColumnRefExpression>().Depth()) {
+			return;
+		}
+		keys.push_back(key->Cast<BoundColumnRefExpression>().Binding());
+	}
 	auto source = memo.GetRepresentativeExpressionId(input);
-	auto &snapshot = memo.GetOperatorSnapshot(source);
-	if (memo.GetExpressionGroup(source) != input || snapshot.GetOutputBindings() != bindings) {
+	if (memo.GetExpressionGroup(source) != input || memo.GetOperatorSnapshot(source).GetOutputBindings() != bindings) {
 		return;
 	}
-	optional_ptr<const LogicalProjection> project;
-	if (snapshot.GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
-		project = snapshot.GetOperator().Cast<LogicalProjection>();
+	idx_t depth = 0;
+	while (memo.GetOperatorSnapshot(source).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		if (++depth > memo.GetGroupCount()) {
+			return;
+		}
+		auto &snapshot = memo.GetOperatorSnapshot(source);
+		auto &project = snapshot.GetOperator().Cast<LogicalProjection>();
 		if (memo.GetChildGroups(source).size() != 1) {
 			return;
+		}
+		for (auto &binding : keys) {
+			budget.RecordMandatoryWork();
+			auto index = binding.column_index.GetIndex();
+			if (binding.table_index != project.table_index || index >= project.expressions.size()) {
+				return;
+			}
+			optional_ptr<const Expression> expr = *project.expressions[index];
+			// A deterministic conversion cannot increase the number of distinct tuples.
+			if (BoundCastExpression::IsCast(*expr)) {
+				auto &cast = expr->Cast<BoundFunctionExpression>();
+				auto from = BoundCastExpression::SourceType(cast);
+				auto &to = cast.GetReturnType();
+				if (!from.IsIntegral() || !to.IsIntegral() || BoundCastExpression::IsTryCast(cast) ||
+				    CastFunctionSet::Get(context).CanOverrideDefaultCast(from, to)) {
+					return;
+				}
+				expr = BoundCastExpression::Child(cast);
+			}
+			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+			    expr->Cast<BoundColumnRefExpression>().Depth()) {
+				return;
+			}
+			binding = expr->Cast<BoundColumnRefExpression>().Binding();
 		}
 		auto child = memo.GetChildGroups(source).front();
 		source = memo.GetRepresentativeExpressionId(child);
@@ -2157,25 +2194,7 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 		return;
 	}
 	vector<idx_t> indices;
-	for (auto &key : aggregate.groups) {
-		budget.RecordMandatoryWork();
-		if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    key->Cast<BoundColumnRefExpression>().Depth()) {
-			return;
-		}
-		auto binding = key->Cast<BoundColumnRefExpression>().Binding();
-		if (project) {
-			auto index = binding.column_index.GetIndex();
-			if (binding.table_index != project->table_index || index >= project->expressions.size()) {
-				return;
-			}
-			auto &expr = project->expressions[index];
-			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-			    expr->Cast<BoundColumnRefExpression>().Depth()) {
-				return;
-			}
-			binding = expr->Cast<BoundColumnRefExpression>().Binding();
-		}
+	for (auto &binding : keys) {
 		if (binding.table_index != get.table_index || binding.column_index.GetIndex() >= get.GetColumnIds().size()) {
 			return;
 		}
