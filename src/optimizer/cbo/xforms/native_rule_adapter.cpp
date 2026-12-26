@@ -109,17 +109,14 @@ bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget)
 	if ((!anti && join.join_type != JoinType::LEFT) || join.children.size() != 2) {
 		return false;
 	}
-	auto &right = join.children[1];
-	if (right->type != LogicalOperatorType::LOGICAL_GET || !right->children.empty() || right->HasSideEffects() ||
-	    right->HasVolatileExpressions() || right->Cast<LogicalGet>().table_filters.HasFilters()) {
-		return false;
-	}
+	bool null_safe = false;
 	bool unmatched = false;
 	// A disjoint comparison can promote the preserved side of an anti join before Memo insertion.
 	bool needs_bounds = anti;
 	for (auto &condition : join.conditions) {
 		budget.RecordMandatoryWork();
 		if (condition.IsComparison()) {
+			null_safe |= condition.GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 			if (condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 			    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 				return false;
@@ -142,13 +139,36 @@ bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget)
 		auto &value = expr.Cast<BoundConstantExpression>().GetValue();
 		unmatched |= value.IsNull() || !BooleanValue::Get(value);
 	}
+	// Set difference can project scan columns before the null-safe anti join.
+	auto input = [&](LogicalOperator &child) -> LogicalOperator & {
+		reference<LogicalOperator> current = child;
+		while (anti && null_safe && current.get().type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		       current.get().children.size() == 1) {
+			budget.RecordMandatoryWork();
+			for (auto &expr : current.get().expressions) {
+				budget.CheckInterrupt();
+				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+				    expr->Cast<BoundColumnRefExpression>().Depth()) {
+					return current.get();
+				}
+			}
+			current = *current.get().children[0];
+		}
+		return current.get();
+	};
+	auto &right = input(*join.children[1]);
+	if (right.type != LogicalOperatorType::LOGICAL_GET || !right.children.empty() || right.HasSideEffects() ||
+	    right.HasVolatileExpressions() || right.Cast<LogicalGet>().table_filters.HasFilters()) {
+		return false;
+	}
 	if (unmatched) {
 		// Keep the join and its bindings for NULL extension of every preserved row.
-		right = make_uniq<LogicalEmptyResult>(std::move(right));
-		right->ResolveOperatorTypes();
+		join.children[1] = make_uniq<LogicalEmptyResult>(std::move(join.children[1]));
+		join.children[1]->ResolveOperatorTypes();
+		return false;
 	}
-	return !unmatched && needs_bounds && join.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
-	       join.children[0]->children.empty();
+	auto &left = input(*join.children[0]);
+	return needs_bounds && left.type == LogicalOperatorType::LOGICAL_GET && left.children.empty();
 }
 
 optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {

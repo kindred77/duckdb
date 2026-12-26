@@ -443,6 +443,43 @@ TEST_CASE("CBO Join enumeration reads only scan layouts while estimation request
 	con.Rollback();
 }
 
+TEST_CASE("CBO simplifies projected anti joins only with non-null evidence", "[cbo][cbo_anti_statistics]") {
+	const bool nullable = GENERATE(false, true);
+	const bool disabled = GENERATE(false, true);
+	CAPTURE(nullable, disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE x AS SELECT nullif(i,0) k FROM range(10) t(i);"
+	                          "CREATE TABLE y AS SELECT i k FROM range(1,5) t(i)"));
+	if (nullable) {
+		REQUIRE_NO_FAIL(con.Query("INSERT INTO y VALUES (NULL)"));
+	}
+	REQUIRE_NO_FAIL(con.Query("ANALYZE"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='statistics_propagation'"));
+	}
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k FROM x EXCEPT SELECT k FROM y");
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 300000);
+	planner.plan->ResolveOperatorTypes();
+	auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+	reference<LogicalOperator> node = *plan;
+	while (node.get().children.size() == 1) {
+		node = *node.get().children.front();
+	}
+	REQUIRE(node.get().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	auto &join = node.get().Cast<LogicalComparisonJoin>();
+	REQUIRE(join.join_type == JoinType::ANTI);
+	REQUIRE(join.conditions.size() == 1);
+	CHECK(join.conditions[0].GetComparisonType() ==
+	      (nullable || disabled ? ExpressionType::COMPARE_NOT_DISTINCT_FROM : ExpressionType::COMPARE_EQUAL));
+	con.Rollback();
+}
+
 TEST_CASE("CBO keeps computed projection placements as executable alternatives", "[cbo][cbo_placement]") {
 	DuckDB db(nullptr);
 	Connection con(db);
