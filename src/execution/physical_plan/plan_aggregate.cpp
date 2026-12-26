@@ -1,3 +1,4 @@
+#include "duckdb/execution/perfect_hash_group.hpp"
 #include "duckdb/main/settings.hpp"
 #include "duckdb/execution/operator/filter/physical_filter.hpp"
 #include "duckdb/selfevol/runtime/projection_experiment.hpp"
@@ -146,18 +147,7 @@ bool PhysicalPlanGenerator::CanUsePerfectHashAggregate(ClientContext &context, L
 		auto &group = op.groups[group_idx];
 		auto &stats = op.group_stats[group_idx];
 
-		switch (group->GetReturnType().InternalType()) {
-		case PhysicalType::INT8:
-		case PhysicalType::INT16:
-		case PhysicalType::INT32:
-		case PhysicalType::INT64:
-		case PhysicalType::UINT8:
-		case PhysicalType::UINT16:
-		case PhysicalType::UINT32:
-		case PhysicalType::UINT64:
-			break;
-		default:
-			// we only support simple integer types for perfect hashing
+		if (!SupportsPerfectHashGroup(group->GetReturnType().InternalType())) {
 			return false;
 		}
 		// check if the group has stats available

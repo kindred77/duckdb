@@ -3351,6 +3351,45 @@ TEST_CASE("CBO native comparison key work charges both input batch counts", "[cb
 	con.Rollback();
 }
 
+TEST_CASE("CBO rejects unsupported perfect hash keys before child optimization",
+          "[cbo][cbo_physical_candidates][cbo_perfect_aggregate]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	for (auto type : {"VARCHAR", "HUGEINT", "DOUBLE", "UBIGINT"}) {
+		CAPTURE(type);
+		Memo memo;
+		BindCandidateQuery(con, memo,
+		                   string("SELECT i,k,count(*) FROM (SELECT i,i::") + type +
+		                       " AS k FROM range(10) t(i)) s GROUP BY i,k");
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		PhysicalSearchSession provider(*con.context, memo, statistics);
+		bool hash = false;
+		bool perfect = false;
+		for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+			GroupExpressionId id(i);
+			if (!memo.IsLogicalExpression(id) ||
+			    memo.GetOperatorSnapshot(id).GetOperator().type != LogicalAggregate::TYPE) {
+				continue;
+			}
+			auto group = memo.GetExpressionGroup(id);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(group, budget);
+			auto candidates = CollectCandidatesForTest(provider, memo, group, required, {}, budget);
+			REQUIRE(candidates.complete);
+			for (auto &candidate : candidates.candidates) {
+				auto kind = provider.GetParameters(candidate).implementation;
+				hash |= kind == NativePhysicalImplementation::HASH_AGGREGATE;
+				perfect |= kind == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE;
+			}
+		}
+		CHECK(hash);
+		CHECK(perfect == (string(type) == "UBIGINT"));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO perfect hash recipe freezes native range statistics without changing Memo",
           "[cbo][cbo_physical_candidates][cbo_perfect_aggregate]") {
 	DuckDB db(nullptr);

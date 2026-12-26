@@ -1,3 +1,4 @@
+#include "duckdb/execution/perfect_hash_group.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "../metadata/cost_metadata.hpp"
 #include "duckdb/optimizer/cbo/base/native_type_width.hpp"
@@ -1340,14 +1341,24 @@ struct AggregateEstimator {
 };
 class AggregateRequest final : public RequestCostTask {
 public:
-	explicit AggregateRequest(CostOperation operation)
-	    : partitioned(operation == CostOperation::PARTITIONED_AGGREGATE) {
+	explicit AggregateRequest(CostOperation operation_p) : operation(operation_p) {
 	}
 	bool RequireInputs(const RequestCostInputs &inputs, vector<RequiredProperties> &requests) override {
 		const auto &snapshot = inputs.memo.GetOperatorSnapshot(inputs.expression);
 		const auto &op = snapshot.GetOperator();
 		auto &work = inputs.work;
-		if (partitioned) {
+		if (operation == CostOperation::PERFECT_HASH_AGGREGATE) {
+			const auto &aggregate = op.Cast<LogicalAggregate>();
+			if (aggregate.grouping_sets.size() > 1 || !aggregate.grouping_functions.empty()) {
+				return false;
+			}
+			while (group < aggregate.groups.size()) {
+				work.Step();
+				if (!SupportsPerfectHashGroup(aggregate.groups[group++]->GetReturnType().InternalType())) {
+					return false;
+				}
+			}
+		} else if (operation == CostOperation::PARTITIONED_AGGREGATE) {
 			const auto &groups = op.Cast<LogicalAggregate>().groups;
 			auto &keys = requests.at(0).single_value_partitions;
 			while (keys.size() < groups.size()) {
@@ -1379,7 +1390,8 @@ public:
 	}
 
 private:
-	const bool partitioned;
+	const CostOperation operation;
+	idx_t group = 0;
 	InputSlots input_slots;
 	AggregateEstimator::AggregateCostProgress progress;
 };
