@@ -394,10 +394,12 @@ string Encode(const StorageColumn &column, const ColumnSynopsis &s, Allocator &a
 	PutLE32(data + 16, s.page);
 	PutLE32(data + 20, s.rows);
 	PutLE32(data + 24, uint32_t(page_bytes));
-	data[28] = char(s.has_null | (s.has_non_null << 1));
+	const auto presence = [](bool has_null, bool has_non_null) {
+		return char((has_null ? 1u : 0u) | (has_non_null ? 2u : 0u));
+	};
+	data[28] = presence(s.has_null, s.has_non_null);
 	const bool is_page = s.page != GROUP_PAGE && s.coverage == Coverage::SUPPORTED;
-	data[29] = char((is_page ? s.has_null : s.every_page_has_null) |
-	                ((is_page ? s.has_non_null : s.every_page_has_non_null) << 1));
+	data[29] = is_page ? data[28] : presence(s.every_page_has_null, s.every_page_has_non_null);
 	data[30] = char(s.max_page_minimum.has_value());
 	WriteOriginalColumnPage({data + 32, page_bytes}, s.group, s.column, s.page, plain);
 	auto digest = Digest(out);
