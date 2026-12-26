@@ -138,6 +138,8 @@ struct JoinFilterPushdownInfo {
 	vector<unique_ptr<Expression>> min_max_aggregates;
 	//! Whether the build side has a filter -> we might be able to push down a bloom filter into the probe side
 	bool build_side_has_filter;
+	//! Maximum low bits the selected plan permits a prefix bitmap to discard.
+	uint8_t max_prefix_shift = 0;
 
 public:
 	//! Bound replicated prefix-range build state independently of the radix partitions.

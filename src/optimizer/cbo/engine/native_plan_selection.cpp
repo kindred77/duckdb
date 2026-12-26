@@ -18,6 +18,32 @@
 
 namespace duckdb {
 namespace {
+void PlanGroupedPrefixFilter(LogicalComparisonJoin &join, SearchBudget &budget) {
+	if (!join.filter_pushdown || join.join_type != JoinType::INNER || join.conditions.size() != 1 ||
+	    !join.conditions[0].IsComparison() || join.conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    !join.conditions[0].GetRHS().GetReturnType().IsIntegral() ||
+	    join.children[0]->type != LogicalOperatorType::LOGICAL_GET) {
+		return;
+	}
+	reference<LogicalOperator> input = *join.children[1];
+	while (input.get().type == LogicalOperatorType::LOGICAL_PROJECTION && input.get().children.size() == 1) {
+		budget.RecordMandatoryWork();
+		input = *input.get().children.front();
+	}
+	auto &build = input.get();
+	if (build.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || build.children.size() != 1 ||
+	    !build.has_estimated_cardinality || !build.estimated_cardinality ||
+	    !build.children[0]->has_estimated_cardinality) {
+		return;
+	}
+	// For a dense probe key, allow at most one extra key per eliminated build row.
+	auto rows_per_group = build.children[0]->estimated_cardinality / build.estimated_cardinality;
+	while (rows_per_group > 1) {
+		join.filter_pushdown->max_prefix_shift++;
+		rows_per_group >>= 1;
+	}
+}
+
 struct NativeLogicalViewEntry {
 	optional_ptr<const LogicalOperator> logical;
 	LogicalOperatorType type;
@@ -155,6 +181,12 @@ public:
 					    if (has_join) {
 						    JoinFilterPushdownOptimizer pushdown(*join_filters, endpoints);
 						    pushdown.Optimize(logical);
+						    for (auto &entry : endpoints) {
+							    checkpoint();
+							    if (entry.first.get().type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+								    PlanGroupedPrefixFilter(entry.first.get().Cast<LogicalComparisonJoin>(), budget);
+							    }
+						    }
 					    }
 					    if (verify) {
 						    LogicalPlanVerifier::Verify(binder->context, logical);

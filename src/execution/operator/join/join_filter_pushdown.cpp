@@ -776,7 +776,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		}
 		const auto bloom_filter_bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
 		registered_prf =
-		    span <= bloom_filter_bits &&
+		    (span <= bloom_filter_bits ||
+		     (pushdown.max_prefix_shift && (span >> pushdown.max_prefix_shift) < bloom_filter_bits)) &&
 		    pushdown.TryRegisterPrefixRangeFilter(info, context, *ht, op, pushdown_column, filter_col_idx, key_idx,
 		                                          min_val_before_cast, max_val_before_cast, bloom_filter_bits, *gstate);
 	}

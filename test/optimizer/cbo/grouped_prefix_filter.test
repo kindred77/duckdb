@@ -1,0 +1,33 @@
+# name: test/optimizer/cbo/grouped_prefix_filter.test
+# description: Join grouped keys through a bounded prefix bitmap and recheck bucket collisions
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+CREATE TABLE probe AS SELECT (i%3000)*25000 + i//3000 AS k FROM range(300000) t(i)
+
+statement ok
+CREATE TABLE repeated_keys AS SELECT (i%3000)*25000 AS k FROM range(9000000) t(i)
+
+statement ok
+SET debug_enable_cbo=true
+
+query I
+SELECT sum(b.n) FROM probe JOIN (SELECT k, count(*) AS n FROM repeated_keys GROUP BY k) b USING (k)
+----
+9000000
+
+query II
+EXPLAIN ANALYZE SELECT sum(b.n) FROM probe JOIN (SELECT k, count(*) AS n FROM repeated_keys GROUP BY k) b USING (k)
+----
+analyzed_plan	<REGEX>:(?s).*IN.*PRF.*\(k\).*
+
+statement ok
+CREATE TABLE unique_keys AS SELECT i*25000 AS k FROM range(3000) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT sum(b.n) FROM probe JOIN (SELECT k, count(*) AS n FROM unique_keys GROUP BY k) b USING (k)
+----
+analyzed_plan	<!REGEX>:(?s).*IN.*PRF.*\(k\).*
