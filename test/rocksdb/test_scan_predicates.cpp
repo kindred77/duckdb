@@ -987,6 +987,20 @@ TableId SynopsisFixture(StorageDomain &domain, BufferManager &manager) {
 	REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	return table;
 }
+void DamageSynopsis(FileSystem &fs, BufferManager &manager, const string &root, TableId table, uint32_t page,
+                    bool missing) {
+	using namespace domain_detail;
+	auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
+	const auto key = SynopsisKey(1, table, 1, 1, 1, page);
+	auto bytes = core->Get(migration::ForegroundReadOptions(), key);
+	REQUIRE(bytes);
+	if (missing) {
+		Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
+	} else {
+		bytes->back() ^= 1;
+		Check(core->db->Put(migration::ForegroundWriteOptions(true), key, *bytes));
+	}
+}
 ScanReadPlan SynopsisPlan(int64_t lower) {
 	ScanReadPlan plan;
 	plan.output_columns = {1};
@@ -1178,9 +1192,56 @@ TEST_CASE("Column scans stop consecutive synopsis reads at group boundaries", "[
 	}
 }
 
+TEST_CASE("A later synopsis error is reported when its page is consumed", "[rocks_synopsis_late_error]") {
+	bool missing = false;
+	SECTION("Missing page") {
+		missing = true;
+	}
+	SECTION("Invalid checksum") {
+	}
+	DuckDB db(nullptr);
+	auto &manager = BufferManager::GetBufferManager(*db.instance);
+	auto &fs = FileSystem::GetFileSystem(*db.instance);
+	const auto root = TestCreatePath(missing ? "synopsis-later-missing" : "synopsis-later-corrupt");
+	TableId table;
+	{
+		StorageDomain domain(fs, manager, root, 1);
+		table = Seed(domain);
+		auto insert = domain.Begin();
+		insert->BeginStatement();
+		for (int64_t id = 1; id <= 16; ++id) {
+			DataChunk page;
+			Rows(page, manager.GetBufferAllocator(), {{id, id % 2}});
+			insert->Stage(table, 1, MutationKind::INSERT, page, BOTH);
+		}
+		insert->FinishStatement();
+		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
+	}
+	DamageSynopsis(fs, manager, root, table, 1, missing);
+	StorageDomain domain(fs, manager, root, 1);
+	auto view = domain.CaptureSnapshot();
+	auto plan = SynopsisPlan(0);
+	plan.batch_rows = 1;
+	auto prefix = view->OpenColumnScan(table, 1, plan, {}, ColumnScanRange {0, 1, 0, 1});
+	REQUIRE(prefix->Next());
+	REQUIRE_FALSE(prefix->Next());
+	auto cursor = view->OpenColumnScan(table, 1, plan);
+	auto first = cursor->Next();
+	REQUIRE(first);
+	REQUIRE(first->data.GetValue(0, 0) == Value::BIGINT(1));
+	REQUIRE(cursor->metrics()->synopsis_decodes == 2);
+	auto message = missing ? "Required column synopsis is missing" : "Invalid synopsis checksum";
+	REQUIRE_THROWS_MATCHES(cursor->Next(), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains(message)));
+	REQUIRE(cursor->metrics()->synopsis_gets == 3);
+	REQUIRE(cursor->metrics()->synopsis_decodes == 2);
+	REQUIRE(cursor->metrics()->returned_rows == 1);
+	REQUIRE_THROWS(cursor->Next());
+	REQUIRE(first->data.GetValue(0, 0) == Value::BIGINT(1));
+}
+
 TEST_CASE("Original synopsis required metadata fails closed while disabled pruning reads data",
           "[rocks_synopsis_corruption]") {
-	using namespace domain_detail;
 	bool page = false, missing = false;
 	SECTION("missing Group") {
 		missing = true;
@@ -1203,18 +1264,7 @@ TEST_CASE("Original synopsis required metadata fails closed while disabled pruni
 		StorageDomain domain(fs, manager, root, 1);
 		table = SynopsisFixture(domain, manager);
 	}
-	{
-		auto core = make_shared_ptr<DomainCore>(fs, manager, root, 1, StorageOptions {}, NativeDeltaOptions {});
-		const auto key = SynopsisKey(1, table, 1, 1, 1, page ? 0 : synopsis::GROUP_PAGE);
-		auto bytes = core->Get(migration::ForegroundReadOptions(), key);
-		REQUIRE(bytes);
-		if (missing) {
-			Check(core->db->Delete(migration::ForegroundWriteOptions(true), key));
-		} else {
-			bytes->back() ^= 1;
-			Check(core->db->Put(migration::ForegroundWriteOptions(true), key, *bytes));
-		}
-	}
+	DamageSynopsis(fs, manager, root, table, page ? 0 : synopsis::GROUP_PAGE, missing);
 	StorageDomain domain(fs, manager, root, 1);
 	auto view = domain.CaptureSnapshot();
 	auto plan = SynopsisPlan(90);
