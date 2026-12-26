@@ -2924,6 +2924,10 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				if (children.size() == 1 && !bound_outer && scoped_join.expressions.empty() &&
 				    (equality_only || column.type.EqualsIncludingCollation(source.type))) {
 					column.equality_group = source.equality_group;
+					if (equality_only) {
+						relation_column.semi_anti_join_domain_evidence =
+						    columns[slot.GetIndex()].semi_anti_join_domain_evidence;
+					}
 				}
 				if (!equality_only && column.type.EqualsIncludingCollation(source.type)) {
 					inherited = true;

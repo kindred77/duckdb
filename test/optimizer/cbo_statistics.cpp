@@ -2906,6 +2906,41 @@ TEST_CASE("CBO binding one outer slot avoids copying unused columns of its scope
 	con.Rollback();
 }
 
+TEST_CASE("CBO preserves semi join evidence across injective integer projections", "[cbo][cbo_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	vector<unique_ptr<Expression>> expressions;
+	auto project = [&](const LogicalType &type, bool try_cast) {
+		auto ref =
+		    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+		expressions.push_back(BoundCastExpression::AddCastToType(*con.context, std::move(ref), type, try_cast));
+	};
+	project(LogicalType::BIGINT, false);
+	project(LogicalType::TINYINT, true);
+	project(LogicalType::FLOAT, false);
+	auto plan = make_uniq<LogicalProjection>(TableIndex(5), std::move(expressions));
+	plan->children.push_back(StatisticsScan(make_shared_ptr<idx_t>(0), true));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto input = provider.GetGroupStatisticsSnapshot(child)->CopyStatistics(budget);
+	auto &evidence = input.relation.columns[0].semi_anti_join_domain_evidence;
+	evidence.MarkUnique();
+	evidence.TightenDomainBound(7);
+	auto snapshot = provider.CreateSnapshot(child, input, budget);
+	auto result = provider.GetPlanStatisticsSnapshot(expression, root, {snapshot})->CopyStatistics(budget);
+	auto &columns = result.relation.columns;
+	REQUIRE(columns.size() == 3);
+	CHECK(columns[0].semi_anti_join_domain_evidence == evidence);
+	CHECK(columns[1].semi_anti_join_domain_evidence == SemiAntiJoinDomainEvidence {});
+	CHECK(columns[2].semi_anti_join_domain_evidence == SemiAntiJoinDomainEvidence {});
+	con.Rollback();
+}
+
 TEST_CASE("CBO scoped projection statistics distinguish local and outer binding depths",
           "[cbo][cbo_statistics][cbo_a54_outer_statistics]") {
 	const auto reverse = GENERATE(false, true);
