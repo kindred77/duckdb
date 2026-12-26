@@ -29,6 +29,24 @@ TEST_CASE("CBO properties require available typed output slots", "[cbo][cbo_prop
 	REQUIRE_THROWS_WITH(derived.Validate(topology), Catch::Contains("duplicate output slot"));
 }
 
+TEST_CASE("CBO properties validate sparse slots after a dense prefix", "[cbo][cbo_properties]") {
+	LocalTopology topology;
+	auto derived = PropertyInput();
+	derived.columns.push_back({7, LogicalType::INTEGER});
+	derived.columns.push_back({2, LogicalType::INTEGER});
+	derived.order.keys = {PropertyOrder(1), PropertyOrder(2), PropertyOrder(7)};
+	derived.order.scope = PropertyScope::GLOBAL;
+	REQUIRE_NOTHROW(derived.Validate(topology));
+	derived.order.keys.push_back(PropertyOrder(3));
+	REQUIRE_THROWS_WITH(derived.Validate(topology), Catch::Contains("missing output slot"));
+	derived.order.keys.pop_back();
+	for (idx_t slot : {0, 2, 7}) {
+		derived.columns.push_back({slot, LogicalType::INTEGER});
+		REQUIRE_THROWS_WITH(derived.Validate(topology), Catch::Contains("duplicate output slot"));
+		derived.columns.pop_back();
+	}
+}
+
 TEST_CASE("CBO order properties compare prefix direction nulls collation and scope", "[cbo][cbo_properties]") {
 	LocalTopology topology;
 	auto derived = PropertyInput();

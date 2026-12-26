@@ -2191,6 +2191,9 @@ optional<Value> Value::TryCastAs(Context &context, const LogicalType &target_typ
 }
 
 optional<Value> Value::DefaultTryCastAs(const LogicalType &target_type, string *error_message, bool strict) const {
+	if (type_ == target_type) {
+		return Copy();
+	}
 	CastFunctionSet set;
 	auto get_input = GetCastFunctionInput::Default();
 	return TryCastAs(set, get_input, target_type, error_message, strict);

@@ -154,6 +154,22 @@ static constexpr bool UNCHECKED_CASTS_ENABLED = true;
 
 } // namespace
 
+TEST_CASE("Default identity casts preserve nulls and nested values", "[optimizer][cast]") {
+	string error = "unchanged";
+	for (auto &value :
+	     vector<Value> {Value(LogicalType::INTEGER), Value::INTEGER(42),
+	                    Value::LIST(LogicalType::INTEGER, {Value::INTEGER(1), Value(LogicalType::INTEGER)})}) {
+		auto copy = value.DefaultTryCastAs(value.type(), &error, true);
+		REQUIRE(copy);
+		REQUIRE(copy->type().EqualsIncludingCollation(value.type()));
+		REQUIRE(Value::NotDistinctFrom(*copy, value));
+		REQUIRE(error == "unchanged");
+	}
+	error.clear();
+	REQUIRE_FALSE(Value("bad").DefaultTryCastAs(LogicalType::INTEGER, &error, true));
+	REQUIRE_FALSE(error.empty());
+}
+
 TEST_CASE("Cast statistics only specialize proven native integer ranges", "[optimizer][cast]") {
 	auto checked_cast = GetDefaultCast(LogicalType::BIGINT, LogicalType::TINYINT);
 	REQUIRE(checked_cast.HasStatisticsCallback());

@@ -95,14 +95,27 @@ bool CorrelatedColumn::operator==(const CorrelatedColumn &other) const {
 	return binding == other.binding && depth == other.depth && type.EqualsIncludingCollation(other.type);
 }
 
-static unordered_set<idx_t> ValidateProperties(const PlanProperties &properties, const LocalTopology &topology) {
+namespace {
+struct OutputSlots {
+	idx_t prefix = 0;
+	unordered_set<idx_t> remaining;
+
+	bool Contains(idx_t slot) const {
+		return slot < prefix || remaining.count(slot);
+	}
+};
+} // namespace
+
+static OutputSlots ValidateProperties(const PlanProperties &properties, const LocalTopology &topology) {
 	if (properties.allow_distinct_limit_projection && !properties.distinct_limit.IsValid()) {
 		throw InvalidInputException("CBO distinct projection permission requires a group stop request");
 	}
 	properties.distribution.Validate(topology);
-	unordered_set<idx_t> slots;
+	OutputSlots slots;
 	for (auto &column : properties.columns) {
-		if (!slots.insert(column.slot).second) {
+		if (slots.remaining.empty() && column.slot == slots.prefix) {
+			slots.prefix++;
+		} else if (column.slot < slots.prefix || !slots.remaining.insert(column.slot).second) {
 			throw InvalidInputException("CBO properties contain a duplicate output slot");
 		}
 	}
@@ -160,23 +173,23 @@ void DerivedProperties::Validate(const LocalTopology &topology) const {
 			}
 		}
 		for (idx_t i = 0; i < partition_source.columns.size(); i++) {
-			if (partition_source.columns[i].IsValid() && !slots.count(i)) {
+			if (partition_source.columns[i].IsValid() && !slots.Contains(i)) {
 				throw InvalidInputException("Native partition source refers to a missing output slot");
 			}
 		}
 	}
 	for (auto &key : order.keys) {
-		if (!slots.count(key.slot)) {
+		if (!slots.Contains(key.slot)) {
 			throw InvalidInputException("Derived order refers to a missing output slot");
 		}
 	}
 	for (auto slot : single_value_partitions) {
-		if (!slots.count(slot)) {
+		if (!slots.Contains(slot)) {
 			throw InvalidInputException("Derived partition refers to a missing output slot");
 		}
 	}
 	for (auto slot : distribution.keys) {
-		if (!slots.count(slot)) {
+		if (!slots.Contains(slot)) {
 			throw InvalidInputException("Derived distribution refers to a missing output slot");
 		}
 	}

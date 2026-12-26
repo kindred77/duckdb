@@ -191,34 +191,57 @@ static NativeStatisticsView FreezeSnapshotView(const NativeStatisticsView &stati
 	return result;
 }
 
-static string SerializeSnapshotMetadata(const BaseStatistics &metadata) {
+namespace {
+struct SnapshotEncoder {
 	MemoryStream stream;
-	BinarySerializer::Serialize(metadata, stream);
-	return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
-}
+	BinarySerializer serializer {stream};
+
+	string Encode(const BaseStatistics &metadata) {
+		stream.Rewind();
+		serializer.Begin();
+		metadata.Serialize(serializer);
+		serializer.End();
+		return string(const_char_ptr_cast(stream.GetData()), stream.GetPosition());
+	}
+};
+
+struct SnapshotMetadataWriter {
+	optional<SnapshotEncoder> encoder;
+	vector<string> result;
+
+	void Append(const shared_ptr<const BaseStatistics> &metadata) {
+		if (!metadata) {
+			result.emplace_back();
+			return;
+		}
+		if (!encoder) {
+			encoder.emplace();
+		}
+		result.push_back(encoder->Encode(*metadata));
+	}
+};
+} // namespace
 
 static vector<string> SnapshotRelationMetadata(const RelationStats &statistics, SearchBudget &budget) {
-	vector<string> result;
+	SnapshotMetadataWriter writer;
+	writer.result.reserve(3 * statistics.columns.size());
 	for (auto &column : statistics.columns) {
 		budget.RecordMandatoryWork();
-		result.push_back(column.list_stats ? SerializeSnapshotMetadata(*column.list_stats) : string());
-		result.push_back(column.base_stats ? SerializeSnapshotMetadata(*column.base_stats) : string());
-		result.push_back(column.value_bounds ? SerializeSnapshotMetadata(*column.value_bounds) : string());
+		writer.Append(column.list_stats);
+		writer.Append(column.base_stats);
+		writer.Append(column.value_bounds);
 	}
-	return result;
+	return std::move(writer.result);
 }
 
 static vector<string> SnapshotMetadata(const vector<NativeColumnStatistics> &columns, SearchBudget &budget) {
-	vector<string> result;
+	SnapshotMetadataWriter writer;
+	writer.result.reserve(columns.size());
 	for (auto &column : columns) {
 		budget.RecordMandatoryWork();
-		if (!column.statistics) {
-			result.emplace_back();
-			continue;
-		}
-		result.push_back(SerializeSnapshotMetadata(*column.statistics));
+		writer.Append(column.statistics);
 	}
-	return result;
+	return std::move(writer.result);
 }
 
 static bool SnapshotIndexEqual(optional_idx left, optional_idx right) {
