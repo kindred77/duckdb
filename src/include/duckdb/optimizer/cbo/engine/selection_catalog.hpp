@@ -18,6 +18,7 @@ struct NativeAggregateCandidateProgram {
 	vector<shared_ptr<const BaseStatistics>> group_statistics;
 	shared_ptr<const NativeAggregateRecipe> expressions;
 	vector<column_t> partition_columns;
+	idx_t max_sample_runs = 0;
 };
 
 struct NativeRegistration {

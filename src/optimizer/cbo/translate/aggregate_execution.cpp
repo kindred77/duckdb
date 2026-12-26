@@ -30,6 +30,10 @@ public:
 				    program->expressions->GroupValidity();
 			}
 		}
+		if (ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
+			NativeBinding(occurrence.node).Prepare<AggregateExecution>().max_sample_runs =
+			    recipe.AggregateProgram().max_sample_runs;
+		}
 		if (ALGORITHM == CostOperation::PARTITIONED_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
 			const auto &columns = recipe.AggregateProgram().partition_columns;
 			if (columns.empty()) {
@@ -200,6 +204,7 @@ private:
 			auto &result = generator.Make<duckdb::PhysicalPerfectHashAggregate>(
 			    context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
 			    aggregate.group_stats, std::move(prepared.bits), aggregate.estimated_cardinality);
+			result.Cast<duckdb::PhysicalPerfectHashAggregate>().max_sample_runs = prepared.max_sample_runs;
 			result.children.emplace_back(input);
 			return result;
 		}

@@ -193,6 +193,15 @@ bool PerfectAggregateHashTable::AddChunkClustered(uintptr_t *address_data, DataC
 	if (total_groups >= ClusteredAggr::MAX_GID_COUNT) {
 		return false;
 	}
+	if (max_sample_runs && count >= ClusteredAggr::SAMPLE_SIZE) {
+		idx_t runs = 1;
+		for (idx_t i = 1; i < ClusteredAggr::SAMPLE_SIZE; i++) {
+			runs += group_ids_ptr[i] != group_ids_ptr[i - 1];
+		}
+		if (runs > max_sample_runs) {
+			return false;
+		}
+	}
 	if (!clustered_state.TryBuild(clustered, group_ids_ptr, count)) {
 		return false;
 	}

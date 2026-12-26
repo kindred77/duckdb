@@ -937,6 +937,8 @@ struct AggregateEstimator {
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
 		bool order_dependent = false;
+		bool integral_inputs = true;
+		idx_t max_sample_runs = 0;
 		unique_ptr<AggregateHashProgress> hash;
 		idx_t first_set = 0;
 		optional<double> first_groups;
@@ -977,6 +979,8 @@ struct AggregateEstimator {
 				work.budget.CheckInterrupt();
 			}
 			cursor.has_distinct |= bound.IsDistinct();
+			const auto &args = bound.GetChildren();
+			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
 		cursor.scalar.Run(
@@ -1010,7 +1014,18 @@ struct AggregateEstimator {
 			                                 *cursor.perfect)) {
 				return nullptr;
 			}
-			AddClusterPermutationWork(cost, cursor.perfect->clustered_count, cost.allocated_groups);
+			const auto clustered = cursor.perfect->clustered_count;
+			if (!cursor.order_dependent && cursor.integral_inputs && BaseAggregateHashTable::CanCluster(clustered) &&
+			    cost.allocated_groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
+				// Larger domains need consecutive runs to amortize the permutation.
+				cursor.max_sample_runs = ClusteredAggr::SAMPLE_SIZE / ClusteredAggr::RUNLENGTH_THRESHOLD;
+				const auto batches = cost.inputs[0].Batches();
+				cost.extra_cpu_work = NativeCandidateAdd(
+				    cost.extra_cpu_work,
+				    MinValue(double(batches.rows), double(batches.chunks) * ClusteredAggr::SAMPLE_SIZE));
+			} else {
+				AddClusterPermutationWork(cost, clustered, cost.allocated_groups);
+			}
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();
 		auto &state_work = *cost.aggregate_state_work;
@@ -1318,8 +1333,9 @@ struct AggregateEstimator {
 			}
 			partitions = std::move(*columns);
 		}
-		return FreezeParameters<false>(make_shared_ptr<const NativeAggregateCandidateProgram>(
-		    NativeAggregateCandidateProgram {std::move(ranges), std::move(recipe), std::move(partitions)}));
+		return FreezeParameters<false>(
+		    make_shared_ptr<const NativeAggregateCandidateProgram>(NativeAggregateCandidateProgram {
+		        std::move(ranges), std::move(recipe), std::move(partitions), progress.max_sample_runs}));
 	}
 };
 class AggregateRequest final : public RequestCostTask {

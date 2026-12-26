@@ -23,6 +23,9 @@ public:
 	~PerfectAggregateHashTable() override;
 
 public:
+	//! Zero leaves clustering unrestricted. Otherwise the sample must fit this run count.
+	idx_t max_sample_runs = 0;
+
 	//! Add the given data to the HT
 	void AddChunk(DataChunk &groups, DataChunk &payload);
 

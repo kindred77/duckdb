@@ -86,6 +86,7 @@ public:
 	vector<Value> group_minima;
 	//! The number of bits we need to completely cover each of the groups
 	vector<idx_t> required_bits;
+	idx_t max_sample_runs = 0;
 
 	//! The payload column of each distinct filter and the input column it is read from
 	unordered_map<idx_t, idx_t> filter_columns;

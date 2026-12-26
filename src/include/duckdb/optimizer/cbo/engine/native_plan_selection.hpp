@@ -21,6 +21,7 @@ struct ProjectionExecution final : cbo::TypedPhysicalBinding<ProjectionExecution
 struct AggregateExecution final : cbo::TypedPhysicalBinding<AggregateExecution> {
 	vector<idx_t> bits;
 	vector<column_t> partition_columns;
+	idx_t max_sample_runs = 0;
 	TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
 	AggregateProjection projection;
 };
