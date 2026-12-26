@@ -465,17 +465,16 @@ static BoundLimitNode CopyLimitNode(const BoundLimitNode &source) {
 	}
 }
 
-unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren() const {
+unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithoutChildren(ScanBinding scan_binding) const {
 	vector<unique_ptr<Expression>> groups;
 	if (node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 		groups = CopyExpressions(node->Cast<LogicalAggregate>().groups);
 	}
-	return CopyOperatorWithExpressions(CopyExpressions(node->expressions), std::move(groups));
+	return CopyOperatorWithExpressions(CopyExpressions(node->expressions), std::move(groups), scan_binding);
 }
 
-unique_ptr<LogicalOperator>
-NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions,
-                                                    vector<unique_ptr<Expression>> groups) const {
+unique_ptr<LogicalOperator> NativeOperatorSnapshot::CopyOperatorWithExpressions(
+    vector<unique_ptr<Expression>> expressions, vector<unique_ptr<Expression>> groups, ScanBinding scan_binding) const {
 	const auto group_count = node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
 	                             ? node->Cast<LogicalAggregate>().groups.size()
 	                             : 0;
@@ -698,7 +697,9 @@ NativeOperatorSnapshot::CopyOperatorWithExpressions(vector<unique_ptr<Expression
 	case LogicalOperatorType::LOGICAL_GET: {
 		auto &source = node->Cast<LogicalGet>();
 		cow_ptr<FunctionData> data;
-		if (source.bind_data) {
+		if (scan_binding == ScanBinding::COPY_ON_WRITE) {
+			data = source.bind_data;
+		} else if (source.bind_data) {
 			data = cow_ptr<FunctionData>(source.bind_data->Copy());
 		}
 		auto get = make_uniq<LogicalGet>(source.table_index, source.function, std::move(data), source.returned_types,

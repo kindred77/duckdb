@@ -75,10 +75,12 @@ public:
 	                              vector<vector<ColumnBinding>> child_bindings,
 	                              vector<vector<LogicalType>> child_types);
 	static void ValidateSupportedOperator(const LogicalOperator &node);
-	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren() const;
+	enum class ScanBinding : uint8_t { ISOLATED, COPY_ON_WRITE };
+	unique_ptr<LogicalOperator> CopyOperatorWithoutChildren(ScanBinding scan_binding = ScanBinding::ISOLATED) const;
 	//! Preserve the snapshot metadata when a rule already owns the rewritten expression list.
 	unique_ptr<LogicalOperator> CopyOperatorWithExpressions(vector<unique_ptr<Expression>> expressions,
-	                                                        vector<unique_ptr<Expression>> groups) const;
+	                                                        vector<unique_ptr<Expression>> groups,
+	                                                        ScanBinding scan_binding = ScanBinding::ISOLATED) const;
 	const LogicalOperator &GetOperator() const;
 	bool MatchesParameters(const NativeOperatorSnapshot &other) const;
 	const vector<ColumnBinding> &GetOutputBindings() const;

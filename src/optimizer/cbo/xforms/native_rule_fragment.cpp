@@ -621,7 +621,9 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 	unique_ptr<LogicalOperator> local_node;
 	auto &node = frame ? frame->node : local_node;
 	if (!node) {
-		node = snapshot.CopyOperatorWithoutChildren();
+		using ScanBinding = NativeOperatorSnapshot::ScanBinding;
+		const auto mode = rewrite_scans && child_groups.empty() ? ScanBinding::COPY_ON_WRITE : ScanBinding::ISOLATED;
+		node = snapshot.CopyOperatorWithoutChildren(mode);
 		CheckCurrent();
 		if (frame && positional_inputs) {
 			frame->unchanged = false;
@@ -638,10 +640,6 @@ NativeRuleFragment::CopiedNode NativeRuleFragment::CopyNode(const MemoBinding &b
 		      node->type != LogicalOperatorType::LOGICAL_POSITIONAL_JOIN && !materialized && !positional_inputs))) {
 			throw InternalException("Resumable fragment copy cannot restore this input layout");
 		}
-	}
-	if (rewrite_scans && child_groups.empty() && node->type == LogicalOperatorType::LOGICAL_GET) {
-		// Writes detach from this fragment's frozen invocation before changing bind data.
-		node->Cast<LogicalGet>().bind_data = snapshot.GetOperator().Cast<LogicalGet>().bind_data;
 	}
 	TableIndex original_cte;
 	if (mandatory && (recursive || materialized)) {

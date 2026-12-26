@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/cbo/operators/physical_multi.hpp"
 #include "duckdb/optimizer/cbo/engine/physical_search_session.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rule_adapter.hpp"
+#include "duckdb/optimizer/cbo/xforms/native_rule_fragment.hpp"
 #include "duckdb/optimizer/cbo/operators/native_implementation.hpp"
 #include "duckdb/optimizer/cbo/xforms/exploration_publication.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
@@ -1395,6 +1396,31 @@ TEST_CASE("CBO group patterns remain opaque and native matching does not copy sc
 	                                             }) == MemoMatchResult::COMPLETED);
 	REQUIRE(calls == 2);
 	REQUIRE(*copies == before);
+}
+
+TEST_CASE("CBO scan rewrites detach bind data only on write", "[cbo][cbo_rules]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Memo memo;
+	auto copies = make_shared_ptr<idx_t>(0);
+	auto group = memo.InsertLogicalPlan(RuleScan(5, copies));
+	auto before = *copies;
+	SearchBudget budget(*con.context, 100);
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);
+	auto result = NativeRuleAdapter::EnumerateBindings(memo, group, pattern, budget, [&](const MemoBinding &binding) {
+		auto fragment = NativeRuleFragment::CopyBinding(memo, binding, budget, *binder, 64, 64, true);
+		REQUIRE(fragment);
+		auto &data = fragment->GetPlan()->Cast<LogicalGet>().bind_data;
+		const auto &source = memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalGet>().bind_data;
+		REQUIRE(data.shares_with(source));
+		REQUIRE(*copies == before);
+		data.write();
+		REQUIRE_FALSE(data.shares_with(source));
+		return true;
+	});
+	REQUIRE(result == MemoMatchResult::COMPLETED);
+	REQUIRE(*copies == before + 1);
 }
 
 TEST_CASE("CBO native matcher rejects incompatible types and arities", "[cbo][cbo_rules]") {
