@@ -1,3 +1,7 @@
+#include "duckdb/storage/statistics/numeric_stats.hpp"
+#include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
+#include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/window_join_pushdown.hpp"
 #include "duckdb/planner/operator/logical_window.hpp"
@@ -853,6 +857,66 @@ private:
 		return *layout.changed;
 	}
 };
+
+bool HasSparseJoinKey(const MemoBinding &binding, NativeRuleContext &context, const LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
+	    context.memo.GetExpressionOrigin(binding.expression) ||
+	    context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
+		return false;
+	}
+	auto &join = op.Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::INNER || join.HasProjectionMap() || join.conditions.size() != 1 ||
+	    !join.expressions.empty()) {
+		return false;
+	}
+	auto &key = join.conditions.front();
+	if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+	    key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    !key.GetLHS().GetReturnType().IsIntegral() || key.GetLHS().GetReturnType() != key.GetRHS().GetReturnType()) {
+		return false;
+	}
+	for (idx_t side = 0; side < 2; side++) {
+		auto &child = binding.children[side];
+		auto &scan = *op.children[side];
+		if (!child.expression.IsValid() || context.memo.GetExpressionOrigin(child.expression) ||
+		    scan.type != LogicalGet::TYPE || scan.Cast<LogicalGet>().table_filters.HasFilters() ||
+		    scan.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+			return false;
+		}
+	}
+	shared_ptr<const BaseStatistics> keys[2];
+	idx_t rows[2];
+	for (idx_t side = 0; side < 2; side++) {
+		auto group = binding.children[side].group;
+		auto &column = (side ? key.GetRHS() : key.GetLHS()).Cast<BoundColumnRefExpression>();
+		auto slot = column.Binding().column_index.GetIndex();
+		auto &bindings = context.memo.GetOriginalOutputBindings(group);
+		if (slot >= bindings.size() || bindings[slot] != column.Binding()) {
+			return false;
+		}
+		auto view = context.GetStatistics().GetGroupColumns(group);
+		keys[side] = view.GetColumn(slot).statistics;
+		rows[side] = view.estimated_rows;
+		if (!keys[side] || keys[side]->CanHaveNull() || !NumericStats::HasMinMax(*keys[side])) {
+			return false;
+		}
+	}
+	// Only a narrower dense domain can bound the sparse input on this path.
+	const idx_t dense = rows[0] > rows[1] ? 0 : 1;
+	const auto &lookup = *keys[dense];
+	const auto &sample = *keys[1 - dense];
+	auto range = RelationStatisticsHelper::NumericStatsDistinctCount(lookup);
+	if (!range.IsValid() || range.GetIndex() != rows[dense] || rows[dense] == rows[1 - dense]) {
+		return false;
+	}
+	auto lower = NumericStats::Min(sample);
+	auto upper = NumericStats::Max(sample);
+	auto minimum = NumericStats::Min(lookup);
+	auto maximum = NumericStats::Max(lookup);
+	return lower <= minimum && upper >= maximum && (lower < minimum || upper > maximum);
+}
+
 struct RelationFilterGeneration {
 	struct OriginalNode {
 		optional_ptr<const LogicalOperator> source;
@@ -1115,6 +1179,12 @@ struct RelationFilterGeneration {
 					input = std::move(filter);
 				}
 			}
+			auto &plan = fragment->GetPlan();
+			const bool derive_ranges = HasSparseJoinKey(binding, context, *plan);
+			if (derive_ranges && !Charge(context.budget)) {
+				return;
+			}
+			paid = false;
 			profile.Mark(1);
 			if (pull_up) {
 				FilterPullup pullup(context.optimizer.context);
@@ -1154,6 +1224,11 @@ struct RelationFilterGeneration {
 				    // IsRegionLegal already verified rewrite safety for every opaque input.
 				    return false;
 			    });
+			// Use the scan statistics to prove the bounds independently of the cost estimate and compression.
+			if (derive_ranges && plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				StatisticsPropagator stats(context.optimizer, plan, StatisticsPropagationMode::JOIN_FILTERS);
+				stats.PropagateStatistics(plan);
+			}
 			profile.Mark(3);
 			inputs.clear();
 			demand = FilterDemand();

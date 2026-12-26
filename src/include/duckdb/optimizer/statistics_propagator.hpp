@@ -32,7 +32,7 @@ class TableFilter;
 struct BoundOrderByNode;
 struct FunctionStatisticsInput;
 
-enum class StatisticsPropagationMode : uint8_t { FILTER_SIMPLIFICATION, FULL };
+enum class StatisticsPropagationMode : uint8_t { FILTER_SIMPLIFICATION, FULL, JOIN_FILTERS };
 
 //! Suspends attaching verification statistics to propagated expressions for the lifetime of the guard
 struct VerificationStatsGuard {

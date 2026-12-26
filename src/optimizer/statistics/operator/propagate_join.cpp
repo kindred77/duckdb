@@ -514,7 +514,7 @@ void StatisticsPropagator::CreateFilterFromJoinStats(unique_ptr<LogicalOperator>
                                                      const BaseStatistics &stats_before,
                                                      const BaseStatistics &stats_after) {
 	// Defer join-derived filters until after join ordering.
-	if (mode != StatisticsPropagationMode::FULL) {
+	if (mode == StatisticsPropagationMode::FILTER_SIMPLIFICATION) {
 		return;
 	}
 	// Match the numeric types supported by UpdateFilterStatistics.

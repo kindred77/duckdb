@@ -118,3 +118,30 @@ SELECT count(*), sum(n) FROM dense_keys JOIN
     (SELECT k, count(*) n FROM '{TEST_DIR}/repeated_keys.parquet' GROUP BY k) g USING (k)
 ----
 100	50000
+
+# A range predicate can cut the sparse input in half without compressing the join keys.
+statement ok
+COPY (SELECT i*20 k FROM range(1000) t(i)) TO '{TEST_DIR}/spanning_keys.parquet'
+
+statement ok
+CREATE VIEW spanning_keys AS FROM '{TEST_DIR}/spanning_keys.parquet'
+
+query II
+EXPLAIN SELECT * FROM dense_keys JOIN spanning_keys USING (k)
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~500 rows.*k <= 9999.*
+
+query II
+EXPLAIN SELECT * FROM spanning_keys JOIN dense_keys USING (k)
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~500 rows.*k <= 9999.*
+
+query II
+SELECT count(*), sum(k) FROM dense_keys JOIN spanning_keys USING (k)
+----
+500	2495000
+
+query I
+SELECT count(*) FROM spanning_keys LEFT JOIN dense_keys USING (k)
+----
+1000
