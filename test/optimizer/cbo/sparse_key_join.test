@@ -1,0 +1,65 @@
+# name: test/optimizer/cbo/sparse_key_join.test
+# description: A sparse integer key can span a larger relation's complete key range
+# group: [cbo]
+
+require parquet
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+COPY (SELECT i k FROM range(10000) t(i)) TO '{TEST_DIR}/dense_keys.parquet'
+
+statement ok
+COPY (SELECT i*10+i//100 k FROM range(1000) t(i)) TO '{TEST_DIR}/sparse_keys.parquet'
+
+statement ok
+CREATE VIEW dense_keys AS FROM '{TEST_DIR}/dense_keys.parquet'
+
+statement ok
+CREATE VIEW sparse_keys AS FROM '{TEST_DIR}/sparse_keys.parquet'
+
+query II
+EXPLAIN SELECT * FROM dense_keys JOIN sparse_keys USING (k)
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~1,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM sparse_keys JOIN dense_keys USING (k)
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~1,000 rows.*
+
+query I
+SELECT count(*) FROM dense_keys JOIN sparse_keys USING (k)
+----
+1000
+
+# A range estimate cannot certify uniqueness or remove duplicate matches.
+statement ok
+COPY (SELECT CASE WHEN i=9999 THEN i ELSE 0 END AS k FROM range(10000) t(i))
+TO '{TEST_DIR}/duplicate_keys.parquet'
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/duplicate_keys.parquet' JOIN sparse_keys USING (k)
+----
+10000
+
+statement ok
+COPY (SELECT CASE WHEN i=1 THEN NULL ELSE i*10+i//100 END AS k FROM range(1000) t(i))
+TO '{TEST_DIR}/nullable_keys.parquet'
+
+query I
+SELECT count(*) FROM dense_keys JOIN '{TEST_DIR}/nullable_keys.parquet' USING (k)
+----
+999
+
+statement ok
+COPY (SELECT i*2 k FROM range(10000) t(i)) TO '{TEST_DIR}/wide_keys.parquet'
+
+query I
+SELECT count(*) FROM '{TEST_DIR}/wide_keys.parquet' JOIN sparse_keys USING (k)
+----
+500

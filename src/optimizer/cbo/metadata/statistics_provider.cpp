@@ -2356,6 +2356,18 @@ static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left
 		auto &large = left_smaller ? *r : *l;
 		auto rows = MaxValue(left.cardinality, right.cardinality);
 		auto domain = large.total_domain.distinct_count;
+		// A sparse sample can span the full range even when its distinct count is capped by its row count.
+		if (result.cardinality == rows && domain == rows && large.total_domain.source == DistinctCountSource::MIN_MAX &&
+		    small.total_domain.source == DistinctCountSource::MIN_MAX && small.total_domain.distinct_count < domain &&
+		    large.base_stats && small.base_stats && !large.base_stats->CanHaveNull() &&
+		    !small.base_stats->CanHaveNull()) {
+			auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*large.base_stats);
+			if (range.IsValid() && range.GetIndex() == domain && NumericStats::HasMinMax(*small.base_stats) &&
+			    NumericStats::Min(*small.base_stats) <= NumericStats::Min(*large.base_stats) &&
+			    NumericStats::Max(*small.base_stats) >= NumericStats::Max(*large.base_stats)) {
+				RelationStatisticsHelper::ApplyCardinality(result, MinValue(left.cardinality, right.cardinality));
+			}
+		}
 		if (result.cardinality == rows && small.total_domain.source == DistinctCountSource::COMBINED &&
 		    large.total_domain.CanEstimateCoverage() && large.base_stats && !large.base_stats->CanHaveNull() &&
 		    domain == small.total_domain.distinct_count && domain > MinValue(left.cardinality, right.cardinality)) {
