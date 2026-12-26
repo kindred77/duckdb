@@ -1,3 +1,4 @@
+#include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/planner/expression/bound_window_expression.hpp"
 #include "duckdb/optimizer/expression_heuristics.hpp"
@@ -444,6 +445,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
 	bool distinct_case = false;
+	bool count_payload = false;
+	idx_t aggregate_count = 0;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
 		auto entry = pending.back();
@@ -522,14 +525,41 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 			has_group_only |= op.expressions.empty();
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
+			aggregate_count++;
+			optional_ptr<const BoundColumnRefExpression> count_column;
+			bool other_input = false;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				needs_output_pruning |= op.expressions.size() > 1 && aggregate.GetOrderBys() != nullptr;
 				auto &args = aggregate.GetChildren();
+				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+					const bool count = aggregate.Function().GetName() == CountFun::Name;
+					if (count && !aggregate.IsDistinct()) {
+						count_column = args[0]->Cast<BoundColumnRefExpression>();
+					}
+					other_input |= !count;
+				}
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
 					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
 					distinct_case |= aggregate.IsDistinct();
 				}
+			}
+			// Keep an input for partial aggregation to identify the owning join side.
+			if (count_column && other_input && !op.Cast<LogicalAggregate>().groups.empty() &&
+			    op.children[0]->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
+			    op.children[0]->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
+				idx_t references = 0;
+				auto check = [&](const BoundColumnRefExpression &column) {
+					budget.CheckInterrupt();
+					references += column.Binding() == count_column->Binding();
+				};
+				for (auto &expr : op.expressions) {
+					ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*expr, check);
+				}
+				for (auto &group : op.Cast<LogicalAggregate>().groups) {
+					ExpressionIterator::VisitExpression<BoundColumnRefExpression>(*group, check);
+				}
+				count_payload = references == 1;
 			}
 		}
 		has_regex = has_regex || RegexRangeFilter::HasCandidate(op);
@@ -781,7 +811,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	                          CanPruneReaderFilter(*plan, optimizer, budget) && ReserveInputPass(budget, nodes);
 	const bool check_keys = can_propagate && !propagate && !prune_reader && checked_join_filter &&
 	                        reserve_pass(OptimizerType::FILTER_PUSHDOWN);
-	if (can_propagate && (propagate || prune_reader || check_keys)) {
+	// A non-null count argument can be the last use of a join payload column.
+	const bool prune_count = can_propagate && !propagate && !prune_reader && !check_keys && count_payload &&
+	                         aggregate_count == 1 && reserve_pass(OptimizerType::UNUSED_COLUMNS);
+	if (can_propagate && (propagate || prune_reader || check_keys || prune_count)) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
 		auto &root = copy_owner ? *copy_owner : plan;
@@ -791,8 +824,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			root->children[0] = std::move(plan);
 		}
 		// Keep join alternatives visible even when a writer also needs the output statistics.
-		const auto mode = (simplify_join || check_keys) ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
-		                                                : StatisticsPropagationMode::FULL;
+		const auto mode = (simplify_join || check_keys || prune_count)
+		                      ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
+		                      : StatisticsPropagationMode::FULL;
 		StatisticsPropagator propagator(optimizer, root, mode);
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {

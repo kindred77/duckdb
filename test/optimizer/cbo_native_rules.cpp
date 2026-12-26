@@ -1723,6 +1723,41 @@ TEST_CASE("CBO frozen rewrites finish fragment copy and capture across short sch
 	CHECK(run(12) == expected);
 }
 
+TEST_CASE("CBO drops a proven redundant count payload before freezing join inputs", "[cbo][cbo_count_payload]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE facts(k INT, id INT NOT NULL, v INT); "
+	                          "INSERT INTO facts VALUES (1,10,5),(1,20,NULL),(2,30,7); "
+	                          "CREATE TABLE dims(k INT); INSERT INTO dims VALUES (1),(1),(3)"));
+	auto check = [&](string aggregates, bool pruned, string join = "JOIN", string disabled = "") {
+		CAPTURE(aggregates, join, disabled);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT d.k," + aggregates + " FROM dims d " + join + " facts f ON d.k=f.k GROUP BY d.k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		Optimizer optimizer(*planner.binder, *con.context);
+		SearchBudget budget(*con.context, 300000);
+		auto plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+		auto &aggregate = plan->children.at(0)->Cast<LogicalAggregate>();
+		auto &count = aggregate.expressions.at(0)->Cast<BoundAggregateExpression>();
+		CHECK(count.GetChildren().empty() == pruned);
+		if (pruned) {
+			auto &scan = aggregate.children.at(0)->children.at(1)->Cast<LogicalGet>();
+			CHECK(scan.GetColumnIds().size() == 2);
+		}
+		con.Rollback();
+	};
+	check("count(f.id),sum(f.v)", true);
+	check("count(f.v),sum(f.id)", false);
+	check("count(DISTINCT f.id),sum(f.v)", false);
+	check("count(f.id)", false);
+	check("count(f.id),sum(f.v)", false, "LEFT JOIN");
+	check("count(f.id),sum(f.v)", false, "JOIN", "unused_columns");
+	check("count(f.id),sum(f.v)", false, "JOIN", "statistics_propagation");
+}
+
 TEST_CASE("CBO keeps conditional partial aggregation and filtered sums in competition", "[cbo][cbo_case_join]") {
 	DuckDB db(nullptr);
 	Connection con(db);
