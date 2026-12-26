@@ -225,13 +225,17 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	return true;
 }
 
+enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT, FILTERED_JOIN };
+
+enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
+
 struct InputRuleEligibility {
 	bool key_domains = false;
 	bool placement = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
 	bool grouped_inner_join = false;
-	bool conditional_join = false;
+	bool has_conditional_join = false;
 	bool price_conditional_layouts = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_set_join = false;
@@ -240,6 +244,16 @@ struct InputRuleEligibility {
 	bool multi_branch_distinct = false;
 	bool materialized_join_graph = false;
 	idx_t grouped_aggregates = 0;
+	OrderedScanSearch ordered_scan = OrderedScanSearch::DEFAULT;
+	DistinctInput distinct_input = DistinctInput::OTHER;
+	bool grouped_chain = false;
+
+	void ApplyRulePolicy(NativeRulePolicy &policy) const;
+	void ClassifyInput(const LogicalOperator &plan, NativeRulePolicy &policy, SearchBudget &budget, idx_t remaining);
+	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
+	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
+	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
+	                     SearchBudget &budget, idx_t remaining) const;
 };
 
 // DISTINCT set operations bind as grouping over a null-safe semi or anti join.
@@ -401,7 +415,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 						}
 					}
 					if (conditional_count) {
-						eligible->conditional_join = true;
+						eligible->has_conditional_join = true;
 						// Filtered aggregates can replace all CASE inputs without reducing the join first.
 						eligible->price_conditional_layouts =
 						    conditional_count == op.expressions.size() ||
@@ -538,8 +552,6 @@ static bool IsBinaryScanJoin(const LogicalOperator &join, SearchBudget &budget, 
 	return true;
 }
 
-enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT, FILTERED_JOIN };
-
 static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, SearchBudget &budget, bool distinct_enabled) {
 	reference<const LogicalOperator> current = plan;
 	optional_ptr<const LogicalMaterializedCTE> producer;
@@ -649,8 +661,6 @@ static bool IsGroupedCTEChain(const LogicalOperator &plan, SearchBudget &budget)
 	}
 	return plan.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE && grouped(current.get());
 }
-
-enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
 static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBudget &budget) {
 	reference<const LogicalOperator> current = plan;
@@ -998,6 +1008,172 @@ bool HasRepeatedTable(const Memo &memo, SearchBudget &budget) {
 	return false;
 }
 
+void InputRuleEligibility::ApplyRulePolicy(NativeRulePolicy &policy) const {
+	if (!placement || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
+		policy.disabled.insert(OptimizerType::PROJECTION_PLACEMENT);
+	}
+	if (!key_domains) {
+		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
+	}
+}
+
+void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, NativeRulePolicy &policy, SearchBudget &budget,
+                                         idx_t remaining) {
+	const bool distinct_enabled = !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+	if (!policy.disabled.count(OptimizerType::TOP_N) && !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) &&
+	    (plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+	     !policy.disabled.count(OptimizerType::CTE_INLINING))) {
+		ordered_scan = ClassifyOrderedScan(plan, budget, distinct_enabled);
+		if (ordered_scan == OrderedScanSearch::SMALL) {
+			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
+		}
+	}
+	if (remaining / 8 > 0) {
+		grouped_chain = grouped_aggregates >= 2 && !has_mark && IsGroupedCTEChain(plan, budget);
+		if (distinct_enabled && (multi_branch_distinct || has_mark)) {
+			distinct_input = ClassifyDistinctInput(plan, budget);
+		}
+	}
+}
+
+void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry,
+                                           idx_t aggregate_begin, idx_t aggregate_end, const NativeRulePolicy &policy,
+                                           const Memo &memo, NativeStatisticsProvider &statistics,
+                                           optional_ptr<const CostContext> incumbent, SearchBudget &budget,
+                                           idx_t remaining) const {
+	const bool pushdown = !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
+	const bool build_side = !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE);
+	const bool case_filter = !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE);
+	const bool distinct_join = distinct_input == DistinctInput::FILTERED_JOIN && pushdown;
+	const bool distinct_split = ordered_scan == OrderedScanSearch::DISTINCT || distinct_join ||
+	                            (multi_branch_distinct && distinct_input == DistinctInput::SIMPLE);
+	// Partial aggregation can still expand a multiway join when its order is fixed.
+	const bool partial = !policy.disabled.count(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN);
+	const bool grouped_graph = grouped_join_graph && (partial || !policy.disabled.count(OptimizerType::JOIN_ORDER));
+	const bool reuse = has_mark &&
+	                   (grouped_aggregates >= 2 || (grouped_aggregates && materialized_join_graph && pushdown)) &&
+	                   !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
+	                   !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
+	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
+	const bool filtered = filtered_aggregate_join && pushdown;
+	const bool range_split = ordered_scan == OrderedScanSearch::STAGED;
+	optional<double> cte_threshold;
+	auto cte_option = OptimizerType::TOP_N;
+	if (incumbent && !reuse && !expanding && !range_split && incumbent->input.operation == CostOperation::CTE) {
+		vector<reference<const CostContext>> producers;
+		auto &consumer = CTEConsumer(*incumbent, producers, budget);
+		if (producers.size() >= 2 && !filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
+			cte_threshold = DominantConsumerSort(*incumbent, consumer);
+		}
+		if (!cte_threshold && !distinct_split && !statistics.HasRecursiveCTE()) {
+			optional<double> conditional_target;
+			if (producers.size() >= 2 && !filtered && !multi_branch_distinct && partial && case_filter) {
+				conditional_target = DominantConditionalProducer(*incumbent, memo, budget, producers);
+			}
+			if ((producers.size() >= 2 || grouped_graph) && build_side) {
+				if (producers.size() == 1) {
+					producers.emplace_back(consumer);
+				}
+				cte_threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
+				if (cte_threshold) {
+					cte_option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
+				}
+			}
+			if (!cte_threshold && conditional_target) {
+				cte_threshold = conditional_target;
+				cte_option = OptimizerType::CASE_TO_FILTER_AGGREGATE;
+			}
+		}
+	}
+	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
+	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_threshold;
+	const bool conditional_join = !reuse && !expanding && partial && has_conditional_join && grouped_aggregates == 1 &&
+	                              !multi_branch_distinct && !filtered && !range_split && !cte_threshold && case_filter;
+	const bool early_join = pushdown && (ordered_scan == OrderedScanSearch::FILTERED_JOIN ||
+	                                     (simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
+	                                      HasSmallJoinInputs(*incumbent, budget)));
+	const bool set_join = filtered_set_join && grouped_aggregates == 1 && !has_mark && !multi_branch_distinct &&
+	                      !filtered && !cte_threshold && pushdown && build_side;
+	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
+	                               conditional_join ||
+	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
+	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
+		// Price ordinary inputs before join or range expansion can exhaust the query budget.
+		vector<RuleId> early_rules;
+		auto threshold = cte_threshold;
+		const bool targeted = !distinct_split && (range_split || threshold);
+		const bool aggregates = !targeted && (reuse || expanding || conditional_join);
+		bool price_join_layouts = false;
+		if (targeted) {
+			price_join_layouts = threshold && cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
+		} else if (aggregates) {
+			price_join_layouts = conditional_join && price_conditional_layouts;
+		} else if (filtered && incumbent && !multi_branch_distinct && !distinct_join) {
+			threshold = FilteredJoinThreshold(*incumbent, budget);
+			price_join_layouts = !threshold && grouped_aggregates == 1 && !has_mark;
+		}
+		price_join_layouts = price_join_layouts && !policy.disabled.count(OptimizerType::COLUMN_LIFETIME);
+		const bool price_grouping = threshold || grouped_cte;
+		auto include = [&](idx_t i) {
+			auto &option = registry.GetExplorationRule(RuleId(i)).option;
+			if (price_join_layouts && option && *option == OptimizerType::COLUMN_LIFETIME) {
+				return true;
+			}
+			if (targeted) {
+				return threshold ? (option && *option == cte_option)
+				                 : (!option || *option != OptimizerType::PARTITIONED_EXECUTION);
+			}
+			if (aggregates) {
+				return i >= aggregate_begin && i < aggregate_end;
+			}
+			if (!option) {
+				return false;
+			}
+			switch (*option) {
+			case OptimizerType::FILTER_PUSHDOWN:
+				return true;
+			case OptimizerType::BUILD_SIDE_PROBE_SIDE:
+				return early_join || set_join || distinct_join;
+			case OptimizerType::COLUMN_LIFETIME:
+				return early_join || set_join || grouped_cte;
+			case OptimizerType::TOP_N:
+				return early_join;
+			case OptimizerType::JOIN_ORDER:
+				return early_join || price_grouping;
+			case OptimizerType::DISTINCT_AGGREGATE_REWRITE:
+				return distinct_split || price_grouping;
+			case OptimizerType::MARK_JOIN_SIMPLIFIER:
+				return distinct_join;
+			case OptimizerType::COMPRESSED_MATERIALIZATION:
+				return ordered_scan == OrderedScanSearch::DISTINCT;
+			case OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN:
+				return price_grouping;
+			default:
+				return false;
+			}
+		};
+		const bool aggregates_only = aggregates && !price_join_layouts;
+		const auto end = aggregates_only ? aggregate_end : registry.GetRuleCount();
+		for (idx_t i = aggregates_only ? aggregate_begin : 0; i < end; i++) {
+			if (aggregates_only || include(i)) {
+				early_rules.emplace_back(i);
+			}
+		}
+		stages[1] = {SearchStageId(1), std::move(early_rules),
+		             cte_option == OptimizerType::BUILD_SIDE_PROBE_SIDE ? remaining / 2 : remaining / 8, threshold};
+		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
+		stages.push_back({SearchStageId(2), nullopt,
+		                  bounded_expansion ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
+		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
+		stages.push_back({SearchStageId(3), vector<RuleId> {}});
+	} else if (grouped_graph || (filtered_scalar_outer_join && build_side) ||
+	           (partial && grouped_inner_join && !multi_branch_distinct)) {
+		// Aggregate rewrites can exhaust the budget before either join orientation is repriced.
+		stages[1].optional_work_limit = remaining / 8;
+		stages.push_back({SearchStageId(2), vector<RuleId> {}});
+	}
+}
+
 double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
 	return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
 }
@@ -1251,36 +1427,11 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, &eligible)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
-	if (!eligible.placement || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
-		policy.disabled.insert(OptimizerType::PROJECTION_PLACEMENT);
+	eligible.ApplyRulePolicy(policy);
+	const bool default_search = !options.stages && policy.enabled;
+	if (default_search) {
+		eligible.ClassifyInput(*plan, policy, budget, remaining);
 	}
-	if (!eligible.key_domains) {
-		policy.disabled.insert(OptimizerType::DUPLICATE_ELIMINATED_DOMAIN);
-	}
-	auto ordered_scan = OrderedScanSearch::DEFAULT;
-	if (!options.stages && policy.enabled && !policy.disabled.count(OptimizerType::TOP_N) &&
-	    !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION)) {
-		if (plan->type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
-		    !policy.disabled.count(OptimizerType::CTE_INLINING)) {
-			ordered_scan =
-			    ClassifyOrderedScan(*plan, budget, !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE));
-		}
-		if (ordered_scan == OrderedScanSearch::SMALL) {
-			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
-		}
-	}
-	const bool default_search = !options.stages && policy.enabled && remaining / 8 > 0;
-	const bool grouped_chain =
-	    default_search && eligible.grouped_aggregates >= 2 && !eligible.has_mark && IsGroupedCTEChain(*plan, budget);
-	const bool price_distinct = default_search && !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
-	auto distinct_input = price_distinct && (eligible.multi_branch_distinct || eligible.has_mark)
-	                          ? ClassifyDistinctInput(*plan, budget)
-	                          : DistinctInput::OTHER;
-	const bool distinct_join =
-	    distinct_input == DistinctInput::FILTERED_JOIN && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
-	const bool distinct_split =
-	    price_distinct && (ordered_scan == OrderedScanSearch::DISTINCT || distinct_join ||
-	                       (eligible.multi_branch_distinct && distinct_input == DistinctInput::SIMPLE));
 	mark(0);
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
@@ -1303,139 +1454,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	                    profile_enabled ? &task_profile : nullptr);
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
-	// Partial aggregation can still expand a multiway join when its order is fixed.
-	const bool partial = !policy.disabled.count(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN);
-	const bool grouped_graph =
-	    default_search && eligible.grouped_join_graph && (partial || !policy.disabled.count(OptimizerType::JOIN_ORDER));
-	const bool reuse =
-	    default_search && eligible.has_mark &&
-	    (eligible.grouped_aggregates >= 2 || (eligible.grouped_aggregates && eligible.materialized_join_graph &&
-	                                          !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN))) &&
-	    !policy.disabled.count(OptimizerType::AGGREGATE_REUSE) &&
-	    !policy.disabled.count(OptimizerType::MARK_JOIN_SIMPLIFIER);
-	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
-	const bool filtered =
-	    default_search && eligible.filtered_aggregate_join && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN);
-	const bool range_split = default_search && ordered_scan == OrderedScanSearch::STAGED;
-	optional<double> cte_threshold;
-	auto cte_option = OptimizerType::TOP_N;
-	if (default_search && incumbent && !reuse && !expanding && !range_split &&
-	    incumbent->input.operation == CostOperation::CTE) {
-		vector<reference<const CostContext>> producers;
-		auto &consumer = CTEConsumer(*incumbent, producers, budget);
-		if (producers.size() >= 2 && !filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
-			cte_threshold = DominantConsumerSort(*incumbent, consumer);
-		}
-		if (!cte_threshold && !distinct_split && !statistics.HasRecursiveCTE()) {
-			optional<double> conditional_target;
-			if (producers.size() >= 2 && !filtered && !eligible.multi_branch_distinct && partial &&
-			    !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE)) {
-				conditional_target = DominantConditionalProducer(*incumbent, memo, budget, producers);
-			}
-			if ((producers.size() >= 2 || grouped_graph) &&
-			    !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) {
-				if (producers.size() == 1) {
-					producers.emplace_back(consumer);
-				}
-				cte_threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
-				if (cte_threshold) {
-					cte_option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
-				}
-			}
-			if (!cte_threshold && conditional_target) {
-				cte_threshold = conditional_target;
-				cte_option = OptimizerType::CASE_TO_FILTER_AGGREGATE;
-			}
-		}
-	}
-	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
-	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_threshold;
-	const bool conditional_join = default_search && !reuse && !expanding && partial && eligible.conditional_join &&
-	                              eligible.grouped_aggregates == 1 && !eligible.multi_branch_distinct && !filtered &&
-	                              !range_split && !cte_threshold &&
-	                              !policy.disabled.count(OptimizerType::CASE_TO_FILTER_AGGREGATE);
-	const bool early_join =
-	    default_search && !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN) &&
-	    (ordered_scan == OrderedScanSearch::FILTERED_JOIN ||
-	     (eligible.simple_outer_aggregate && incumbent && !eligible.multi_branch_distinct &&
-	      !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE) && HasSmallJoinInputs(*incumbent, budget)));
-	const bool set_join = default_search && eligible.filtered_set_join && eligible.grouped_aggregates == 1 &&
-	                      !eligible.has_mark && !eligible.multi_branch_distinct && !filtered && !cte_threshold &&
-	                      !policy.disabled.count(OptimizerType::FILTER_PUSHDOWN) &&
-	                      !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE);
-	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
-	                               conditional_join ||
-	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
-	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
-		// Price ordinary inputs before join or range expansion can exhaust the query budget.
-		vector<RuleId> early_rules;
-		bool price_join_layouts = false;
-		auto threshold = cte_threshold;
-		if (!distinct_split && (range_split || threshold)) {
-			price_join_layouts = threshold && cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
-			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
-				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (threshold ? (rule.option && *rule.option == cte_option)
-				              : (!rule.option || *rule.option != OptimizerType::PARTITIONED_EXECUTION)) {
-					early_rules.emplace_back(i);
-				}
-			}
-		} else if (reuse || expanding || conditional_join) {
-			// Mixed aggregates grouped on one side may reduce the join to partial states first.
-			price_join_layouts = conditional_join && eligible.price_conditional_layouts;
-			for (auto i = aggregate_begin; i < aggregate_end; i++) {
-				early_rules.emplace_back(i);
-			}
-		} else {
-			if (filtered && incumbent && !eligible.multi_branch_distinct && !distinct_join) {
-				threshold = FilteredJoinThreshold(*incumbent, budget);
-				price_join_layouts = !threshold && eligible.grouped_aggregates == 1 && !eligible.has_mark;
-			}
-			// Price both orientations and aggregate placement before testing the cost threshold.
-			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
-				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (rule.option &&
-				    (*rule.option == OptimizerType::FILTER_PUSHDOWN ||
-				     ((early_join || set_join) && (*rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE ||
-				                                   *rule.option == OptimizerType::COLUMN_LIFETIME)) ||
-				     (early_join &&
-				      (*rule.option == OptimizerType::TOP_N || *rule.option == OptimizerType::JOIN_ORDER)) ||
-				     (distinct_split && *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE) ||
-				     (distinct_join && (*rule.option == OptimizerType::MARK_JOIN_SIMPLIFIER ||
-				                        *rule.option == OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||
-				     (ordered_scan == OrderedScanSearch::DISTINCT &&
-				      *rule.option == OptimizerType::COMPRESSED_MATERIALIZATION) ||
-				     (grouped_cte && *rule.option == OptimizerType::COLUMN_LIFETIME) ||
-				     ((threshold || grouped_cte) && (*rule.option == OptimizerType::JOIN_ORDER ||
-				                                     *rule.option == OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN ||
-				                                     *rule.option == OptimizerType::DISTINCT_AGGREGATE_REWRITE)))) {
-					early_rules.emplace_back(i);
-				}
-			}
-		}
-		// Let grouped alternatives drop consumed join keys before unrestricted expansion spends its budget.
-		if (price_join_layouts && !policy.disabled.count(OptimizerType::COLUMN_LIFETIME)) {
-			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
-				auto &rule = registry.GetExplorationRule(RuleId(i));
-				if (rule.option && *rule.option == OptimizerType::COLUMN_LIFETIME) {
-					early_rules.emplace_back(i);
-				}
-			}
-		}
-		stages[1] = {SearchStageId(1), std::move(early_rules),
-		             cte_option == OptimizerType::BUILD_SIDE_PROBE_SIDE ? remaining / 2 : remaining / 8, threshold};
-		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
-		stages.push_back({SearchStageId(2), nullopt,
-		                  bounded_expansion ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
-		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
-		stages.push_back({SearchStageId(3), vector<RuleId> {}});
-	} else if (grouped_graph ||
-	           (default_search && eligible.filtered_scalar_outer_join &&
-	            !policy.disabled.count(OptimizerType::BUILD_SIDE_PROBE_SIDE)) ||
-	           (default_search && partial && eligible.grouped_inner_join && !eligible.multi_branch_distinct)) {
-		// Aggregate rewrites can exhaust the budget before either join orientation is repriced.
-		stages[1].optional_work_limit = remaining / 8;
-		stages.push_back({SearchStageId(2), vector<RuleId> {}});
+	if (default_search && remaining / 8 > 0) {
+		eligible.ConfigureStages(stages, registry, aggregate_begin, aggregate_end, policy, memo, statistics, incumbent,
+		                         budget, remaining);
 	}
 	info.had_incumbent = (!info.search_finished || info.had_incumbent) && incumbent != nullptr;
 	info.incumbent_cost += incumbent ? incumbent->cost.total : 0;

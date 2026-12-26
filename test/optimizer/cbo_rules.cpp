@@ -5635,6 +5635,16 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	auto enabled = search.GetEnabledExplorationRules();
 	enabled[0] = false;
 	auto &jobs = search.GetMemoSearch();
+	auto sparse = jobs.SelectExplorationRules(vector<RuleId> {RuleId(0)});
+	REQUIRE(sparse.size() == registry.GetRuleCount());
+	CHECK(sparse[0]);
+	CHECK(std::count(sparse.begin(), sparse.end(), true) == 1);
+	CHECK_THROWS_MATCHES(
+	    jobs.SelectExplorationRules(vector<RuleId> {RuleId(0), RuleId(0)}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("unique exploration rule IDs")));
+	CHECK_THROWS_MATCHES(
+	    jobs.SelectExplorationRules(vector<RuleId> {RuleId(sparse.size())}), std::exception,
+	    ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("unique exploration rule IDs")));
 	jobs.Prepare(99, enabled);
 	auto fourth = memo.InsertLogicalPlan(RuleConstant(4, 4));
 	SearchScheduler disabled(budget);

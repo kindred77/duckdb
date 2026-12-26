@@ -14,6 +14,7 @@ public:
 	~MemoSearch();
 	MemoSearch(const MemoSearch &) = delete;
 	MemoSearch &operator=(const MemoSearch &) = delete;
+	idx_t GetExplorationRuleCount() const;
 	vector<bool> SelectExplorationRules(const optional<vector<RuleId>> &selection) const;
 	void Prepare(idx_t stage = 0, optional<vector<bool>> exploration_rules = nullopt);
 	bool HasExplorationRules() const;

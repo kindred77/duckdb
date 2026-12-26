@@ -4,7 +4,7 @@
 
 | 方案 | 用途 | 与主清单的关系 |
 | --- | --- | --- |
-| [最新待办 · R6–R9 CBO 调用流程精简](cbo_pipeline_simplification.md) | 输入准入、物理计划、表达式共享、搜索策略与旧实现同步清理 | R6 起按切片登记，R8 复用 A5.6 |
+| [已完成 · R6–R9 CBO 调用流程精简](cbo_pipeline_simplification.md) | 输入准入、物理计划、表达式共享、搜索策略与旧实现同步清理 | 已按切片登记，R8 复用 A5.6 |
 | [探索与实现规则统一重构](implementation_rule_dispatch.md) | GPORCA 规则执行与 SelfEvol 动态扩展 | [P0–P5](../gporca_alignment.md#物理算子架构改造) |
 | [物理优化体系重建](physical_rebuild.md) | 按 GPORCA 重建、机械翻译、SelfEvol 多输入扩展 | [当前五阶段进度](../gporca_alignment.md#物理算子架构改造) · [上一轮方案](physical_operators.md) · [历史证据](physical_operator_contract.md) |
 | [A5/A6](a5_a6.md) | 框架迁移、全族覆盖、语义与资源验收、成本校准 | Task 8–10 对照主清单的工作包 |
