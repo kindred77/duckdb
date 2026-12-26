@@ -1861,6 +1861,7 @@ struct ColumnScanCursor::State {
 	struct Page {
 		StorageReadBatch batch;
 		CursorCharge charge;
+		CursorCharge ordinal_charge;
 		vector<uint32_t> ordinals;
 		idx_t first, count, offset = 0;
 		uint32_t ordinal;
@@ -1967,7 +1968,6 @@ struct ColumnScanCursor::State {
 		prepared_page.reset();
 		late_page.reset();
 		page.reset();
-		page_ordinals_charge.reset();
 		synopsis_values.Destroy();
 		deleted.reset();
 		group_metadata.reset();
@@ -2551,7 +2551,6 @@ struct ColumnScanCursor::State {
 				next_page = page->ordinal + 1;
 				late_page.reset();
 				page.reset();
-				page_ordinals_charge.reset();
 			}
 			if (!page) {
 				if (group && first == group->row_count) {
@@ -2629,11 +2628,10 @@ struct ColumnScanCursor::State {
 				loaded->first = entry->first_row_ordinal;
 				loaded->count = entry->row_count;
 				loaded->ordinal = entry->page_ordinal;
-				CursorCharge ordinal_charge;
 				std::optional<std::span<const uint32_t>> selected;
 				// Ordinary all-visible reads already have a contiguous range and no ordinal consumer.
 				if (ordinals || targets || prepared_page || read_columns.empty() || deleted->cardinality()) {
-					ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
+					loaded->ordinal_charge = ReserveCursor(workspace, (entry->row_count + 1ull) * sizeof(uint32_t) * 2);
 					auto visible = deleted->SelectVisibleOrdinals(entry->first_row_ordinal, entry->row_count);
 					Require(visible.ok(), "Invalid scan page visibility");
 					loaded->ordinals = std::move(visible.value());
@@ -2653,8 +2651,6 @@ struct ColumnScanCursor::State {
 				if (auto *m = Metrics()) {
 					m->matched_rows += loaded->batch.data.size();
 				}
-				// Ordinals belong to the cursor page; returned candidates copy their admitted slice.
-				page_ordinals_charge = std::move(ordinal_charge);
 				page = std::move(loaded);
 				if (!page->batch.data.size()) {
 					continue;
@@ -2720,9 +2716,6 @@ struct ColumnScanCursor::State {
 					                      std::make_move_iterator(begin + count));
 				}
 			}
-			if (ordinals) {
-				ordinals->assign(page->ordinals.begin() + page->offset, page->ordinals.begin() + page->offset + count);
-			}
 			if (!page->offset) {
 				result.metrics = page->batch.metrics;
 			}
@@ -2733,6 +2726,10 @@ struct ColumnScanCursor::State {
 			last_count = page->count;
 			last_page = page->ordinal;
 			Check();
+			// Publish the candidate slice only once its batch can take the reservation with it.
+			if (ordinals) {
+				ordinals->assign(page->ordinals.begin() + page->offset, page->ordinals.begin() + page->offset + count);
+			}
 			page->offset += count;
 			if (auto *m = mode == Mode::STAGED ? nullptr : Metrics()) {
 				m->returned_rows += count;
@@ -2749,7 +2746,7 @@ struct ColumnScanCursor::State {
 	ReadRequestOptions options;
 	reference<const StorageTableInfo> table_schema;
 	std::shared_ptr<migration::WorkspaceLimit> workspace;
-	CursorCharge control, group_charge, page_ordinals_charge;
+	CursorCharge control, group_charge;
 	unique_ptr<Reservation> group_metadata;
 	std::optional<migration::DeleteBitmap> deleted;
 	unique_ptr<Page> page;
@@ -2933,6 +2930,7 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 		if (!batch) {
 			return std::nullopt;
 		}
+		pending->batch = std::move(*batch);
 		Require(s.token.sequence != UINT64_MAX && s.group->row_group_id <= UINT32_MAX,
 		        "Invalid scan candidate identity");
 		++s.token.sequence;
@@ -2941,7 +2939,6 @@ std::optional<ScanCandidateBatch> ColumnScanCursor::NextCandidates() {
 		pending->token = s.token;
 		pending->first = s.last_first;
 		pending->count = s.last_count;
-		pending->batch = std::move(*batch);
 		ScanCandidateBatch result;
 		result.owner = pending;
 		result.token = pending->token;
