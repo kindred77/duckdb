@@ -63,3 +63,58 @@ query I
 SELECT count(*) FROM '{TEST_DIR}/wide_keys.parquet' JOIN sparse_keys USING (k)
 ----
 500
+
+# A smaller filtered probe can still have the full original key range.
+statement ok
+COPY (SELECT i k, i%5 flag FROM range(10000) t(i)) TO '{TEST_DIR}/keys_flag.parquet'
+
+statement ok
+CREATE VIEW keys_flag AS FROM '{TEST_DIR}/keys_flag.parquet'
+
+query II
+EXPLAIN SELECT * FROM dense_keys JOIN keys_flag USING (k) WHERE flag=1
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~2,000 rows.*
+
+query II
+EXPLAIN SELECT * FROM keys_flag JOIN dense_keys USING (k) WHERE flag=1
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~2,000 rows.*
+
+query I
+SELECT count(*) FROM keys_flag JOIN dense_keys USING (k) WHERE flag=1
+----
+2000
+
+# Independent non-key filters reduce both inputs. Apply each just once.
+statement ok
+COPY (SELECT i%10000 k, (i//10000)%5 bucket FROM range(100000) t(i)) TO '{TEST_DIR}/refs_flag.parquet'
+
+statement ok
+CREATE VIEW refs_flag AS FROM '{TEST_DIR}/refs_flag.parquet'
+
+query II
+EXPLAIN SELECT * FROM refs_flag JOIN keys_flag USING (k) WHERE flag=1 AND bucket=2
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~4,000 rows.*
+
+query I
+SELECT count(*) FROM keys_flag JOIN refs_flag USING (k) WHERE flag=1 AND bucket=2
+----
+4000
+
+# Grouping narrows the current domain, while its source still spans the complete key range.
+statement ok
+COPY (SELECT (i%100)*101 k FROM range(50000) t(i)) TO '{TEST_DIR}/repeated_keys.parquet'
+
+query II
+EXPLAIN SELECT * FROM dense_keys JOIN
+    (SELECT k, count(*) n FROM '{TEST_DIR}/repeated_keys.parquet' GROUP BY k) g USING (k)
+----
+physical_plan	<REGEX>:(?s).*Hash Join[^~]*~100 rows.*
+
+query II
+SELECT count(*), sum(n) FROM dense_keys JOIN
+    (SELECT k, count(*) n FROM '{TEST_DIR}/repeated_keys.parquet' GROUP BY k) g USING (k)
+----
+100	50000

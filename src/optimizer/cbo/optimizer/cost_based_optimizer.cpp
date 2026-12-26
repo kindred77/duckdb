@@ -1121,7 +1121,9 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 		const bool price_grouping = threshold || grouped_cte;
 		auto include = [&](idx_t i) {
 			auto &option = registry.GetExplorationRule(RuleId(i)).option;
-			if (price_join_layouts && option && *option == OptimizerType::COLUMN_LIFETIME) {
+			if (price_join_layouts &&
+			    ((option && *option == OptimizerType::COLUMN_LIFETIME) ||
+			     (filtered && registry.GetExplorationRule(RuleId(i)).id == cbo::TransformId::GROUPED_JOIN_LAYOUT))) {
 				return true;
 			}
 			if (targeted) {

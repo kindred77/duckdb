@@ -914,6 +914,9 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 		                             operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
 	}
 	if (join_region) {
+		if (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) {
+			return child_count == 1;
+		}
 		return (operator_type == LogicalOperatorType::LOGICAL_GET && allow_scan && !child_count) ||
 		       (operator_type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && child_count == 2);
 	}
@@ -996,10 +999,11 @@ MemoPattern MemoPattern::CreateSharedAggregatePattern() {
 	return result;
 }
 
-MemoPattern MemoPattern::CreateJoinRegionPattern() {
+MemoPattern MemoPattern::CreateJoinRegionPattern(bool filters) {
 	MemoPattern result;
 	result.group_leaf = false;
 	result.join_region = true;
+	result.allow_filters = filters;
 	result.type = LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
 	return result;
 }

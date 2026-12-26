@@ -732,6 +732,12 @@ struct NativeRuleFragment::Generation {
 	bool GenerateJoinLayout(NativeRuleContext &context) {
 		auto &plan = fragment->GetPlan();
 		auto &optimizer = context.optimizer;
+		const bool filtered = plan->children.front()->type == LogicalOperatorType::LOGICAL_FILTER;
+		if (filtered) {
+			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+			plan->children.front() = pushdown.Rewrite(std::move(plan->children.front()));
+			plan->ResolveOperatorTypes();
+		}
 		JoinOrderOptimizer order(optimizer.context);
 		plan = order.Optimize(std::move(plan));
 		plan->ResolveOperatorTypes();
@@ -742,7 +748,10 @@ struct NativeRuleFragment::Generation {
 		BuildProbeSideOptimizer sides(optimizer.context, *plan);
 		sides.VisitOperator(*plan);
 		plan->ResolveOperatorTypes();
-		StatisticsPropagator statistics(optimizer, plan);
+		// Keep compression as a separate alternative on filtered inputs.
+		StatisticsPropagator statistics(optimizer, plan,
+		                                filtered ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
+		                                         : StatisticsPropagationMode::FULL);
 		statistics.PropagateStatistics(plan);
 		plan->ResolveOperatorTypes();
 		// Propagation may prove a branch empty. Only publish layouts retaining every scan.
@@ -2267,7 +2276,7 @@ static bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
 	       !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating();
 }
 
-bool MatchesGroupedJoinLayout(const LogicalOperator &op) {
+static bool MatchesJoinLayout(const LogicalOperator &op, bool filtered) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	if (aggr.groups.empty() || aggr.preserve_input_order || aggr.grouping_sets.size() > 1 ||
 	    !aggr.grouping_functions.empty()) {
@@ -2280,9 +2289,16 @@ bool MatchesGroupedJoinLayout(const LogicalOperator &op) {
 		    bound.StateExportMode() != AggregateStateExportMode::NONE) {
 			return false;
 		}
+		if (filtered && bound.Function().GetOrderDependent() != AggregateOrderDependent::NOT_ORDER_DEPENDENT) {
+			return false;
+		}
 		sensitive |= OrderSensitiveFloat(bound);
 	}
-	return sensitive;
+	return filtered ? !op.expressions.empty() : sensitive;
+}
+
+bool MatchesGroupedJoinLayout(const LogicalOperator &op) {
+	return MatchesJoinLayout(op, false);
 }
 
 static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext &context) {
@@ -2758,8 +2774,17 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	layout.option = OptimizerType::JOIN_ORDER;
 	layout.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	layout.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
-	                                                    {MemoPattern::CreateJoinRegionPattern()});
-	layout.root_predicate = MatchesGroupedJoinLayout;
+	                                                    {MemoPattern::CreateJoinRegionPattern(true)});
+	layout.original_input_predicate = [](const Memo &memo, GroupExpressionId expression) {
+		auto input = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(expression).front());
+		if (!input.IsValid()) {
+			return false;
+		}
+		auto type = memo.GetOperatorSnapshot(input).GetOperator().type;
+		return (type == LogicalOperatorType::LOGICAL_FILTER || type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
+		       MatchesJoinLayout(memo.GetOperatorSnapshot(expression).GetOperator(),
+		                         type == LogicalOperatorType::LOGICAL_FILTER);
+	};
 	layout.compatible = [](optional<cbo::TransformId> origin) {
 		return !origin;
 	};

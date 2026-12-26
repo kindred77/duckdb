@@ -2381,7 +2381,7 @@ static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left
 		auto domain = large.total_domain.distinct_count;
 		// A sparse sample can span the full range even when its distinct count is capped by its row count.
 		if (result.cardinality == rows && domain == rows && large.total_domain.source == DistinctCountSource::MIN_MAX &&
-		    small.total_domain.source == DistinctCountSource::MIN_MAX && small.total_domain.distinct_count < domain &&
+		    small.total_domain.source == DistinctCountSource::MIN_MAX && small.current_domain.distinct_count < domain &&
 		    large.base_stats && small.base_stats && !large.base_stats->CanHaveNull() &&
 		    !small.base_stats->CanHaveNull()) {
 			auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*large.base_stats);
@@ -2398,27 +2398,31 @@ static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left
 		}
 		return;
 	}
-	const bool left_filtered = left.row_retention < 1;
-	auto &keys = left_filtered ? left : right;
-	auto &probe = left_filtered ? right : left;
-	if (keys.row_retention <= 0 || keys.row_retention >= 1 || probe.row_retention != 1 ||
-	    result.cardinality != probe.cardinality) {
-		return;
-	}
 	if (!l->base_stats || !r->base_stats || l->base_stats->CanHaveNull() || r->base_stats->CanHaveNull() ||
 	    !l->total_domain.CanEstimateCoverage() || !r->total_domain.CanEstimateCoverage()) {
 		return;
 	}
-	auto &key_column = left_filtered ? *l : *r;
-	auto &probe_column = left_filtered ? *r : *l;
+	// The default equality estimate can retain the larger input even after the referencing side shrinks.
+	const bool both_filtered = left.row_retention < 1 && right.row_retention < 1;
+	const bool lookup = (left.row_retention == 1 && left.cardinality > right.cardinality &&
+	                     l->total_domain.distinct_count == left.cardinality) ||
+	                    (right.row_retention == 1 && right.cardinality > left.cardinality &&
+	                     r->total_domain.distinct_count == right.cardinality);
+	const bool left_key = both_filtered ? left.cardinality < right.cardinality : (left.row_retention < 1) != lookup;
+	auto &keys = left_key ? left : right;
+	auto &probe = left_key ? right : left;
+	auto &key_column = left_key ? *l : *r;
+	auto &probe_column = left_key ? *r : *l;
 	auto domain = key_column.total_domain.distinct_count;
 	auto probe_domain = probe_column.total_domain.distinct_count;
-	if (domain <= 0 || domain > probe_domain || probe_domain >= probe.cardinality ||
-	    keys.cardinality != domain * keys.row_retention) {
+	if (keys.row_retention <= 0 || probe.row_retention <= 0 || domain <= 0 || domain > probe_domain ||
+	    keys.cardinality != domain * keys.row_retention ||
+	    result.cardinality != (lookup ? keys.cardinality : probe.cardinality) ||
+	    (!lookup && probe_domain >= probe.cardinality)) {
 		return;
 	}
-	if (domain < probe_domain) {
-		// Use a wider denominator only when both estimates span their full integer ranges.
+	if (lookup || both_filtered || domain < probe_domain) {
+		// Require complete integer ranges before applying coverage to an already filtered probe.
 		auto &key_stats = *key_column.base_stats;
 		auto &probe_stats = *probe_column.base_stats;
 		auto key_range = RelationStatisticsHelper::NumericStatsDistinctCount(key_stats);

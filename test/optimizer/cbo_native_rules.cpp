@@ -8353,8 +8353,10 @@ void RegisterAggregateOutputContextRules(NativeRuleRegistry &registry) {
 
 TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled passes",
           "[cbo][cbo_native_rules][cbo_grouped_join_layout]") {
-	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"));
-	CAPTURE(disabled);
+	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"),
+	                               string("filter_pushdown"));
+	const auto filtered = GENERATE(false, true);
+	CAPTURE(disabled, filtered);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i%5 k, i%3 j, i::DOUBLE v FROM range(30) t(i);"
@@ -8363,7 +8365,9 @@ TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
+	parser.ParseQuery(filtered
+	                      ? "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g"
+	                      : "SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
@@ -8397,7 +8401,11 @@ TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled
 		REQUIRE(result->RowCount() == 2);
 		for (idx_t row = 0; row < 2; row++) {
 			auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
-			CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+			if (filtered) {
+				CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
+			} else {
+				CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+			}
 		}
 	} else {
 		CHECK(search.GetCandidateRecords().empty());

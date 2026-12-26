@@ -12,13 +12,14 @@ class Optimizer;
 class MemoPattern {
 public:
 	optional<LogicalOperatorType> ExactRoot() const {
-		if (group_leaf || projected_join || type == LogicalOperatorType::LOGICAL_INVALID) {
+		if (group_leaf || projected_join || (join_region && allow_filters) ||
+		    type == LogicalOperatorType::LOGICAL_INVALID) {
 			return nullopt;
 		}
 		return type;
 	}
 	static MemoPattern CreateGroupPattern();
-	static MemoPattern CreateJoinRegionPattern();
+	static MemoPattern CreateJoinRegionPattern(bool filters = false);
 	static MemoPattern CreateSharedAggregatePattern();
 	static bool MatchesSharedJoin(const LogicalOperator &op, idx_t child_count);
 	static bool MatchesSharedRoot(const Memo &memo, GroupExpressionId expression);
