@@ -368,7 +368,7 @@ const vector<ColumnBinding> &Memo::GetCachedOutputBindings(GroupId group) const 
 	auto &entry = *groups[canonical.index];
 	if (entry.cache_epoch != entry.logical_properties_version) {
 		idx_t remaining = maximum_nodes;
-		ExtractGroupPlan(canonical, 0, remaining);
+		ExtractGroupPlan(canonical, 0, remaining, true);
 	}
 	return entry.cached_bindings;
 }
@@ -2417,11 +2417,15 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 	       GetNormalizedOutputBindings(left) == GetNormalizedOutputBindings(right);
 }
 
-unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const {
+unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining,
+                                                   bool layout_only) const {
 	group = ResolveGroup(group);
 	vector<idx_t> slots;
-	auto node = ExtractExpressionPlan(GetRepresentativeExpression(group), depth, remaining, slots);
+	auto node = ExtractExpressionPlan(GetRepresentativeExpression(group), depth, remaining, slots, layout_only);
 	auto &entry = *groups[group.index];
+	if (layout_only && entry.cache_epoch == entry.logical_properties_version) {
+		return node;
+	}
 	entry.cached_bindings = node->GetColumnBindings();
 	entry.cached_types = node->types;
 	entry.cached_slots = std::move(slots);
@@ -2430,7 +2434,8 @@ unique_ptr<LogicalOperator> Memo::ExtractGroupPlan(GroupId group, idx_t depth, i
 }
 
 unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &expression, idx_t depth,
-                                                        idx_t &remaining, vector<idx_t> &slots) const {
+                                                        idx_t &remaining, vector<idx_t> &slots,
+                                                        bool layout_only) const {
 	CheckDepthLimit(depth);
 	if (ContainsCircularDependencies(expression)) {
 		throw InvalidInputException("Cannot materialize a circular Memo expression");
@@ -2441,7 +2446,17 @@ unique_ptr<LogicalOperator> Memo::ExtractExpressionPlan(const GroupExpression &e
 	remaining--;
 	vector<unique_ptr<LogicalOperator>> children;
 	for (auto child : expression.children) {
-		children.push_back(ExtractGroupPlan(child, depth + 1, remaining));
+		children.push_back(ExtractGroupPlan(child, depth + 1, remaining, layout_only));
+	}
+	// During layout refresh, reuse current outputs after checking the entire representative tree.
+	if (layout_only) {
+		const auto &entry = *groups[ResolveGroup(expression.group).index];
+		if (entry.cache_epoch == entry.logical_properties_version) {
+			slots = entry.cached_slots;
+			auto layout = make_uniq<LogicalEmptyResult>(entry.cached_types, entry.cached_bindings);
+			layout->ResolveOperatorTypesFromChildren();
+			return std::move(layout);
+		}
 	}
 	auto node = CopyOperatorWithRemappedInputs(expression);
 	column_binding_map_t<ColumnBinding> replacement;

@@ -380,9 +380,10 @@ private:
 	// Borrow only until the next plan extraction or Memo mutation.
 	const vector<ColumnBinding> &GetCachedOutputBindings(GroupId group) const;
 	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
-	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining) const;
+	unique_ptr<LogicalOperator> ExtractGroupPlan(GroupId group, idx_t depth, idx_t &remaining,
+	                                             bool layout_only = false) const;
 	unique_ptr<LogicalOperator> ExtractExpressionPlan(const GroupExpression &expression, idx_t depth, idx_t &remaining,
-	                                                  vector<idx_t> &slots) const;
+	                                                  vector<idx_t> &slots, bool layout_only = false) const;
 	void RemapInputBindings(const GroupExpression &expression, LogicalOperator &node) const;
 	const GroupExpression &GetRepresentativeExpression(GroupId group) const;
 	void PrepareLogicalPlan(LogicalOperator &root) const;

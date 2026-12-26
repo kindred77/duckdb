@@ -1260,6 +1260,26 @@ TEST_CASE("CBO Memo copies scan bind data without serialization or mutable shari
 	REQUIRE(memo.InsertLogicalPlan(MemoScan(6)) != group);
 }
 
+TEST_CASE("Memo refreshes merged output bindings without copying an unchanged scan", "[cbo][cbo_output_layout]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto replacement = memo.InsertLogicalPlan(MemoConstant(1, 42));
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(MemoConstant(2, 42), MemoScan(5)));
+	auto first = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root))[0];
+	memo.MergeGroups(replacement, first);
+	auto &copies = profile.counters[static_cast<idx_t>(MemoProfileKind::REMAP)].calls;
+	auto before = copies;
+	auto bindings = memo.GetOutputBindings(root);
+	REQUIRE(bindings.size() == 2);
+	CHECK(bindings[0] == ColumnBinding(TableIndex(1), ProjectionIndex(0)));
+	CHECK(bindings[1] == ColumnBinding(TableIndex(5), ProjectionIndex(0)));
+	CHECK(copies - before <= 1);
+	auto plan = memo.CopyRepresentativePlan(root);
+	CHECK(plan->GetColumnBindings() == bindings);
+	REQUIRE(plan->children.size() == 2);
+	CHECK(plan->children[1]->type == LogicalOperatorType::LOGICAL_GET);
+}
+
 TEST_CASE("CBO Memo preserves repeated filter outputs", "[cbo]") {
 	Memo memo;
 	auto filter = make_uniq<LogicalFilter>();
