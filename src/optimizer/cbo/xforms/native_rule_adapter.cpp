@@ -1496,6 +1496,12 @@ struct NativeBindingCursor::State {
 				return true;
 			}
 		}
+		const auto origin = this->pattern.input_origin;
+		if (frame.parent && origin != MemoPattern::InputOrigin::ANY &&
+		    (origin == MemoPattern::InputOrigin::ORIGINAL || type != LogicalOperatorType::LOGICAL_GET) &&
+		    memo.GetExpressionOrigin(expression)) {
+			return false;
+		}
 		frame.expression = expression;
 		return true;
 	}

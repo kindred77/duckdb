@@ -152,6 +152,93 @@ NativeRuleDefinition RegistryConstantRule(string name, idx_t table = 2) {
 }
 } // namespace
 
+TEST_CASE("CBO binding patterns distinguish original inputs from reusable boundaries", "[cbo][cbo_binding_origin]") {
+	const bool layout = GENERATE(false, true);
+	const bool opaque = !layout && GENERATE(false, true);
+	CAPTURE(layout, opaque);
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 100000);
+	auto copies = make_shared_ptr<idx_t>(0);
+	auto aggregate = [](idx_t table, unique_ptr<LogicalOperator> child) {
+		auto op =
+		    make_uniq<LogicalAggregate>(TableIndex(table), TableIndex(table + 1), vector<unique_ptr<Expression>> {});
+		op->groups.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		op->children.push_back(std::move(child));
+		op->ResolveOperatorTypes();
+		return unique_ptr<LogicalOperator>(std::move(op));
+	};
+	auto boundary = [&](idx_t table) {
+		return opaque ? aggregate(table, RuleScan(1, copies)) : RuleScan(table, copies);
+	};
+	auto project = [&](idx_t table) {
+		auto op = RuleConstant(table, 42);
+		op->children[0] = boundary(2);
+		op->ResolveOperatorTypes();
+		return op;
+	};
+	auto join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	join->children.push_back(layout ? boundary(2) : project(4));
+	join->children.push_back(RuleScan(5, copies));
+	join->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(layout ? aggregate(6, std::move(join)) : std::move(join));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	auto child = [&](GroupExpressionId id) {
+		return memo.GetRepresentativeExpressionId(memo.GetChildGroups(id).front());
+	};
+	auto left = child(head);
+	auto input = child(left);
+	auto add = [&](GroupExpressionId source, unique_ptr<LogicalOperator> op) {
+		auto group = memo.GetExpressionGroup(source);
+		ExpressionOrigin origin {RuleId(0), source};
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(op)).snapshot;
+		if (snapshot->GetOperator().type == LogicalOperatorType::LOGICAL_GET) {
+			NativeCandidatePlan candidate;
+			candidate.AddScanExpression(std::move(snapshot), source);
+			REQUIRE(memo.InsertEquivalentPlan(group, std::move(candidate), {}, {}, {}, origin));
+		} else {
+			memo.InsertEquivalentExpression(group, std::move(snapshot), memo.GetChildGroups(source), {}, origin);
+		}
+		REQUIRE(memo.GetLogicalGroupExpressions(group).size() == 2);
+	};
+	add(input, opaque ? boundary(8) : memo.GetOperatorSnapshot(input).CopyOperatorWithoutChildren());
+	if (!layout) {
+		add(left, project(10));
+	}
+	NativeRuleRegistry registry;
+	RegisterNativeJoinRules(registry);
+	RegisterNativeAggregateRules(registry);
+	auto count = [&](const string &name, GroupExpressionId root_expression) {
+		idx_t matches = 0;
+		for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+			if (registry.GetRuleName(RuleId(i)) != name) {
+				continue;
+			}
+			auto &pattern = registry.GetExplorationRule(RuleId(i)).pattern;
+			auto result = NativeRuleAdapter::EnumerateBindings(
+			    memo, root_expression, pattern, budget, [&](const MemoBinding &binding) {
+				    if (root_expression == head) {
+					    CHECK(binding.children.front().expression == left);
+				    }
+				    if (!layout) {
+					    CHECK(binding.children.front().children.front().expression.IsValid() == !opaque);
+				    }
+				    matches++;
+				    return true;
+			    });
+			REQUIRE(result == MemoMatchResult::COMPLETED);
+		}
+		return matches;
+	};
+	if (layout) {
+		CHECK(count("native_join_graph_alternatives", left) == 2);
+		CHECK(count("grouped_join_layout", head) == 1);
+	} else {
+		CHECK(count("lift_left_projection", head) == 2);
+	}
+}
+
 TEST_CASE("CBO transform statistics follow promise and release private references on every exit",
           "[cbo][cbo_transform_statistics]") {
 	enum class Exit : uint8_t { NORMAL, REJECT, NO_DEMAND, ERROR, LIMIT, PAUSE, CANCEL };

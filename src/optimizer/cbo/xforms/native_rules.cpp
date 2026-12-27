@@ -2458,8 +2458,7 @@ struct JoinLayoutCheck {
 		while (!pending.empty()) {
 			auto &current = pending.back().get();
 			if (!entered) {
-				if (!step() || !current.expression.IsValid() || ++nodes > 16 ||
-				    context.memo.GetExpressionOrigin(current.expression)) {
+				if (!step() || !current.expression.IsValid() || ++nodes > 16) {
 					return false;
 				}
 				entered = true;
@@ -2946,7 +2945,11 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	layout.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	layout.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                    {MemoPattern::CreateJoinRegionPattern(true)});
+	layout.pattern.input_origin = MemoPattern::InputOrigin::ORIGINAL;
 	layout.original_input_predicate = [](const Memo &memo, GroupExpressionId expression) {
+		if (memo.GetExpressionOrigin(expression)) {
+			return false;
+		}
 		auto input = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(expression).front());
 		if (!input.IsValid()) {
 			return false;
@@ -2955,9 +2958,6 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return (type == LogicalOperatorType::LOGICAL_FILTER || type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) &&
 		       MatchesJoinLayout(memo.GetOperatorSnapshot(expression).GetOperator(),
 		                         type == LogicalOperatorType::LOGICAL_FILTER);
-	};
-	layout.compatible = [](optional<cbo::TransformId> origin) {
-		return !origin;
 	};
 	layout.legal = CanGenerateJoinLayout;
 	layout.generate = CreateFragmentGenerator(nullptr, 64, 64, layout.option);

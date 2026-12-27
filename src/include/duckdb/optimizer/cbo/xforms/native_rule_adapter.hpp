@@ -11,6 +11,10 @@ class Optimizer;
 
 class MemoPattern {
 public:
+	//! The root pattern restricts concrete descendants. Opaque groups do not select a member.
+	enum class InputOrigin : uint8_t { ANY, ORIGINAL, ORIGINAL_OR_SCAN };
+	InputOrigin input_origin = InputOrigin::ANY;
+
 	optional<LogicalOperatorType> ExactRoot() const {
 		if (group_leaf || projected_join || (join_region && allow_filters) ||
 		    type == LogicalOperatorType::LOGICAL_INVALID) {
