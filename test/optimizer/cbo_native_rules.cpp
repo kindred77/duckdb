@@ -11236,6 +11236,14 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
+	if (shape == 0 && !verify && GENERATE(false, true)) {
+		// Pushdown can separate the output map from the predicates it used to accompany.
+		auto projection = make_uniq<LogicalFilter>();
+		projection->projection_map.emplace_back(0);
+		projection->children.push_back(std::move(planner.plan->children[0]));
+		planner.plan->children[0] = std::move(projection);
+		planner.plan->ResolveOperatorTypes();
+	}
 	Optimizer optimizer(*planner.binder, *con.context);
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
@@ -11276,6 +11284,7 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 		REQUIRE(join.left_projection_map.size() == 1);
 	} else {
 		auto &filter = input.Cast<LogicalFilter>();
+		CHECK_FALSE(filter.expressions.empty());
 		CHECK(filter.project_none == (shape == 1));
 		CHECK(filter.projection_map.size() == (shape == 1 ? 0 : 1));
 	}

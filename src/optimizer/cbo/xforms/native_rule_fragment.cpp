@@ -1091,6 +1091,12 @@ NativeCandidateInput NativeRuleFragment::CaptureNode(unique_ptr<LogicalOperator>
 			throw InternalException("Native pass left an empty fragment child");
 		}
 	}
+	// Column pruning may leave a projection-only filter with no remaining map.
+	if (depth && type == LogicalOperatorType::LOGICAL_FILTER && node->children.size() == 1 &&
+	    node->expressions.empty() && !node->HasProjectionMap() && partition_nodes.empty() &&
+	    !propagate_partition_to_scan) {
+		return CaptureNode(std::move(node->children.front()), candidate, depth + 1, nodes, generated_ctes);
+	}
 	TableIndex cte_index;
 	vector<LogicalType> cte_types;
 	if (type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {

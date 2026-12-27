@@ -417,7 +417,7 @@ struct ColumnLifetimeLayout {
 	idx_t references = 0;
 	bool references_counted = false;
 	unique_ptr<ColumnLifetimeBuild> build;
-	CandidateExpressionId built;
+	NativeCandidateInput built;
 	optional_ptr<const vector<LogicalType>> built_types;
 
 	const vector<ColumnBinding> &Outputs() const {
@@ -476,7 +476,7 @@ public:
 				verify(root.binding, context, emit);
 				return true;
 			}
-			if (!root.built.IsValid()) {
+			if (!root.built_types) {
 				Build(root);
 				candidate.InheritRootPartitionEstimate(memo, root.binding.expression);
 				output_mapping.resize(root.positions.size());
@@ -577,7 +577,7 @@ private:
 				auto group = child.op ? memo.GetExpressionGroup(child.binding.expression) : child.binding.group;
 				state.inputs.push_back(NativeCandidateInput::ExistingGroup(group));
 			} else {
-				if (!child.built.IsValid()) {
+				if (!child.built_types) {
 					Build(child);
 				}
 				if (child.built_types->size() != outputs.size()) {
@@ -588,10 +588,17 @@ private:
 					types.push_back(child.built_types->at(bindings.size()));
 					bindings.push_back(outputs[bindings.size()]);
 				}
-				state.inputs.push_back(NativeCandidateInput::NewExpression(child.built));
+				state.inputs.push_back(child.built);
 			}
 			state.verified = 0;
 			state.opaque_layout = nullopt;
+		}
+		// The child already projects every requested slot. Keep its verified input layout across pauses.
+		if (layout.op->type == LogicalOperatorType::LOGICAL_FILTER && layout.op->expressions.empty() &&
+		    !layout.projection.project_none && layout.projection.maps[0].empty()) {
+			layout.built = state.inputs.front();
+			layout.built_types = state.types.front();
+			return;
 		}
 		// Charge the references counted during analysis before mutating the private copy.
 		while (!layout.replacements.empty() && state.remaps < layout.references) {
@@ -622,7 +629,8 @@ private:
 		auto snapshot = NativeOperatorSnapshot::CaptureColumnLifetimeOperator(
 		    std::move(node), layout.Outputs(), std::move(state.bindings), std::move(state.types));
 		layout.built_types = snapshot->GetOperator().types;
-		layout.built = candidate.AddExpression(std::move(snapshot), std::move(state.inputs));
+		layout.built =
+		    NativeCandidateInput::NewExpression(candidate.AddExpression(std::move(snapshot), std::move(state.inputs)));
 		layout.build.reset();
 	}
 
