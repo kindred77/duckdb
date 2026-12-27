@@ -3227,6 +3227,9 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 		memo.MergeGroups(children[1], memo.InsertLogicalPlan(RuleConstant(2 * i + 2, 9)));
 	}
 	auto probe = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(RuleConstant(101, 7)));
+	auto sibling = product(102);
+	sibling->ResolveOperatorTypes();
+	auto sibling_id = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(sibling)));
 	NativeRuleRegistry registry;
 	auto observer = RegistryConstantRule("interleaved_probe");
 	observer.dependency = NativeRuleDependency::BINDING_LAYOUTS;
@@ -3246,10 +3249,15 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.binding_limit = width * width;
 	rule.promise = [&](GroupExpressionId expression, NativeRuleContext &) {
-		return expression == source;
+		return expression == source || expression == sibling_id;
 	};
 	idx_t calls = 0;
-	rule.legal = [&](const MemoBinding &, NativeRuleContext &) {
+	idx_t sibling_calls = 0;
+	rule.legal = [&](const MemoBinding &binding, NativeRuleContext &) {
+		if (binding.expression == sibling_id) {
+			sibling_calls++;
+			return false;
+		}
 		return ++calls == width * width;
 	};
 	rule.generate = [&](const MemoBinding &, NativeRuleContext &context, NativeCandidateEmitter &emit) {
@@ -3280,11 +3288,17 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 	}
 	{
 		SearchBudget::WorkScope stage(budget, partial ? 16 : 2000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-		REQUIRE(search.ApplyRule(probe, probe_id) ==
+		REQUIRE(search.ApplyRule(probe, probe_id) == NativeRuleResult::COMPLETED);
+	}
+	{
+		SearchBudget::WorkScope stage(budget, partial ? 16 : 2000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(sibling_id, id) ==
 		        (partial ? NativeRuleResult::BUDGET_EXHAUSTED : NativeRuleResult::COMPLETED));
 	}
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(search.ApplyRule(probe, probe_id) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.ApplyRule(sibling_id, id) == NativeRuleResult::COMPLETED);
+	CHECK(sibling_calls == 1);
 	REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::BINDING_LIMIT);
 	CHECK(calls == width * width);
 	CHECK(search.GetCandidateRecords().size() == 1);
@@ -4159,21 +4173,23 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 	auto probe = memo.InsertLogicalPlan(RuleConstant(1, 42));
 	entries.emplace_back(memo.GetRepresentativeExpressionId(probe), small);
 	if (wide) {
-		vector<unique_ptr<LogicalOperator>> children;
-		vector<MemoPattern> patterns;
-		for (idx_t i = 0; i < width; i++) {
-			children.push_back(RuleConstant(10 + i, NumericCast<int32_t>(i)));
-			patterns.push_back(MemoPattern::CreateGroupPattern());
-		}
-		auto plan = make_uniq<LogicalSetOperation>(TableIndex(100), 1, std::move(children),
-		                                           LogicalOperatorType::LOGICAL_UNION, true);
-		plan->ResolveOperatorTypes();
-		auto root = memo.InsertLogicalPlan(std::move(plan));
 		auto wide_rule = RegistryConstantRule("resumable_history_union");
 		wide_rule.dependency = NativeRuleDependency::BINDING_REGION;
-		wide_rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_UNION, std::move(patterns));
+		wide_rule.pattern = MemoPattern::CreateVariadicPattern(LogicalOperatorType::LOGICAL_UNION,
+		                                                       {MemoPattern::CreateGroupPattern()}, 0, 2);
 		wide_rule.legal = observe;
-		entries.emplace_back(memo.GetRepresentativeExpressionId(root), registry.RegisterRule(std::move(wide_rule)));
+		const auto union_rule = registry.RegisterRule(std::move(wide_rule));
+		for (auto count : {idx_t(2), width}) {
+			vector<unique_ptr<LogicalOperator>> children;
+			for (idx_t i = 0; i < count; i++) {
+				children.push_back(RuleConstant(10 + i, NumericCast<int32_t>(i)));
+			}
+			auto plan = make_uniq<LogicalSetOperation>(TableIndex(100 + count), 1, std::move(children),
+			                                           LogicalOperatorType::LOGICAL_UNION, true);
+			plan->ResolveOperatorTypes();
+			auto root = memo.InsertLogicalPlan(std::move(plan));
+			entries.emplace_back(memo.GetRepresentativeExpressionId(root), union_rule);
+		}
 	} else {
 		for (idx_t i = 0; i < width; i++) {
 			auto group = memo.InsertLogicalPlan(RuleConstant(10 + i, NumericCast<int32_t>(i)));
@@ -4223,12 +4239,18 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		REQUIRE(added.expression != source);
 	}
 	merge(first);
+	if (wide) {
+		// A small rule must not pay for another rule's invalidated union bindings.
+		SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(entries.front().first, small) == NativeRuleResult::COMPLETED);
+	}
+	const auto &probe_entry = entries[wide ? 1 : 0];
 	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
 	for (idx_t i = 0; i < 64 && result == NativeRuleResult::BUDGET_EXHAUSTED; i++) {
 		{
 			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			result = search.ApplyRule(entries.front().first, small);
+			result = search.ApplyRule(probe_entry.first, probe_entry.second);
 			if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
 				REQUIRE(scope.IsSearchStopped());
 				stops++;

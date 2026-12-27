@@ -561,19 +561,19 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 	return true;
 }
 
-bool NativeRuleSearch::NormalizeGeneratedBindings() {
+bool NativeRuleSearch::NormalizeGeneratedBindings(RuleBindings &bindings) {
 	const auto version = memo.GetNormalizationVersion();
-	if (normalized_history_version == version) {
+	if (bindings.version == version) {
 		return true;
 	}
 	const auto revision = memo.GetRevision();
-	if (!binding_normalization || binding_normalization->version != version ||
-	    binding_normalization->revision != revision) {
-		binding_normalization.emplace(version, revision, generated_bindings.cbegin());
+	auto &pending = bindings.normalization;
+	if (!pending || pending->version != version || pending->revision != revision) {
+		pending = make_uniq<BindingNormalization>(version, revision, bindings.entries.cbegin());
 	}
-	auto &progress = *binding_normalization;
+	auto &progress = *pending;
 	try {
-		for (; progress.next != generated_bindings.cend(); ++progress.next) {
+		for (; progress.next != bindings.entries.cend(); ++progress.next) {
 			auto &binding = *progress.next;
 			auto &entry = *binding.history;
 			if (!progress.history) {
@@ -605,12 +605,12 @@ bool NativeRuleSearch::NormalizeGeneratedBindings() {
 			progress.history.reset();
 		}
 	} catch (...) {
-		binding_normalization.reset();
+		pending.reset();
 		throw;
 	}
-	generated_bindings.swap(progress.normalized);
-	binding_normalization.reset();
-	normalized_history_version = version;
+	bindings.entries.swap(progress.normalized);
+	pending.reset();
+	bindings.version = version;
 	return true;
 }
 
@@ -856,7 +856,9 @@ bool NativeRuleSearch::BuildFilterPropertiesKey(const MemoBinding &binding, cons
 }
 
 void NativeRuleSearch::ResetApplications() noexcept {
-	binding_normalization.reset();
+	for (auto &entry : generated_bindings) {
+		entry.second.normalization.reset();
+	}
 	completed_applications.clear();
 	application_revision++;
 	application_scope++;
@@ -1294,7 +1296,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					binding_key.history->Append(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
-				if (!NormalizeGeneratedBindings() || !BuildBindingKey(rule, binding_key)) {
+				auto &bindings = generated_bindings[rule_id.index];
+				if (!NormalizeGeneratedBindings(bindings) || !BuildBindingKey(rule, binding_key)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS && !binding_key.inputs.empty() &&
@@ -1306,7 +1309,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return false;
 				}
 				frozen = FreezeBinding(binding_key.history);
-				if (generated_bindings.find(*frozen) != generated_bindings.end()) {
+				if (bindings.entries.count(*frozen)) {
 					binding_key.Reset();
 					return true;
 				}
@@ -1548,10 +1551,11 @@ bool NativeRuleSearch::PublishCandidates(ApplicationProgress &progress) {
 			return false;
 		}
 		// A suspended normalization borrows iterators from this set.
-		binding_normalization.reset();
+		auto &bindings = generated_bindings.at(progress.rule.index);
+		bindings.normalization.reset();
 		const auto end = next + MinValue<idx_t>(history_batch_size, progress.completed_bindings.size() - next);
 		for (; next < end; next++) {
-			generated_bindings.insert(std::move(progress.completed_bindings[next]));
+			bindings.entries.insert(std::move(progress.completed_bindings[next]));
 		}
 	}
 	return true;

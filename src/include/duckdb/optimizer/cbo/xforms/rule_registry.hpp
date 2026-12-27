@@ -425,6 +425,11 @@ private:
 		GroupId opaque_input;
 		idx_t next_statistics = 0;
 	};
+	struct RuleBindings {
+		BindingHistories entries;
+		unique_ptr<BindingNormalization> normalization;
+		idx_t version = DConstants::INVALID_INDEX;
+	};
 	struct BindingKeyProgress {
 		BindingNodeProgress node;
 		shared_ptr<BindingHistory> history;
@@ -465,7 +470,7 @@ private:
 	bool AppendBindingNode(GroupId group, GroupExpressionId expression, idx_t arity, BindingHistory &history,
 	                       BindingNodeProgress &node);
 	FrozenBinding FreezeBinding(shared_ptr<const BindingHistory> history) const;
-	bool NormalizeGeneratedBindings();
+	bool NormalizeGeneratedBindings(RuleBindings &bindings);
 	optional<GroupId> NormalizeOpaqueInput(GroupId group, const BindingHistory &entry, BindingNormalization &progress);
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
 	bool BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress);
@@ -512,9 +517,7 @@ private:
 	unique_ptr<NativeStatisticsProvider> owned_statistics;
 	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
-	BindingHistories generated_bindings;
-	optional<BindingNormalization> binding_normalization;
-	idx_t normalized_history_version = DConstants::INVALID_INDEX;
+	unordered_map<idx_t, RuleBindings> generated_bindings;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;
 	idx_t application_scope = 0;
