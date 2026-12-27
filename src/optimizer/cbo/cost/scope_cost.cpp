@@ -114,7 +114,7 @@ private:
 	CTEOrderProgress cursor;
 };
 struct CTEDeliveryProgress {
-	using Mode = PipelineBroadcastExchangeConsumerMode;
+	enum class Mode : uint8_t { SCHEDULED, BUFFERED, DIRECT, SERIALIZED };
 	struct Branch {
 		reference<const CostContext> node;
 		Mode mode;
@@ -145,7 +145,7 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 	using Mode = CTEDeliveryProgress::Mode;
 	const auto &memo = metadata.memo;
 	if (!cursor.started) {
-		cursor.pending.push_back({*owner.children[1], Mode::UNRESOLVED, false});
+		cursor.pending.push_back({*owner.children[1], Mode::SCHEDULED, false});
 		cursor.started = true;
 	}
 	while (!cursor.pending.empty()) {
@@ -169,7 +169,8 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 		}
 		const auto flow = physical.op->ExchangeInput();
 		const bool aggregate = flow == ExchangeFlow::GROUPED || flow == ExchangeFlow::REDUCTION;
-		if (aggregate || (mode == Mode::DIRECT && flow == ExchangeFlow::FORWARD)) {
+		const bool external = mode == Mode::DIRECT || mode == Mode::SERIALIZED;
+		if (aggregate || (external && flow == ExchangeFlow::FORWARD)) {
 			// Both explicit projections and the projection extracted below an aggregate must be parallel.
 			const auto &snapshot = memo.GetOperatorSnapshot(node.expression);
 			if (snapshot.GetScalarProperties([&]() { work.Step(); }).requires_ordered_execution) {
@@ -202,7 +203,12 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 				return {};
 			}
 			auto &consumers = cursor.consumers;
-			if (mode == Mode::DIRECT) {
+			if (mode == Mode::SERIALIZED) {
+				if (waits_for_build) {
+					return {};
+				}
+				consumers.unresolved++;
+			} else if (mode == Mode::DIRECT) {
 				consumers.direct++;
 				cursor.grouped_readers += idx_t(grouped_input);
 			} else if (mode == Mode::BUFFERED) {
@@ -231,13 +237,13 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 			// A blocking sort consumes its entire input and does not accept direct external pushes.
 			if (node.input.operation == CostOperation::SORT) {
 				cursor.blocking_sort = true;
-				mode = Mode::UNRESOLVED;
+				mode = Mode::SCHEDULED;
 				prefix = 0;
 			}
 			break;
 		case ExchangeFlow::PREFIX: {
 			const auto &limit = memo.GetOperatorSnapshot(node.expression).GetOperator().Cast<LogicalLimit>();
-			if (mode != Mode::UNRESOLVED || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
+			if (mode == Mode::BUFFERED || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
 			    !limit.limit_val.GetConstantValue() ||
 			    (limit.offset_val.Type() != LimitNodeType::UNSET &&
 			     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
@@ -251,16 +257,16 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 			break;
 		}
 		case ExchangeFlow::NESTED:
-			if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
+			if (mode == Mode::BUFFERED || node.children.size() != 2) {
 				return {};
 			}
 			// The nested producer starts its own pipeline. Only its body inherits the parent build dependency.
 			cursor.pending.push_back(
 			    {*node.children[1], mode, waits_for_build, 0, 0, cursor.cte_references, *node.children[0]});
-			cursor.pending.push_back({*node.children[0], Mode::UNRESOLVED, false});
+			cursor.pending.push_back({*node.children[0], Mode::SCHEDULED, false});
 			continue;
 		case ExchangeFlow::FANOUT:
-			if (mode != Mode::UNRESOLVED || node.children.size() < 2) {
+			if (mode != Mode::SCHEDULED || node.children.size() < 2) {
 				return {};
 			}
 			// Union siblings inherit the same dependency. Keep wide fanouts interruptible.
@@ -271,14 +277,17 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 			}
 			cursor.pending.push_back({*node.children[next], mode, waits_for_build});
 			continue;
-		case ExchangeFlow::BUILD_FIRST:
-			if (mode != Mode::UNRESOLVED || node.children.size() != 2) {
+		case ExchangeFlow::BUILD_FIRST: {
+			if (mode == Mode::BUFFERED || node.children.size() != 2) {
 				return {};
 			}
-			// Visit the build first to distinguish independent inputs from possible exchange dependencies.
-			cursor.pending.push_back({*node.children[0], mode, waits_for_build, 0, 0, cursor.cte_references});
-			cursor.pending.push_back({*node.children[1], mode, false});
+			// Hash builds accept external input. A probe also needs a compatible downstream sink.
+			const auto build = node.input.operation == CostOperation::HASH_JOIN ? Mode::SERIALIZED : Mode::SCHEDULED;
+			const auto probe = external ? build : Mode::SCHEDULED;
+			cursor.pending.push_back({*node.children[0], probe, waits_for_build, 0, 0, cursor.cte_references});
+			cursor.pending.push_back({*node.children[1], build, false});
 			continue;
+		}
 		case ExchangeFlow::FORWARD:
 			break;
 		case ExchangeFlow::FILTER:
@@ -297,9 +306,21 @@ PipelineBroadcastExchangeConsumerSummary EstimateCTEDelivery(CostMetadata &metad
 		cursor.pending.back().grouped_input = flow == ExchangeFlow::GROUPED;
 	}
 	auto consumers = cursor.consumers;
+	const auto readers = consumers.materialized + consumers.ExchangeConsumerCount() + consumers.unresolved;
 	// Multiple readers behind blocking sorts need the complete pipeline dependency graph.
-	if (cursor.blocking_sort && consumers.materialized + consumers.ExchangeConsumerCount() != 1) {
+	if (cursor.blocking_sort && readers != 1) {
 		return {};
+	}
+	if (consumers.unresolved) {
+		// Only competing streams need a runtime fanout decision.
+		if (readers == 1) {
+			consumers.direct++;
+		} else if (consumers.materialized) {
+			consumers.materialized += consumers.unresolved;
+		} else {
+			return {};
+		}
+		consumers.unresolved = 0;
 	}
 	// PhysicalCTE buffers a sole reader even without a stopping limit.
 	if (cursor.exhaustive_reader && consumers.materialized == 1 && !consumers.ExchangeConsumerCount()) {

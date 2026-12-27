@@ -8801,6 +8801,69 @@ TEST_CASE("CBO prices only the available build reader of a serial buffered CTE c
 	CHECK(plan.delivery_writes == double((copied + CTELifecycleSource::ROWS) * sizeof(int64_t)));
 }
 
+TEST_CASE("CBO prices CTE delivery through join sinks and probe pipelines",
+          "[cbo][cbo_plan_selection][cbo_cte_join_sink]") {
+	const auto threads = GENERATE(1, 2);
+	const bool equality = GENERATE(false, true);
+	const bool build = GENERATE(false, true);
+	const bool reduce = GENERATE(false, true);
+	CAPTURE(threads, equality, build, reduce);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+	const string source = "WITH q AS MATERIALIZED (SELECT i FROM range(512) t(i)) SELECT ";
+	const auto sql = source + (reduce ? "count(*)" : "i") +
+	                 (build ? " FROM range(32) t(k) JOIN q" : " FROM q JOIN range(32) t(k)") +
+	                 (equality ? " ON k=i" : " ON k<>i");
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(SelectedPhysicalCount(cte, equality ? PhysicalOperatorType::HASH_JOIN
+	                                            : PhysicalOperatorType::NESTED_LOOP_JOIN) == 1);
+	const bool direct = equality && (build || reduce);
+	const idx_t matches = equality ? 32 : 32 * 511;
+	for (idx_t run = 0; run < 2; run++) {
+		auto result = plan.prepared->Execute();
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(result->Collection().Count() == (reduce ? 1 : matches));
+		if (reduce) {
+			CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(matches));
+		}
+		REQUIRE(cte.exchange);
+		const auto actual = cte.exchange->GetConsumerSummary();
+		CHECK(actual.direct == idx_t(direct));
+		CHECK(actual.buffered == idx_t(!direct));
+		CHECK(plan.delivery.direct == actual.direct);
+		CHECK(plan.delivery.buffered == actual.buffered);
+		CHECK(plan.delivery.materialized == actual.materialized);
+		CHECK(plan.delivery_writes == double(direct ? 0 : 512 * sizeof(int64_t)));
+		REQUIRE(plan.cost.deferred_memory);
+		CHECK(plan.cost.deferred_memory->retained_bytes > 0);
+		REQUIRE(cte.working_table);
+		CHECK(cte.working_table->Count() == 0);
+	}
+}
+
+TEST_CASE("CBO charges a shared working table when the hash probe must materialize",
+          "[cbo][cbo_plan_selection][cbo_cte_join_sink]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const string sql = "WITH q AS MATERIALIZED (SELECT i FROM range(512) t(i)) SELECT a.i FROM q a JOIN q b USING (i)";
+	auto plan = PrepareFixedCTEPlan(con, sql, 200000, false, false, CTEExecutionPolicy::ADAPTIVE);
+	auto &cte = plan.root->Cast<PhysicalCTE>();
+	REQUIRE(SelectedPhysicalCount(cte, PhysicalOperatorType::HASH_JOIN) == 1);
+	auto result = plan.prepared->Execute();
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->Collection().Count() == 512);
+	REQUIRE(cte.exchange);
+	const auto actual = cte.exchange->GetConsumerSummary();
+	REQUIRE(actual.materialized == 2);
+	CHECK(plan.delivery.materialized == actual.materialized);
+	CHECK(plan.delivery_writes == double(512 * sizeof(int64_t)));
+	REQUIRE(cte.working_table);
+	CHECK(cte.working_table->Count() == 512);
+}
+
 TEST_CASE("CBO prices available CTE readers on both sides of a comparison join",
           "[cbo][cbo_plan_selection][cbo_cte_join_readers]") {
 	const bool equality = GENERATE(false, true);
