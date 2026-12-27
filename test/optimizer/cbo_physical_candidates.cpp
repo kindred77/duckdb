@@ -1132,8 +1132,9 @@ TEST_CASE("CBO Window preparation resumes wide input requests and statistics dep
 		auto context = budget.GetConsumedWork(SearchWork::CONTEXT);
 		auto candidate = PrepareAcrossStops(provider, physical->expression, key.required, budget, allowance);
 		REQUIRE(candidate.executable);
-		// Window preparation only needs a uniqueness proof for the source request.
-		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context == (single_source ? templates_to_skip : 0));
+		// Only the source proof on a merged child walks past its physical templates.
+		CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - context ==
+		      (single_source && alias ? templates_to_skip : 0));
 		REQUIRE(candidate.pricing);
 		CHECK(candidate.properties->Derive(key.required, {}).columns == key.required.columns);
 		auto request = candidate.RequestChild(statistics, 0, key, {});
@@ -3607,37 +3608,49 @@ TEST_CASE("CBO native join source proofs account for build side propagation", "[
 	con.Rollback();
 }
 
-TEST_CASE("CBO mandatory source seeds and unique proofs account for skipped Memo templates",
+TEST_CASE("CBO mandatory source seeds and unique proofs charge only visited Memo templates",
           "[cbo][cbo_unique_sets][cbo_member_budget]") {
+	const bool merged = GENERATE(false, true);
+	CAPTURE(merged);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE member_keys(k INTEGER PRIMARY KEY)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE member_keys(k INTEGER PRIMARY KEY, v INTEGER)"));
 	con.BeginTransaction();
 	auto measure = [&](idx_t count) {
 		Memo memo;
-		auto root = BindCandidateQuery(con, memo, "SELECT k FROM member_keys");
+		auto root = BindCandidateQuery(con, memo, "SELECT k, v FROM member_keys");
 		auto origin = memo.GetRepresentativeExpressionId(root);
+		if (merged) {
+			ReverseCandidateProjection(memo, root);
+			REQUIRE(memo.ResolveGroup(root) != root);
+		}
 		AddPhysicalTemplates(memo, origin, count);
 		SearchBudget budget(*con.context, 0);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		PhysicalSearchSession provider(*con.context, memo, statistics);
 		RequiredProperties required;
-		required.columns = provider.GetOutputColumns(root, budget);
+		auto owner = memo.ResolveGroup(root);
+		required.columns = provider.GetOutputColumns(owner, budget);
 		required.native_single_source = true;
 		const auto before = budget.GetMandatoryWorkCount();
 		REQUIRE(provider.GetUniqueSets(root, budget) == vector<vector<idx_t>> {{0}});
 		const auto middle = budget.GetMandatoryWorkCount();
-		auto seeds = provider.GetSeedCandidates(root, required, {}, budget);
-		REQUIRE(seeds.size() == 1);
-		CHECK(seeds.front().expression == origin);
+		auto seeds = provider.GetSeedCandidates(owner, required, {}, budget);
+		REQUIRE(seeds.size() == (merged ? 2 : 1));
+		set<idx_t> sources;
+		for (auto &seed : seeds) {
+			sources.insert(seed.expression.index);
+		}
+		CHECK(sources.count(origin.index) == 1);
+		CHECK(sources.count(memo.GetRepresentativeExpressionId(owner).index) == 1);
 		CHECK_FALSE(budget.IsExhausted());
 		CHECK(budget.GetConsumedWork() == 0);
 		return make_pair(middle - before, budget.GetMandatoryWorkCount() - middle);
 	};
 	auto baseline = measure(0);
 	auto populated = measure(65);
-	CHECK(populated.first == baseline.first + 65);
-	CHECK(populated.second == baseline.second + 65);
+	CHECK(populated.first == baseline.first + (merged ? 65 : 0));
+	CHECK(populated.second == baseline.second + (merged ? 65 : 0));
 	con.Rollback();
 }
 
