@@ -8501,61 +8501,82 @@ TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled
 	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"),
 	                               string("filter_pushdown"));
 	const auto filtered = GENERATE(false, true);
-	CAPTURE(disabled, filtered);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i%5 k, i%3 j, i::DOUBLE v FROM range(30) t(i);"
-	                          "CREATE TABLE d AS SELECT i k, i%2 g FROM range(5) t(i);"
-	                          "CREATE TABLE e AS SELECT i j FROM range(3) t(i)"));
-	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
-	con.BeginTransaction();
-	Parser parser(*con.context);
-	parser.ParseQuery(filtered
-	                      ? "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g"
-	                      : "SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
-	Planner planner(*con.context);
-	planner.CreatePlan(std::move(parser.statements[0]));
-	planner.plan->ResolveOperatorTypes();
-	Optimizer optimizer(*planner.binder, *con.context);
-	Memo memo;
-	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
-	NativeRuleRegistry registry;
-	RegisterNativeAggregateRules(registry);
-	vector<RuleId> selected;
-	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
-		if (registry.GetRuleName(RuleId(i)) == "grouped_join_layout") {
-			selected.emplace_back(i);
-		}
-	}
-	REQUIRE(selected.size() == 1);
-	SearchBudget budget(*con.context, 100000);
-	NativeRuleSearch search(optimizer, memo, budget, registry);
-	auto &jobs = search.GetMemoSearch();
-	jobs.Prepare(0, jobs.SelectExplorationRules(selected));
-	SearchScheduler scheduler(budget);
-	jobs.ScheduleExploration(scheduler, root);
-	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
-	if (disabled.empty()) {
-		REQUIRE(search.GetCandidateRecords().size() == 1);
-		auto &record = search.GetCandidateRecords().front();
-		REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
-		auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
-		REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
-		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
-		REQUIRE_NO_FAIL(*result);
-		REQUIRE(result->RowCount() == 2);
-		for (idx_t row = 0; row < 2; row++) {
-			auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
-			if (filtered) {
-				CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
-			} else {
-				CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+	auto run = [&](idx_t allowance) {
+		CAPTURE(disabled, filtered, allowance);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i%5 k, i%3 j, i::DOUBLE v FROM range(30) t(i);"
+		                          "CREATE TABLE d AS SELECT i k, i%2 g FROM range(5) t(i);"
+		                          "CREATE TABLE e AS SELECT i j FROM range(3) t(i)"));
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(
+		    filtered ? "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g"
+		             : "SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		NativeRuleRegistry registry;
+		RegisterNativeAggregateRules(registry);
+		vector<RuleId> selected;
+		for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+			if (registry.GetRuleName(RuleId(i)) == "grouped_join_layout") {
+				selected.emplace_back(i);
 			}
 		}
-	} else {
-		CHECK(search.GetCandidateRecords().empty());
-	}
-	con.Rollback();
+		REQUIRE(selected.size() == 1);
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleSearch search(optimizer, memo, budget, registry);
+		auto &jobs = search.GetMemoSearch();
+		jobs.Prepare(0, jobs.SelectExplorationRules(selected));
+		SearchScheduler scheduler(budget);
+		jobs.ScheduleExploration(scheduler, root);
+		if (allowance) {
+			const auto revision = memo.GetRevision();
+			idx_t pauses = 0;
+			for (; pauses < 4096; pauses++) {
+				SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
+					break;
+				}
+				if (search.GetCandidateRecords().empty()) {
+					CHECK(memo.GetRevision() == revision);
+				}
+			}
+			REQUIRE(pauses < 4096);
+		} else {
+			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		}
+		if (disabled.empty()) {
+			REQUIRE(search.GetCandidateRecords().size() == 1);
+			auto &record = search.GetCandidateRecords().front();
+			REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
+			auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
+			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(result->RowCount() == 2);
+			for (idx_t row = 0; row < 2; row++) {
+				auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
+				if (filtered) {
+					CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
+				} else {
+					CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+				}
+			}
+		} else {
+			CHECK(search.GetCandidateRecords().empty());
+		}
+		con.Rollback();
+		return budget.GetConsumedWork(SearchWork::GENERATE);
+	};
+	const auto expected = run(0);
+	CHECK(run(1) == expected);
+	CHECK(run(32) == expected);
 }
 
 TEST_CASE("CBO scan pushdown resumes without publishing a partial scan", "[cbo][cbo_native_rules][cbo_scan_resume]") {

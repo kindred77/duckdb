@@ -2441,6 +2441,75 @@ bool MatchesGroupedJoinLayout(const LogicalOperator &op) {
 	return MatchesJoinLayout(op, false);
 }
 
+namespace {
+struct JoinLayoutCheck {
+	bool scalar;
+	vector<reference<const MemoBinding>> pending;
+	bool entered = false;
+	idx_t leaves = 0;
+	idx_t splits = 1;
+	idx_t nodes = 0;
+	idx_t paid = 0;
+
+	bool operator()(NativeRuleContext &context) {
+		auto step = [&]() {
+			return context.budget.TryConsumeWork(SearchWork::GENERATE);
+		};
+		while (!pending.empty()) {
+			auto &current = pending.back().get();
+			if (!entered) {
+				if (!step() || !current.expression.IsValid() || ++nodes > 16 ||
+				    context.memo.GetExpressionOrigin(current.expression)) {
+					return false;
+				}
+				entered = true;
+			}
+			auto &snapshot = context.memo.GetOperatorSnapshot(current.expression);
+			if (!snapshot.IsLocalRewriteSafe(step)) {
+				return false;
+			}
+			auto &op = snapshot.GetOperator();
+			if (op.type == LogicalOperatorType::LOGICAL_GET) {
+				if (++leaves > 8 || op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+					return false;
+				}
+				splits *= 3;
+			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				const bool allowed = scalar ? join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT
+				                            : join.join_type == JoinType::INNER;
+				if (!allowed || join.HasProjectionMap() || join.HasArbitraryConditions() ||
+				    join.conditions.size() != 1 || !join.expressions.empty()) {
+					return false;
+				}
+				auto &key = join.conditions.front();
+				if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+				    key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+				    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					return false;
+				}
+			}
+			pending.pop_back();
+			entered = false;
+			for (auto &child : current.children) {
+				pending.push_back(child);
+			}
+		}
+		// Each leaf is on the left, on the right or outside a split. Reserve the local passes before copying.
+		const auto work = splits + 4 * nodes;
+		if (scalar ? leaves != 2 : leaves < 3) {
+			return false;
+		}
+		for (; paid < work; paid++) {
+			if (!step()) {
+				return false;
+			}
+		}
+		return true;
+	}
+};
+} // namespace
+
 static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext &context) {
 	if (context.OptimizerDisabled(OptimizerType::COLUMN_LIFETIME) ||
 	    context.OptimizerDisabled(OptimizerType::BUILD_SIDE_PROBE_SIDE) ||
@@ -2448,63 +2517,17 @@ static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext 
 	    context.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) || context.GetStatistics().HasRecursiveCTE()) {
 		return false;
 	}
-	auto step = [&]() {
-		return context.budget.TryConsumeWork(SearchWork::GENERATE);
-	};
-	vector<reference<const MemoBinding>> pending {binding};
 	auto &aggregate = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalAggregate>();
 	const bool scalar = aggregate.groups.empty();
 	if (scalar && context.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION)) {
 		return false;
 	}
-	idx_t leaves = 0, splits = 1, nodes = 0;
-	while (!pending.empty()) {
-		auto &current = pending.back().get();
-		pending.pop_back();
-		if (!step() || !current.expression.IsValid() || ++nodes > 16 ||
-		    context.memo.GetExpressionOrigin(current.expression)) {
-			return false;
-		}
-		auto &snapshot = context.memo.GetOperatorSnapshot(current.expression);
-		if (!snapshot.IsLocalRewriteSafe(step)) {
-			return false;
-		}
-		auto &op = snapshot.GetOperator();
-		if (op.type == LogicalOperatorType::LOGICAL_GET) {
-			if (++leaves > 8 || op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
-				return false;
-			}
-			splits *= 3;
-		} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			auto &join = op.Cast<LogicalComparisonJoin>();
-			const bool allowed = scalar ? join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT
-			                            : join.join_type == JoinType::INNER;
-			if (!allowed || join.HasProjectionMap() || join.HasArbitraryConditions() || join.conditions.size() != 1 ||
-			    !join.expressions.empty()) {
-				return false;
-			}
-			auto &key = join.conditions.front();
-			if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-			    key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-			    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-				return false;
-			}
-		}
-		for (auto &child : current.children) {
-			pending.push_back(child);
-		}
+	JoinLayoutCheck check {scalar, {binding}};
+	const bool legal = check(context);
+	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
+		*context.resume_legal = std::move(check);
 	}
-	// Each leaf is on the left, on the right or outside a split. Reserve the local passes before copying.
-	auto work = splits + 4 * nodes;
-	if ((scalar ? leaves != 2 : leaves < 3) || context.budget.GetRemainingWork() < work) {
-		return false;
-	}
-	while (work--) {
-		if (!step()) {
-			return false;
-		}
-	}
-	return true;
+	return legal;
 }
 
 static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side) {
