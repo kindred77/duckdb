@@ -2809,6 +2809,43 @@ TEST_CASE("CBO physical rules receive concrete bindings once across work slices"
 	con.Rollback();
 }
 
+TEST_CASE("CBO empty child bindings stop the product independently of sibling fanout", "[cbo][cbo_binding_cursor]") {
+	const bool sliced = GENERATE(false, true);
+	CAPTURE(sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto left = memo.InsertLogicalPlan(RuleConstant(1, 7));
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalCrossProduct>(RuleConstant(1, 7), RuleConstant(2, 9)));
+	auto projection = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+	                                                     {MemoPattern::CreateGroupPattern()});
+	auto filter =
+	    MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_FILTER, {MemoPattern::CreateGroupPattern()});
+	auto pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_CROSS_PRODUCT, {projection, filter});
+	auto measure = [&]() {
+		SearchBudget budget(*con.context, 1000);
+		NativeBindingCursor cursor(memo, root, pattern, budget);
+		MemoBinding binding;
+		for (idx_t attempt = 0; attempt < 100; attempt++) {
+			SearchBudget::WorkScope scope(budget, sliced ? 1 : 1000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			auto result = cursor.Next(binding);
+			if (result == MemoBindingResult::EXHAUSTED) {
+				return budget.GetConsumedWork(SearchWork::MATCH);
+			}
+			REQUIRE(result == MemoBindingResult::BUDGET_EXHAUSTED);
+			REQUIRE(scope.IsSearchStopped());
+		}
+		FAIL("Binding cursor did not finish");
+		return idx_t(0);
+	};
+	auto work = measure();
+	REQUIRE(work > 0);
+	for (idx_t i = 3; i <= 9; i++) {
+		memo.MergeGroups(left, memo.InsertLogicalPlan(RuleConstant(i, 7)));
+	}
+	CHECK(measure() == work);
+}
+
 TEST_CASE("CBO binding cursor resumes the child Cartesian product across physical insertion",
           "[cbo][cbo_binding_cursor]") {
 	const bool sliced = GENERATE(false, true);

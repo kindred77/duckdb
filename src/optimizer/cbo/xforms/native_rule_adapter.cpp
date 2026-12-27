@@ -1356,7 +1356,7 @@ struct NativeBindingCursor::State {
 		bool started = false;
 		bool initialized = false;
 		bool opaque_emitted = false;
-		bool current = false;
+		bool has_binding = false;
 		idx_t next = 0;
 		GroupExpressionId candidate;
 		idx_t next_read_child = 0;
@@ -1523,10 +1523,12 @@ struct NativeBindingCursor::State {
 				frame.resume_child = optional_idx(index);
 				return false;
 			}
-			frame.children.resize(index);
-			if (!index) {
+			// Before the first binding, an empty child rules out every combination of its siblings.
+			if (!frame.has_binding || !index) {
+				frame.children.clear();
 				return false;
 			}
+			frame.children.resize(index);
 			index--;
 		}
 	}
@@ -1564,19 +1566,19 @@ struct NativeBindingCursor::State {
 			frame.opaque_emitted = true;
 			return true;
 		}
-		if (frame.current || frame.resume_child.IsValid()) {
-			frame.current = false;
+		if (frame.has_binding || frame.resume_child.IsValid()) {
 			if (!frame.children.empty()) {
 				const auto child =
 				    frame.resume_child.IsValid() ? frame.resume_child.GetIndex() : frame.children.size() - 1;
 				if (AdvanceChildren(frame, child)) {
-					frame.current = true;
+					frame.has_binding = true;
 					return true;
 				}
 			}
 			if (Stopped()) {
 				return false;
 			}
+			frame.has_binding = false;
 		}
 		while (frame.candidate.IsValid() || frame.enumerate_members) {
 			if (!frame.candidate.IsValid()) {
@@ -1596,7 +1598,7 @@ struct NativeBindingCursor::State {
 			}
 			frame.candidate = GroupExpressionId();
 			if (matched && AdvanceChildren(frame, 0)) {
-				frame.current = true;
+				frame.has_binding = true;
 				return true;
 			}
 			if (Stopped()) {
