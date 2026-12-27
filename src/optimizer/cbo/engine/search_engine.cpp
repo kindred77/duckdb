@@ -820,12 +820,20 @@ struct SearchEngine::State {
 		        stage,     std::move(inputs)};
 	}
 
-	optional<OptimizationContextId> FindOrCreateContext(OptimizationContextKey &&key, bool mandatory) {
+	optional<OptimizationContextId> FindOrCreateContext(OptimizationContextKey &&key, bool mandatory,
+	                                                    optional_ptr<const OptimizationContext> parent = nullptr) {
+		const bool bounded_root = !parent && pruning && implementations.CanBoundRootCost(key);
+		auto objective = [&](OptimizationContextId id) {
+			return parent ? parent->cost_objective : bounded_root ? id : OptimizationContextId();
+		};
 		auto hash = HashContextKey(key);
+		if (parent && parent->cost_objective.IsValid()) {
+			hash = MixContextHash(hash, Hash(parent->cost_objective.index));
+		}
 		const auto &bucket = requests.Lookup(key.group, hash);
 		for (auto id : bucket) {
 			budget.RecordMandatoryWork();
-			if (*contexts[id.index]->key == key) {
+			if (contexts[id.index]->cost_objective == objective(id) && *contexts[id.index]->key == key) {
 				return id;
 			}
 		}
@@ -838,6 +846,7 @@ struct SearchEngine::State {
 		budget.RecordMandatoryWork();
 		auto context = make_uniq<OptimizationContext>(std::move(key));
 		auto id = OptimizationContextId(contexts.size());
+		context->cost_objective = objective(id);
 		contexts.push_back(std::move(context));
 		try {
 			requests.Insert(contexts.back()->key->group, hash, id);
@@ -1473,7 +1482,7 @@ struct SearchEngine::State {
 					auto key = frame.pending_key
 					               ? std::move(*frame.pending_key)
 					               : MakeChildContextKey(candidate, group, index, *context.key, frame.children);
-					frame.child = FindOrCreateContext(std::move(key), mandatory);
+					frame.child = FindOrCreateContext(std::move(key), mandatory, context);
 					if (!frame.child) {
 						frame.pending_key = make_uniq<OptimizationContextKey>(std::move(key));
 						return false;
@@ -1588,7 +1597,7 @@ struct SearchEngine::State {
 						auto key = pending_key ? std::move(*pending_key)
 						                       : search.MakeChildContextKey(candidate, inputs[child_index], child_index,
 						                                                    *owner.key, children);
-						auto child = search.FindOrCreateContext(std::move(key), false);
+						auto child = search.FindOrCreateContext(std::move(key), false, owner);
 						if (!child) {
 							pending_key = make_uniq<OptimizationContextKey>(std::move(key));
 							return SearchJobResult::YIELD;
@@ -1797,6 +1806,7 @@ struct SearchEngine::State {
 			optional<OptimizationContext::Frontier::const_iterator> position;
 			bool seed_pending;
 			bool observing = false;
+			double lower = 0;
 		};
 		void SelectChild(const shared_ptr<const CostContext> &plan) {
 			if (!plan || plan->context != choices[depth].context) {
@@ -1805,6 +1815,21 @@ struct SearchEngine::State {
 			if (visited && choices[depth].position && visited->count(plan->id.index)) {
 				++*choices[depth].position;
 				return;
+			}
+			auto objective = search.contexts[context.index]->cost_objective;
+			if (objective.IsValid() && order.size() > 1) {
+				// Only add increasing slots. Regrouping floating-point costs could round above the full price.
+				auto &choice = choices[depth];
+				auto prefix = depth && order[depth - 1] < order[depth] ? choices[depth - 1].lower : 0.0;
+				choice.lower = plan->cost.AddToChildCost(prefix);
+				const auto &best = search.contexts[objective.index]->best;
+				if (best && !best->cost.deferred_admission && choice.lower > best->cost.total) {
+					if (choice.position) {
+						++*choice.position;
+					}
+					child_visit = false;
+					return;
+				}
 			}
 			children[order[depth]] = plan;
 			depth++;

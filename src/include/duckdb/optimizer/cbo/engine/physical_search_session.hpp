@@ -12,6 +12,7 @@ public:
 	                      const NativeRuleRegistry &registry, optional_ptr<SearchTaskProfile> profile = nullptr);
 	~PhysicalSearchSession() override;
 	idx_t GetVersion() const override;
+	bool CanBoundRootCost(const OptimizationContextKey &root) const override;
 	StatisticsVersion GetStatisticsVersion() const override;
 	vector<PropertyColumn> GetOutputColumns(GroupId group, SearchBudget &budget);
 	//! Structural unique keys in the requested group's stable output slots; never estimated NDV.

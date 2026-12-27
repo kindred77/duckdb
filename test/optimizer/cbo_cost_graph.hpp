@@ -1,6 +1,7 @@
 #pragma once
 
 #include "catch.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/common/set.hpp"
 #include "duckdb/optimizer/cbo/engine/search_engine.hpp"
 
@@ -17,6 +18,7 @@ struct CandidateCostGraph {
 	vector<DerivedProperties> outputs;
 	vector<vector<double>> prices;
 	CostContextId winner;
+	map<idx_t, double> admitted;
 };
 
 inline vector<double> CostGraphPrice(const CostEstimate &cost) {
@@ -82,6 +84,14 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 	CandidateCostGraph graph;
 	graph.winner = winner.id;
 	REQUIRE(winner.IsExecutable());
+	for (auto &stage : engine.GetStageResults()) {
+		auto &best = stage.result.best;
+		if (best && best->key->statistics == winner.key->statistics &&
+		    best->key->implementations == winner.key->implementations && !best->cost.deferred_admission) {
+			REQUIRE(best->IsExecutable());
+			graph.admitted.emplace(stage.stage.index, best->cost.total);
+		}
+	}
 	for (idx_t i = 0; i < memo.GetGroupCount(); i++) {
 		const auto group = GroupId(i);
 		const auto owner = memo.ResolveGroup(group);
@@ -194,7 +204,64 @@ inline CandidateCostGraph InspectCostGraph(const Memo &memo, const SearchEngine 
 	return graph;
 }
 
-inline void CheckCostGraph(const CandidateCostGraph &actual, const CandidateCostGraph &reference) {
+// A skipped input can also leave a more expensive seed on its group's frontier.
+// Keep every quote whose inputs can compete, and every competitive frontier entry.
+inline void RestrictCostGraph(CandidateCostGraph &graph) {
+	map<idx_t, idx_t> ids, recipes;
+	set<idx_t> competitive;
+	idx_t retained = 0;
+	for (idx_t i = 0; i < graph.records.size(); i++) {
+		auto &edge = graph.records[i];
+		const auto stage = graph.contexts.at(edge[0])[1];
+		const auto bound = graph.admitted.find(stage);
+		const auto &price = graph.prices[i];
+		if (bound != graph.admitted.end() && price[2] > bound->second) {
+			REQUIRE(price[0] >= price[2]);
+			continue;
+		}
+		if (bound == graph.admitted.end() || price[0] <= bound->second) {
+			competitive.insert(edge[1]);
+		}
+		// Canonicalize session IDs by first retained use, preserving sharing.
+		ids.emplace(edge[1], retained);
+		edge[4] = recipes.emplace(edge[4], recipes.size()).first->second;
+		if (retained != i) {
+			graph.records[retained] = std::move(edge);
+			graph.outputs[retained] = std::move(graph.outputs[i]);
+			graph.prices[retained] = std::move(graph.prices[i]);
+		}
+		retained++;
+	}
+	graph.records.resize(retained);
+	graph.outputs.resize(retained);
+	graph.prices.resize(retained);
+	for (auto &edge : graph.records) {
+		edge[1] = ids.at(edge[1]);
+		// The last six fields describe feasibility and resource estimates.
+		for (idx_t i = 8; i < edge.size() - 6; i++) {
+			edge[i] = ids.at(edge[i]);
+		}
+	}
+	for (auto &context : graph.contexts) {
+		context[3] = competitive.count(context[3]) ? ids.at(context[3]) : DConstants::INVALID_INDEX;
+		idx_t end = 4;
+		for (idx_t i = 4; i < context.size(); i++) {
+			if (competitive.count(context[i])) {
+				context[end++] = ids.at(context[i]);
+			}
+		}
+		context.resize(end);
+	}
+	REQUIRE(competitive.count(graph.winner.index));
+	graph.winner = CostContextId(ids.at(graph.winner.index));
+}
+
+inline void CheckCostGraph(CandidateCostGraph actual, CandidateCostGraph reference) {
+	REQUIRE(actual.admitted == reference.admitted);
+	if (actual.records.size() != reference.records.size()) {
+		RestrictCostGraph(actual);
+		RestrictCostGraph(reference);
+	}
 	auto compare = [](const auto &left, const auto &right) {
 		REQUIRE(left.size() == right.size());
 		for (idx_t i = 0; i < left.size(); i++) {
@@ -205,9 +272,9 @@ inline void CheckCostGraph(const CandidateCostGraph &actual, const CandidateCost
 	compare(actual.bindings, reference.bindings);
 	compare(actual.layouts, reference.layouts);
 	compare(actual.members, reference.members);
-	compare(actual.contexts, reference.contexts);
 	compare(actual.requests, reference.requests);
 	compare(actual.environments, reference.environments);
+	compare(actual.contexts, reference.contexts);
 	compare(actual.records, reference.records);
 	compare(actual.outputs, reference.outputs);
 	compare(actual.prices, reference.prices);

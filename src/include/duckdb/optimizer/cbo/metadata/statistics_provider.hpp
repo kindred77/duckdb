@@ -192,6 +192,10 @@ public:
 	void ValidateSession(const ClientContext &context, const Memo &memo, const SearchBudget &budget) const;
 	shared_ptr<const NativeStatisticsSnapshot> CreateSnapshot(GroupId group, const NativeStatisticsView &view,
 	                                                          SearchBudget &snapshot_budget);
+	bool HasProducers() {
+		CheckCurrent();
+		return !producer_owners.empty();
+	}
 	bool HasRecursiveCTE() {
 		CheckCurrent();
 		return has_recursive_cte;

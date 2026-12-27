@@ -20,6 +20,12 @@ PhysicalSearchSession::~PhysicalSearchSession() {
 idx_t PhysicalSearchSession::GetVersion() const {
 	return state->query.GetVersion();
 }
+bool PhysicalSearchSession::CanBoundRootCost(const OptimizationContextKey &root) const {
+	// Producers can refine requests or reuse a recursive index. Ordered requests can introduce enforcers.
+	// Scan fusion only replaces a leaf, so it cannot erase an enclosing multi-input cost.
+	return root.required.order.keys.empty() && state->query.registry.HasOnlyBuiltinTransforms() &&
+	       !state->query.statistics.HasProducers();
+}
 StatisticsVersion PhysicalSearchSession::GetStatisticsVersion() const {
 	return state->query.statistics.GetVersion();
 }

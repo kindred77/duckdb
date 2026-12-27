@@ -2554,6 +2554,71 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 }
 } // namespace
 
+TEST_CASE("CBO root bounds do not hide a more expensive low-memory input from another root",
+          "[cbo][cbo_search_engine][cbo_root_bound]") {
+	class Provider final : public FrameworkProvider {
+	public:
+		using FrameworkProvider::FrameworkProvider;
+		bool CanBoundRootCost(const OptimizationContextKey &root) const override {
+			return root.required.order.keys.empty();
+		}
+	};
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	const auto scenario = GENERATE(0, 1, 2);
+	const bool deferred = scenario == 1;
+	const double small_work = scenario == 2 ? 2 : 20;
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto plan = FrameworkProjection(2, 42);
+	plan->children[0] = make_uniq<LogicalCrossProduct>(make_uniq<LogicalDummyScan>(TableIndex(0)),
+	                                                   make_uniq<LogicalDummyScan>(TableIndex(1)));
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto projection = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(projection)[0];
+	auto join = memo.GetRepresentativeExpressionId(child);
+	auto inputs = memo.GetChildGroups(join);
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	Provider provider(memo);
+	auto fast = FrameworkLeaf(memo.GetRepresentativeExpressionId(inputs[0]), 1, 1);
+	fast.cost.fixed_memory_bytes = 60;
+	fast.cost.memory_check_deferred = deferred;
+	auto small = FrameworkLeaf(fast.expression, 2, small_work);
+	auto right = FrameworkLeaf(memo.GetRepresentativeExpressionId(inputs[1]), 3, 1);
+	auto pair = FrameworkParent(join, 4, inputs);
+	pair.cost.operation = CostOperation::NESTED_LOOP_JOIN;
+	if (reverse) {
+		pair.child_optimization_order = {1, 0};
+	}
+	auto parent = FrameworkParent(projection, 5, {child});
+	parent.properties = FrameworkLeaf(projection, 5, 1, true).properties;
+	parent.cost.fixed_memory_bytes = 60;
+	provider.candidates = {fast, small, right, pair, parent};
+	provider.seeds = {1, 3, 4, 5};
+	SearchEnvironment environment;
+	environment.resources.memory_limit_bytes = 100;
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto first = engine.Optimize(child, FrameworkRequest(), environment);
+	REQUIRE(first.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(first.best);
+	CHECK_FALSE(first.best->cost.deferred_admission);
+	CHECK(first.best->cost.total == (deferred ? small_work + 2 : 3));
+	auto &frontier = engine.GetOptimizationContext(first.best->context).frontier;
+	// Equality must survive, even when the local join work will eventually break the tie.
+	CHECK(frontier.size() == (prune && !deferred && small_work > 3 ? 1 : 2));
+	auto second = engine.Optimize(root, FrameworkRequest(true), environment);
+	REQUIRE(second.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(second.best);
+	CHECK(second.best->cost.total == small_work + 3);
+	CHECK(second.best->children.at(0)->children.at(0)->implementation == ImplementationId(2));
+	auto again = engine.Optimize(child, FrameworkRequest(), environment);
+	CHECK(again.best == first.best);
+	con.Rollback();
+}
+
 TEST_CASE("CBO prices a current child improvement before its group finishes and still visits the full frontier",
           "[cbo][cbo_stage_sequence][cbo_child_progress]") {
 	const bool prune = GENERATE(false, true);

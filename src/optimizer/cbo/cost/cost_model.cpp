@@ -768,6 +768,10 @@ cbo::LocalCost cbo::RelationalCostModel::Estimate(const LocalCostInput &input) c
 	return {cpu, read_bytes, 0, startup_cpu};
 }
 
+double CostEstimate::AddToChildCost(double prefix) const {
+	return AddCost(prefix, total);
+}
+
 CostEstimate NativeCostModel::Estimate(const CostInput &input, const CostResources &resources,
                                        const vector<CostEstimate> &children,
                                        optional_ptr<const cbo::LocalCostModel> local) const {
@@ -794,7 +798,7 @@ CostEstimate NativeCostModel::GetLowerBound(const CostInput &input, const CostRe
 		for (idx_t i = 0; i < count; i++) {
 			poll.Step();
 			ValidateCostNumber(children[i].total);
-			lower.child_cost = AddCost(lower.child_cost, children[i].total);
+			lower.child_cost = children[i].AddToChildCost(lower.child_cost);
 		}
 		lower.total = AddCost(lower.child_cost, lower.total);
 	}
@@ -1170,7 +1174,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		if (input.operation == CostOperation::RECURSIVE_KEY_JOIN && i == 1) {
 			continue;
 		}
-		result.child_cost = AddCost(result.child_cost, child.total);
+		result.child_cost = child.AddToChildCost(result.child_cost);
 		result.cpu_work = AddCost(result.cpu_work, child.cpu_work);
 		result.read_bytes = AddCost(result.read_bytes, child.read_bytes);
 		result.write_bytes = AddCost(result.write_bytes, child.write_bytes);

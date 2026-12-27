@@ -179,6 +179,8 @@ struct OptimizationContext {
 
 private:
 	friend class SearchEngine;
+	//! A frontier searched under a root price cannot answer an independent request.
+	OptimizationContextId cost_objective;
 	//! A new scheduler may reuse a task ID after a stage is abandoned.
 	idx_t task_run = 0;
 	SearchTaskId optimization_task;
@@ -368,6 +370,10 @@ private:
 class PhysicalCandidateProvider {
 public:
 	virtual ~PhysicalCandidateProvider() = default;
+	//! Multi-input child costs bound every enclosing plan and skipping a prefix cannot suppress other requests.
+	virtual bool CanBoundRootCost(const OptimizationContextKey &root) const {
+		return false;
+	}
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
 	//! Bounded native incumbent choices, independent of optional exploration.

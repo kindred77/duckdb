@@ -995,15 +995,25 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	} else {
 		REQUIRE(rows->Collection().Count() == (grouped ? 2 : graph.rows));
 	}
+	class LocalPruning final : public PhysicalSearchSession {
+	public:
+		using PhysicalSearchSession::PhysicalSearchSession;
+		bool CanBoundRootCost(const OptimizationContextKey &) const override {
+			return false;
+		}
+	};
+	using Quote = pair<vector<idx_t>, pair<double, double>>;
+	vector<pair<RequiredProperties, DerivedProperties>> properties;
 	struct Prices {
+		vector<Quote> quotes;
 		idx_t comparisons = 0;
 		vector<pair<vector<idx_t>, double>> complete;
 		vector<pair<string, vector<double>>> records;
 		pair<string, vector<double>> best;
 	};
 	const idx_t total = 8000000;
-	auto run = [&](bool prune, idx_t slice, bool warmup = false) {
-		CAPTURE(prune, slice, warmup);
+	auto run = [&](bool prune, idx_t slice, bool warmup = false, bool local_only = false) {
+		CAPTURE(prune, slice, warmup, local_only);
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
 		con.BeginTransaction();
@@ -1043,7 +1053,13 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 		SearchBudget budget(*con.context, total);
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		NativeStatisticsProvider stats(*con.context, memo, budget);
-		PhysicalSearchSession provider(*con.context, memo, stats);
+		unique_ptr<PhysicalSearchSession> session;
+		if (local_only) {
+			session = make_uniq<LocalPruning>(*con.context, memo, stats);
+		} else {
+			session = make_uniq<PhysicalSearchSession>(*con.context, memo, stats);
+		}
+		auto &provider = *session;
 		SearchEngine engine(memo, stats, budget, provider, prune, 100000, &rules);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
@@ -1219,6 +1235,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					identity.push_back(child->id.index);
 				}
 				auto total = record->cost.total;
+				auto child_cost = record->cost.child_cost;
 				if (record->pruned) {
 					skipped++;
 					vector<CostEstimate> children;
@@ -1229,6 +1246,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					const auto full = NativeCostModel().Estimate(record->input, resources, children);
 					REQUIRE(full.feasible);
 					total = full.total;
+					child_cost = full.child_cost;
 					auto local = NativeCostModel().GetLowerBound(record->input, resources);
 					auto &bound = record->cost;
 					CHECK(bound.total <= full.total);
@@ -1251,6 +1269,32 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 					prices.records.push_back(price(*record));
 				}
 				prices.complete.emplace_back(std::move(identity), total);
+				if (!shared) {
+					// Match sources, physical families and properties across session-local recipe IDs.
+					vector<idx_t> shape;
+					vector<reference<const CostContext>> stack {*record};
+					while (!stack.empty()) {
+						auto &node = stack.back().get();
+						stack.pop_back();
+						const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
+						auto family = memo.GetPhysicalExpression(node.physical_expression).implementation;
+						auto entry = make_pair(node.key->required, node.properties);
+						auto found = std::find(properties.begin(), properties.end(), entry);
+						auto index = NumericCast<idx_t>(found - properties.begin());
+						if (found == properties.end()) {
+							properties.push_back(std::move(entry));
+						}
+						shape.insert(shape.end(), {idx_t(op.type), family.index, index, node.optimization_request,
+						                           node.children.size()});
+						if (op.type == LogicalOperatorType::LOGICAL_GET) {
+							shape.push_back(positions.at(op.Cast<LogicalGet>().table_index));
+						}
+						for (auto &input : node.children) {
+							stack.emplace_back(*input);
+						}
+					}
+					prices.quotes.emplace_back(std::move(shape), make_pair(total, child_cost));
+				}
 			}
 		}
 		prices.comparisons = engine.GetFrontierComparisonCount();
@@ -1276,6 +1320,7 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 				REQUIRE(roots.count(Impl::TOP_N));
 			}
 		}
+		std::sort(prices.quotes.begin(), prices.quotes.end());
 		std::sort(prices.records.begin(), prices.records.end());
 		auto build = [&](const CostContext &record) {
 			auto selection =
@@ -1308,8 +1353,8 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	const auto sliced = run(false, slice);
 	CHECK(sliced.best == serial.best);
 	CHECK(sliced.records == serial.records);
-	const auto pruned = run(true, total);
-	const auto pruned_sliced = run(true, slice);
+	const auto pruned = run(true, total, false, !shared);
+	const auto pruned_sliced = run(true, slice, false, !shared);
 	CHECK(pruned.best == serial.best);
 	CHECK(pruned_sliced.best == serial.best);
 	CHECK(pruned_sliced.records == pruned.records);
@@ -1317,6 +1362,23 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	CHECK(pruned_sliced.comparisons <= sliced.comparisons);
 	CHECK(pruned.complete == serial.complete);
 	CHECK(pruned_sliced.complete == sliced.complete);
+	if (!shared) {
+		const auto bounded = run(true, total);
+		const auto resumed = run(true, slice);
+		CHECK(bounded.best == serial.best);
+		CHECK(resumed.best == serial.best);
+		CHECK(resumed.quotes == bounded.quotes);
+		CHECK(resumed.records == bounded.records);
+		CHECK(bounded.comparisons <= serial.comparisons);
+		CHECK(resumed.comparisons <= sliced.comparisons);
+		CHECK(std::includes(serial.quotes.begin(), serial.quotes.end(), bounded.quotes.begin(), bounded.quotes.end()));
+		vector<Quote> missing;
+		std::set_difference(serial.quotes.begin(), serial.quotes.end(), bounded.quotes.begin(), bounded.quotes.end(),
+		                    std::back_inserter(missing));
+		for (auto &quote : missing) {
+			CHECK(quote.second.second > serial.best.second.front());
+		}
+	}
 	const auto warm = run(false, total, true);
 	CHECK(warm.best == serial.best);
 	CHECK(warm.records == serial.records);

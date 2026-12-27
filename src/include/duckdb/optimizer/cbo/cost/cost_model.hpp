@@ -428,6 +428,7 @@ struct CostEstimate {
 	//! Keep both components explicitly: their saturated sum cannot recover the required peak.
 	optional<CostDeferredMemory> deferred_memory;
 
+	double AddToChildCost(double prefix) const;
 	double GetRequiredPeakMemory() const {
 		return deferred_memory ? deferred_memory->required_peak_bytes : peak_memory_bytes;
 	}

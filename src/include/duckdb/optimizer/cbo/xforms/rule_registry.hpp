@@ -244,6 +244,9 @@ public:
 	void RegisterPublication(cbo::PhysicalPublication snapshot);
 	optional_ptr<const cbo::PhysicalFamilyDefinition> FindFamily(PhysicalOperatorId family) const;
 	const vector<cbo::ImplementationRule> &Implementations() const;
+	bool HasOnlyBuiltinTransforms() const {
+		return frozen && slots.size() == idx_t(cbo::TransformId::BUILTIN_COUNT);
+	}
 	idx_t GetRuleCount() const;
 	const string &GetRuleName(RuleId rule) const;
 	const NativeRuleDefinition &GetExplorationRule(RuleId rule) const {
