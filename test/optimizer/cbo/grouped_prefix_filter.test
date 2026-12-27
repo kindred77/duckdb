@@ -31,3 +31,39 @@ query II
 EXPLAIN ANALYZE SELECT sum(b.n) FROM probe JOIN (SELECT k, count(*) AS n FROM unique_keys GROUP BY k) b USING (k)
 ----
 analyzed_plan	<!REGEX>:(?s).*IN.*PRF.*\(k\).*
+
+# 2,796,203 build rows put the Bloom budget at 2^26 bits. No prefix compression is authorized.
+statement ok
+CREATE TABLE endpoints AS
+SELECT if(i BETWEEN 2796202 AND 2796204, 67108863+i-2796202, i*24)::INTEGER AS k
+FROM range(3000000) t(i)
+
+statement ok
+CREATE TABLE keys_to_match AS
+SELECT if(i=2796202, 67108863, i*24)::INTEGER AS k FROM range(2796203) t(i)
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM endpoints JOIN keys_to_match USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN PRF\(k\).*
+
+statement ok
+UPDATE keys_to_match SET k=67108864 WHERE k=67108863
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM endpoints JOIN keys_to_match USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN BF\(k\).*
+
+query I
+SELECT count(*) FROM endpoints JOIN keys_to_match USING(k)
+----
+2796203
+
+statement ok
+UPDATE keys_to_match SET k=67108865 WHERE k=67108864
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM endpoints JOIN keys_to_match USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN BF\(k\).*
