@@ -43,6 +43,10 @@ idx_t ReadMetadataBytesPerRow(const StorageOptions &options, const StorageTableD
 	return Add(overhead, column_count * 96, options.max_metadata_bytes);
 }
 
+static idx_t OwnedSliceBytes(rocksdb::PinnableSlice &value) {
+	return value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1;
+}
+
 class StorageBaseReader {
 public:
 	StorageBaseReader(const SnapshotCore &snapshot, TabletId tablet, const BaseEntry &entry,
@@ -172,7 +176,7 @@ private:
 			}();
 			Require(!status.IsNotFound(), "Committed pending Base page is missing");
 			CheckRead(status);
-			encoded.Resize(value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+			encoded.Resize(OwnedSliceBytes(value));
 			bytes = value.ToStringView();
 		}
 		Require(bytes.size() == page.bytes, "Pending Base page length differs from its directory");
@@ -663,7 +667,7 @@ void VisitRange(const SnapshotCore &snapshot, const MetadataChanges *overlay, co
 		scan_metrics->delta_bytes += value.size();
 	}
 	Require(value.size() <= page_limit, "Original Delta page exceeds page limit");
-	encoded.emplace(snapshot.domain->manager, value.IsPinned() ? 0 : value.GetSelf()->capacity() + 1);
+	encoded.emplace(snapshot.domain->manager, OwnedSliceBytes(value));
 	consume(value.ToStringView());
 }
 
@@ -1567,8 +1571,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 			idx_t record_ns = 0, union_ns = 0, old_scatter_ns = 0, decode_ns = 0, input_scatter_ns = 0;
 			idx_t previous_rows = 0, output_rows = positions.size();
 			if (has_previous) {
-				encoded.emplace(domain.manager,
-				                previous || committed.IsPinned() ? 0 : committed.GetSelf()->capacity() + 1);
+				encoded.emplace(domain.manager, previous ? 0 : OwnedSliceBytes(committed));
 				auto old = DecodeDeltaRecord(key, previous_bytes, range, policy.page_max_bytes);
 				previous_rows = old.Count();
 				record_ns = mark();
@@ -3451,6 +3454,7 @@ struct CompactionInput {
 				                    physical,
 				                    range,
 				                    table.definition.primary_key_column != 0};
+				std::optional<Reservation> delta_metadata;
 				rocksdb::PinnableSlice value;
 				const auto status =
 				    domain.db->Get(snapshot.Reads(), domain.db->DefaultColumnFamily(), EncodeDeltaKey(key), &value);
@@ -3458,9 +3462,10 @@ struct CompactionInput {
 					continue;
 				}
 				CheckRead(status);
-				const auto validation = Add(65536, value.size(), transaction.Budget());
+				const auto validation =
+				    Add(65536, MaxValue<idx_t>(value.size(), OwnedSliceBytes(value)), transaction.Budget());
 				Add(transaction.reservation->used, validation, transaction.Budget());
-				Reservation delta_metadata(domain.manager, validation);
+				delta_metadata.emplace(domain.manager, validation);
 				const auto record = DecodeDeltaRecord(key, value.ToStringView(),
 				                                      {policy.delta_page_rows, original.row_count, key.column_id},
 				                                      policy.page_max_bytes);
