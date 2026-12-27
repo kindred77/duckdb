@@ -549,42 +549,13 @@ struct CommonAggregateGeneration {
 	}
 };
 
-struct DistinctAggregateGeneration {
-	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
-	AggregateShapeProgress shape;
-
-	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
-		auto validate = [&](const LogicalOperator &root) {
-			shape.Validate(root, context, checkpoint);
-		};
-		MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr,
-		                                      checkpoint, validate);
-		auto changed = generator.RewriteFragment(fragment.GetPlan(), progress);
-		progress.reset();
-		context.budget.CheckInterrupt();
-		return changed;
-	}
-	void Finish(NativeRuleContext &, NativeRuleFragment &) {
-	}
-};
-
-struct UnusedAggregateGeneration {
-	unique_ptr<AggregateOutputPruner> pruner;
+struct ForwardingProjections {
 	optional_ptr<LogicalOperator> current;
 	vector<unique_ptr<Expression>> forwarded;
 
-	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
-		if (!pruner) {
-			pruner = make_uniq<AggregateOutputPruner>(context.optimizer, *fragment.GetPlan(), checkpoint);
-		}
-		if (!current) {
-			if (!pruner->Prune()) {
-				return false;
-			}
-			current = *fragment.GetPlan();
-		}
-		// Pruning can leave successive projections forwarding the same slots under different names.
-		while (!current->children.empty()) {
+	void Collapse(const std::function<void()> &checkpoint) {
+		// Aggregate rewrites can leave successive projections forwarding the same slots under different names.
+		while (current->children.size() == 1) {
 			auto &input = current->children.front();
 			auto &outputs = current->expressions;
 			if (current->type != LogicalProjection::TYPE || input->type != LogicalProjection::TYPE ||
@@ -620,6 +591,51 @@ struct UnusedAggregateGeneration {
 			}
 			forwarded.clear();
 		}
+	}
+};
+
+struct DistinctAggregateGeneration {
+	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
+	AggregateShapeProgress shape;
+	ForwardingProjections projections;
+
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		if (!projections.current) {
+			auto validate = [&](const LogicalOperator &root) {
+				shape.Validate(root, context, checkpoint);
+			};
+			MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true,
+			                                      nullptr, checkpoint, validate);
+			auto changed = generator.RewriteFragment(fragment.GetPlan(), progress);
+			progress.reset();
+			context.budget.CheckInterrupt();
+			if (!changed) {
+				return false;
+			}
+			projections.current = *fragment.GetPlan();
+		}
+		projections.Collapse(checkpoint);
+		return true;
+	}
+	void Finish(NativeRuleContext &, NativeRuleFragment &) {
+	}
+};
+
+struct UnusedAggregateGeneration {
+	unique_ptr<AggregateOutputPruner> pruner;
+	ForwardingProjections projections;
+
+	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
+		if (!pruner) {
+			pruner = make_uniq<AggregateOutputPruner>(context.optimizer, *fragment.GetPlan(), checkpoint);
+		}
+		if (!projections.current) {
+			if (!pruner->Prune()) {
+				return false;
+			}
+			projections.current = *fragment.GetPlan();
+		}
+		projections.Collapse(checkpoint);
 		return true;
 	}
 	void Finish(NativeRuleContext &, NativeRuleFragment &) {

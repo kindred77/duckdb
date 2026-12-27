@@ -5525,19 +5525,22 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	con.Rollback();
 }
 
-TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NULL groups",
+TEST_CASE("DISTINCT staging resumes with single and shared branches and preserves NULL groups",
           "[cbo][cbo_native_rules][cbo_distinct_resume]") {
 	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	const bool grouped = GENERATE(false, true);
-	CAPTURE(slice, grouped);
+	const bool shared = GENERATE(false, true);
+	CAPTURE(slice, grouped, shared);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width "
 	                          "VALUES(0),(1),(2),(3),(4),(11),(NULL)"));
 	con.BeginTransaction();
-	auto sql = AggregateWidthQuery(16);
-	if (grouped) {
+	auto sql = AggregateWidthQuery(shared ? 16 : 1);
+	if (shared && grouped) {
 		sql.insert(sql.find(" FROM"), ",count(*),sum(DISTINCT i%10)");
+	}
+	if (grouped) {
 		sql += " GROUP BY i%2";
 	}
 	auto input = BindAggregateContext(con, sql);
@@ -5586,7 +5589,13 @@ TEST_CASE("DISTINCT staging resumes through shared CTE branches and preserves NU
 	auto &record = search.GetCandidateRecords().front();
 	REQUIRE(record.source == original);
 	auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
-	REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	if (shared) {
+		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
+	} else {
+		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(candidate->children.size() == 1);
+		CHECK(candidate->children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	}
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));
 	auto expected = con.Query(make_uniq<LogicalPlanStatement>(std::move(baseline)));
