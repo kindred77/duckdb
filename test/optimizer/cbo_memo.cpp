@@ -2548,12 +2548,19 @@ TEST_CASE("CBO resumes both shared aggregate layouts through bounded stages", "[
 				REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
 			}
 		};
+		// Physical templates must not consume the budget for an unchanged logical group.
+		SearchBudget logical(*con.context, count);
+		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, logical, *planner.binder,
+		                                                       SharedAggregateLayout::BRANCH_OUTPUT));
+		REQUIRE(logical.IsExhausted());
 		add_templates(0);
 		SearchBudget partial(*con.context, count);
 		CHECK_FALSE(NativeCandidatePlan::CreateSharedAggregate(memo, source, partial, *planner.binder,
 		                                                       SharedAggregateLayout::BRANCH_OUTPUT));
 		CHECK(partial.IsExhausted());
-		CHECK(partial.GetConsumedWork(SearchWork::CONTEXT) == count - 1);
+		CHECK(partial.GetConsumedWork() == logical.GetConsumedWork());
+		CHECK(partial.GetConsumedWork(SearchWork::CONTEXT) == logical.GetConsumedWork(SearchWork::CONTEXT));
+		CHECK(partial.GetConsumedWork(SearchWork::GENERATE) == logical.GetConsumedWork(SearchWork::GENERATE));
 		Optimizer optimizer(*planner.binder, *con.context);
 		NativeRuleRegistry registry;
 		RegisterNativeCommonSubExpressionRules(registry);
