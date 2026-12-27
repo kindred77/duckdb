@@ -31,15 +31,29 @@ class MappedStatistics final : public StatisticsDemand {
 public:
 	MappedStatistics(SearchSnapshot &query, SearchSnapshot::MemoVersion version, MemoOutputLayout layout,
 	                 shared_ptr<const NativeChildStatisticsColumns> dependencies,
-	                 optional<MemoSlotMapping> output_slots, idx_t children)
+	                 optional<MemoSlotMapping> output_slots, idx_t children, GroupExpressionId expression)
 	    : query(query), version(std::move(version)), layout(std::move(layout)), dependencies(std::move(dependencies)),
-	      output_slots(std::move(output_slots)), children(children) {
+	      output_slots(std::move(output_slots)), children(children), expression(expression) {
 	}
 	void Apply(idx_t child, const OptimizationContextKey &parent, ChildOptimizationRequest &result) const override {
 		if (version != query.GetMemoVersion() || child >= children) {
 			throw InternalException("Stale or invalid native statistics child request");
 		}
 		auto inputs = result.inputs ? *result.inputs : parent.inputs;
+		// Only inherited bindings can be narrowed. A producer request owns its explicit scope.
+		if (dependencies && !result.inputs && !inputs.cte_plans.empty() &&
+		    inputs.cte_plans.size() == inputs.cte_statistics.size()) {
+			auto reader = query.statistics.GetSingleCTEReader(query.memo.GetChildGroups(expression).at(child));
+			if (reader) {
+				auto discard = [&](const auto &entry) {
+					return entry.cte != *reader;
+				};
+				auto &plans = inputs.cte_plans;
+				auto &stats = inputs.cte_statistics;
+				plans.erase(std::remove_if(plans.begin(), plans.end(), discard), plans.end());
+				stats.erase(std::remove_if(stats.begin(), stats.end(), discard), stats.end());
+			}
+		}
 		auto columns = result.inputs ? result.inputs->relational.statistics_columns : vector<PropertyColumn>();
 		if (dependencies) {
 			const auto &local = dependencies->local[child];
@@ -80,6 +94,7 @@ private:
 	shared_ptr<const NativeChildStatisticsColumns> dependencies;
 	optional<MemoSlotMapping> output_slots;
 	idx_t children;
+	GroupExpressionId expression;
 };
 void InputRequirements::PrepareStatisticsRequests(SearchCandidate &candidate, NativeCandidateWork &work,
                                                   optional_ptr<Memo::SlotMappingProgress> progress) {
@@ -101,8 +116,9 @@ void InputRequirements::PrepareStatisticsRequests(SearchCandidate &candidate, Na
 			    canonical, owner, [&]() { work.Step(); }, progress);
 		}
 	}
-	candidate.statistics_demand = make_shared_ptr<MappedStatistics>(
-	    query, version, std::move(layout), std::move(dependencies), std::move(output_slots), candidate.children.size());
+	candidate.statistics_demand =
+	    make_shared_ptr<MappedStatistics>(query, version, std::move(layout), std::move(dependencies),
+	                                      std::move(output_slots), candidate.children.size(), candidate.expression);
 }
 
 void InputRequirements::PrepareOutputLayout(GroupExpressionId expression, InputLayout &layout,

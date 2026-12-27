@@ -1109,6 +1109,59 @@ const vector<TableIndex> &NativeStatisticsProvider::GetDelimScans(GroupExpressio
 	return found->second;
 }
 
+optional<TableIndex> NativeStatisticsProvider::GetSingleCTEReader(GroupId group) {
+	CheckCurrent();
+	if (has_recursive_cte) {
+		return nullopt;
+	}
+	if (reader_revision != memo.GetRevision()) {
+		cte_readers.clear();
+		reader_revision = memo.GetRevision();
+	}
+	return FindSingleCTEReader(group, 0);
+}
+
+optional<TableIndex> NativeStatisticsProvider::FindSingleCTEReader(GroupId group, idx_t depth) {
+	group = memo.ResolveGroup(group);
+	auto cached = cte_readers.find(group.index);
+	if (cached != cte_readers.end()) {
+		return cached->second;
+	}
+	if (depth >= memo.GetMaximumDepth()) {
+		return nullopt;
+	}
+	// Keep the full scope on a back edge or across a nested definition.
+	cte_readers.emplace(group.index, nullopt);
+	TableIndex reader;
+	idx_t position = 0;
+	while (auto id = memo.NextLogicalGroupExpression(group, position, budget, nullopt)) {
+		auto &op = memo.GetOperatorSnapshot(*id).GetOperator();
+		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
+		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
+			return nullopt;
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			auto cte = op.Cast<LogicalCTERef>().cte_index;
+			if (!cte.IsValid() || (reader.IsValid() && reader != cte)) {
+				return nullopt;
+			}
+			reader = cte;
+		}
+		for (auto child : memo.GetChildGroups(*id)) {
+			budget.RecordMandatoryWork();
+			auto input = FindSingleCTEReader(child, depth + 1);
+			if (!input || (input->IsValid() && reader.IsValid() && reader != *input)) {
+				return nullopt;
+			}
+			if (input->IsValid()) {
+				reader = *input;
+			}
+		}
+	}
+	cte_readers.at(group.index) = reader;
+	return reader;
+}
+
 optional<GroupExpressionId> NativeStatisticsProvider::GetUniqueCTEDefinition(GroupExpressionId consumer) {
 	CheckCurrent();
 	auto entry = consumer_sources.find(consumer.index);

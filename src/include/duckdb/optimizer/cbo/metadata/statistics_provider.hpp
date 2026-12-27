@@ -202,6 +202,8 @@ public:
 		CheckCurrent();
 		return has_recursive_cte;
 	}
+	//! A disengaged result keeps the whole scope. An invalid index means no CTE is read.
+	optional<TableIndex> GetSingleCTEReader(GroupId group);
 	optional<GroupExpressionId> GetUniqueCTEDefinition(GroupExpressionId consumer);
 	bool IsRecursiveCTEReference(GroupExpressionId consumer);
 	GroupId GetCTEProducerGroup(GroupExpressionId consumer);
@@ -250,6 +252,7 @@ private:
 		optional_idx version;
 	};
 	void CheckCurrent();
+	optional<TableIndex> FindSingleCTEReader(GroupId group, idx_t depth);
 	NativeStatisticsView DeriveExpression(GroupExpressionId expression, idx_t depth,
 	                                      vector<NativeStatisticsView> children = {},
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
@@ -274,6 +277,8 @@ private:
 	vector<ProducerOwner> producer_owners;
 	vector<CatalogVersion> catalogs;
 	bool has_recursive_cte = false;
+	idx_t reader_revision = 0;
+	unordered_map<idx_t, optional<TableIndex>> cte_readers;
 	unordered_map<idx_t, ProducerSource> consumer_sources;
 	unordered_map<idx_t, vector<TableIndex>> delim_consumers;
 	idx_t next_dependency_identity = 0;

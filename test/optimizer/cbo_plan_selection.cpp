@@ -5534,6 +5534,54 @@ TEST_CASE("CBO native first path executes fixed scan filter project join and sor
 	}
 }
 
+TEST_CASE("CBO scopes inherited inputs to the readers of each nested CTE branch", "[cbo][cbo_cte_reader_scope]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(5) t(i)), "
+	                  "b AS MATERIALIZED (SELECT j FROM range(7) t(j)) SELECT a.i,b.j FROM a JOIN b ON i=j");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	idx_t readers = 0;
+	idx_t joins = 0;
+	std::function<void(const CostContext &)> inspect = [&](const CostContext &node) {
+		auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
+		auto &inputs = node.key->inputs;
+		if (op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
+			readers++;
+			auto id = op.Cast<LogicalCTERef>().cte_index;
+			REQUIRE(inputs.cte_plans.size() == 1);
+			REQUIRE(inputs.cte_statistics.size() == 1);
+			CHECK(inputs.cte_plans[0].cte == id);
+			CHECK(inputs.cte_statistics[0].cte == id);
+			CHECK(inputs.cte_statistics[0].selected == inputs.cte_plans[0].producer->statistics);
+			CHECK(inputs.cte_statistics[0].baseline == inputs.cte_plans[0].producer->baseline_statistics);
+		} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			joins++;
+			CHECK(inputs.cte_plans.size() == 2);
+			CHECK(inputs.cte_statistics.size() == 2);
+		}
+		for (auto &child : node.children) {
+			inspect(*child);
+		}
+	};
+	inspect(*result.best);
+	CHECK(readers == 2);
+	CHECK(joins == 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO native CTE search passes the selected producer pair to both consumers and executes its fixed winner",
           "[cbo][cbo_plan_selection][cbo_a54_cte_search]") {
 	const auto quota = GENERATE(0, 200000);
