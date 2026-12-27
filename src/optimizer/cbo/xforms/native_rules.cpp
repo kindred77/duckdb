@@ -737,8 +737,8 @@ static optional_ptr<const BoundColumnRefExpression> ScalarCountColumn(const Logi
 	auto &count = agg.expressions.front()->Cast<BoundAggregateExpression>();
 	auto &args = count.GetChildren();
 	if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    count.IsDistinct() || count.GetFilter() || count.GetOrderBys() ||
-	    count.StateExportMode() != AggregateStateExportMode::NONE || count.Function().GetName() != "count" ||
+	    count.GetFilter() || count.GetOrderBys() || count.StateExportMode() != AggregateStateExportMode::NONE ||
+	    count.Function().GetName() != "count" ||
 	    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
 		return nullptr;
 	}

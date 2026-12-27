@@ -2223,14 +2223,19 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i FROM range(10000) t(i)"));
 	const auto bound = GENERATE(0, 5);
 	con.context->RunFunctionInTransaction([&]() {
-		auto check = [&](const string &table, const string &group, const string &predicate, bool inner) {
-			CAPTURE(bound, table, group, predicate);
+		auto check = [&](const string &table, const string &group, const string &predicate, bool inner,
+		                 bool distinct = false) {
+			CAPTURE(bound, table, group, predicate, distinct);
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT count(b.i) FROM small_input a LEFT JOIN " + table + " b ON a.i=b.i WHERE " +
-			                  predicate + " " + group);
+			const string argument = distinct ? "DISTINCT b.i" : "b.i";
+			parser.ParseQuery("SELECT count(" + argument + ") FROM small_input a LEFT JOIN " + table +
+			                  " b ON a.i=b.i WHERE " + predicate + " " + group);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
+			if (distinct) {
+				options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}, {SearchStageId(1)}};
+			}
 			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 			unordered_set<JoinType> priced;
 			optimizer.OptimizePhysicalSelectionForTesting(
@@ -2261,6 +2266,9 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 		check("small_input", "", predicate, bound > 0);
 		check("large_input", "", predicate, bound > 0);
 		if (bound) {
+			check("small_input", "", predicate, true, true);
+			check("large_input", "", "coalesce(b.i, 0)<5", true, true);
+			check("large_input", "GROUP BY a.i", predicate, false, true);
 			check("large_input", "", "b.i<5 OR b.i IS NOT DISTINCT FROM NULL", true);
 			check("large_input", "", "b.i<5 OR b.i IS NULL OR b.i<5", true);
 			check("large_input", "", "coalesce(b.i, 0)<5", true);

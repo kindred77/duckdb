@@ -53,6 +53,22 @@ SELECT count(l.k) FROM l LEFT JOIN r USING(k) WHERE coalesce(v, 1)=1
 ----
 5003
 
+# Duplicate 1s contribute only once, even when matched and null-extended rows also pass.
+query I
+SELECT count(DISTINCT v) FROM r RIGHT JOIN l USING(k) WHERE coalesce(v, 1) IN (1, 4)
+----
+2
+
+query I
+SELECT count(DISTINCT v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=-1
+----
+0
+
+query I
+SELECT count(DISTINCT l.k) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
+----
+5001
+
 statement ok
 RESET debug_verify_stats
 
@@ -142,5 +158,10 @@ DELETE FROM r
 
 query I
 SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
+----
+0
+
+query I
+SELECT count(DISTINCT v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
 ----
 0
