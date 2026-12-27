@@ -513,8 +513,10 @@ static bool MatchesAggregateFunctions(const LogicalOperator &op, bool input_cont
 }
 
 struct AggregateFunctionGeneration {
-	explicit AggregateFunctionGeneration(bool input_context) : input_context(input_context) {
+	AggregateFunctionGeneration(GroupExpressionId source, bool input_context)
+	    : source(source), input_context(input_context) {
 	}
+	GroupExpressionId source;
 	bool input_context;
 	AggregateProofProgress proof_state;
 	AggregateFunctionRewriter::UnaryProgress progress;
@@ -530,9 +532,14 @@ struct AggregateFunctionGeneration {
 		return true;
 	}
 	void Finish(NativeRuleContext &context, NativeRuleFragment &fragment) {
+		auto &plan = fragment.GetPlan();
+		if (plan->type == LogicalProjection::TYPE) {
+			auto &output = plan->Cast<LogicalProjection>().table_index;
+			output = context.BindProjectionOutput(source, output);
+		}
 		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 			RemoveRedundantOrder order;
-			order.Optimize(fragment.GetPlan());
+			order.Optimize(plan);
 		}
 		context.budget.CheckInterrupt();
 	}
@@ -2597,7 +2604,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 		return true;
 	};
 	functions.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
-		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(false));
+		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(binding.expression, false));
 	};
 	NativeRuleDefinition input_functions = functions;
 	input_functions.root_predicate = [](const LogicalOperator &op) {
@@ -2610,7 +2617,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                                                             {MemoPattern::CreateAggregateInputPattern()});
 	input_functions.generate = [](const MemoBinding &binding, NativeRuleContext &context,
 	                              NativeCandidateEmitter &emit) {
-		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(true));
+		GenerateUnaryAggregate(binding, context, emit, AggregateFunctionGeneration(binding.expression, true));
 	};
 	registry.RegisterBuiltin(std::move(functions));
 

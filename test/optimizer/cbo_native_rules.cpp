@@ -5271,6 +5271,48 @@ void CheckWideAggregateContext(QueryResult &result) {
 }
 } // namespace
 
+TEST_CASE("Aggregate rewrites reuse the same output while retaining different input orders",
+          "[cbo][cbo_native_rules][cbo_aggregate_output]") {
+	const bool ordered = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE measures(v BIGINT); INSERT INTO measures VALUES (3),(NULL),(1)"));
+	con.BeginTransaction();
+	auto input = BindAggregateContext(con, ordered ? "SELECT avg(v) FROM (SELECT v FROM measures ORDER BY v)"
+	                                               : "SELECT avg(v) FROM measures");
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto original = memo.GetLogicalGroupExpressions(root)[0];
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(original, RuleId(1)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	auto direct = search.GetCandidateRecords().back().insertion.expression;
+	REQUIRE(search.ApplyRule(original, RuleId(3)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 2);
+	auto contextual = search.GetCandidateRecords().back().insertion.expression;
+	CHECK((direct != contextual) == ordered);
+	auto alternatives = memo.GetLogicalGroupExpressions(root);
+	search.GetMemoSearch().Prepare(1);
+	REQUIRE(search.ApplyRule(original, RuleId(3)) == NativeRuleResult::COMPLETED);
+	CHECK(memo.GetLogicalGroupExpressions(root) == alternatives);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (auto expression : {direct, contextual}) {
+		auto plan = memo.ExtractLogicalPlan(expression, *input.binder, budget);
+		auto shape = InspectAggregateContext(*plan);
+		CHECK_FALSE(shape.avg);
+		CHECK(shape.order == (ordered && expression == direct));
+		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*actual);
+		REQUIRE(actual->RowCount() == 1);
+		CHECK(actual->Collection().GetValue(0, 0) == Value::DOUBLE(2));
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO native aggregate contexts respect policies nullability order consumers and occurrence boundaries",
           "[cbo][cbo_native_rules][cbo_a58_aggregate_context_policy]") {
 	for (idx_t mode = 0; mode < 16; mode++) {

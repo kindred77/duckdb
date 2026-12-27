@@ -20,6 +20,10 @@ NativeStatisticsProvider &NativeRuleContext::GetStatistics() {
 	return search.GetStatistics();
 }
 
+TableIndex NativeRuleContext::BindProjectionOutput(GroupExpressionId source, TableIndex generated) {
+	return search.projection_outputs.try_emplace(memo.GetLogicalExpressionIdentity(source), generated).first->second;
+}
+
 bool NativeRuleContext::OptimizerDisabled(OptimizerType type) const {
 	if (policy) {
 		return !policy->enabled || policy->disabled.count(type);
