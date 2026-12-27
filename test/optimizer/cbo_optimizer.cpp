@@ -236,6 +236,31 @@ TEST_CASE("CBO unified native optimizer returns an executable zero quota incumbe
 	con.Rollback();
 }
 
+TEST_CASE("CBO zero quota skips ordered scan scheduling regardless of partition rules", "[cbo][cbo_optimizer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ordered_input AS SELECT i%10 k, i v FROM range(10000) t(i)"));
+	auto plan = [&]() {
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(
+		    con, "SELECT k, count(DISTINCT v) FROM ordered_input WHERE k>1 GROUP BY k ORDER BY k", binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 0;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().optional_work == 0);
+		REQUIRE(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::ORDER_BY) == 1);
+		con.Rollback();
+		return optimizer.GetInfo().mandatory_work;
+	};
+	const auto work = plan();
+	DBConfig::GetConfig(*con.context).SetDisabledOptimizers({OptimizerType::PARTITIONED_EXECUTION});
+	REQUIRE(plan() == work);
+}
+
 TEST_CASE("CBO unified search compares aggregate transformations with physical implementations",
           "[cbo][cbo_optimizer]") {
 	DuckDB db(nullptr);

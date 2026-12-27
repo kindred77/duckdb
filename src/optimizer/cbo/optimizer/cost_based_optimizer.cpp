@@ -256,8 +256,7 @@ struct InputRuleEligibility {
 	bool grouped_chain = false;
 
 	void ApplyRulePolicy(NativeRulePolicy &policy) const;
-	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget,
-	                   idx_t remaining);
+	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget);
 	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
 	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
 	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
@@ -318,7 +317,7 @@ static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &agg
 }
 
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, CBOAdmission admission,
-                     optional_ptr<InputRuleEligibility> eligible = nullptr) {
+                     optional_ptr<InputRuleEligibility> eligible = nullptr, bool configure_stages = false) {
 	context.InterruptCheck();
 	if (HasOptimizerCallbacks(context)) {
 		return false;
@@ -349,10 +348,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (entry.depth >= 1000 || ++nodes > 100000) {
 			return false;
 		}
-		if (eligible && entry.cte_scope.IsValid() && op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
+		if (configure_stages && eligible && entry.cte_scope.IsValid() &&
+		    op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			eligible->materialized_join_graph = true;
 		}
-		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		if (configure_stages && eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			// Mixed DISTINCT stages can introduce shared inputs and multiple aggregate branches.
 			if (op.expressions.size() > 1 && !eligible->multi_branch_distinct) {
 				for (auto &expression : op.expressions) {
@@ -429,7 +429,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-			eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
+			if (configure_stages) {
+				eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
+			}
 			for (auto &child : op.children) {
 				has_grouped_input |= child->type == LogicalOperatorType::LOGICAL_PROJECTION &&
 				                     child->children.size() == 1 &&
@@ -988,18 +990,16 @@ void InputRuleEligibility::ApplyRulePolicy(NativeRulePolicy &policy) const {
 }
 
 void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy,
-                                         SearchBudget &budget, idx_t remaining) {
+                                         SearchBudget &budget) {
 	const bool distinct_enabled = !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	if (!policy.disabled.count(OptimizerType::TOP_N) && !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) &&
 	    (plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 	     !policy.disabled.count(OptimizerType::CTE_INLINING))) {
 		ordered_scan = ClassifyOrderedScan(plan, budget, distinct_enabled);
 	}
-	if (remaining / 8 > 0) {
-		grouped_chain = grouped_aggregates >= 2 && !has_mark && IsGroupedCTEChain(plan, budget);
-		if (distinct_enabled && (multi_branch_distinct || has_mark)) {
-			distinct_input = ClassifyDistinctInput(plan, budget);
-		}
+	grouped_chain = grouped_aggregates >= 2 && !has_mark && IsGroupedCTEChain(plan, budget);
+	if (distinct_enabled && (multi_branch_distinct || has_mark)) {
+		distinct_input = ClassifyDistinctInput(plan, budget);
 	}
 }
 
@@ -1410,13 +1410,13 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
 	InputRuleEligibility eligible;
-	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, &eligible)) {
+	const bool configure_stages = !options.stages && policy.enabled && remaining / 8 > 0;
+	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, &eligible, configure_stages)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
 	eligible.ApplyRulePolicy(policy);
-	const bool default_search = !options.stages && policy.enabled;
-	if (default_search) {
-		eligible.ClassifyInput(*plan, policy, budget, remaining);
+	if (configure_stages) {
+		eligible.ClassifyInput(*plan, policy, budget);
 	}
 	mark(0);
 	MemoProfile memo_profile;
@@ -1442,7 +1442,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	                    inspect ? SearchEngine::CostHistory::KEEP : SearchEngine::CostHistory::DISCARD);
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
-	if (default_search && remaining / 8 > 0) {
+	if (configure_stages) {
 		eligible.ConfigureStages(stages, registry, aggregate_begin, aggregate_end, policy, memo, statistics, incumbent,
 		                         budget, remaining);
 		if (stages.back().optional_work_limit) {
