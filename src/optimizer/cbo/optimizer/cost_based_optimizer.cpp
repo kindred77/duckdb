@@ -820,20 +820,16 @@ static optional<double> DominantConditionalProducer(const CostContext &root, con
 	return nullopt;
 }
 
-static optional<double> DominantConsumerSort(const CostContext &root, const CostContext &consumer) {
+static bool DominantConsumerSort(const CostContext &root, const CostContext &consumer) {
 	if (consumer.input.operation != CostOperation::LIMIT || consumer.children.size() != 1) {
-		return nullopt;
+		return false;
 	}
 	auto &sort = *consumer.children.front();
 	if (sort.input.operation != CostOperation::SORT) {
-		return nullopt;
+		return false;
 	}
-	// Stop only if the entire alternative costs less than the original sort alone.
-	auto local = sort.cost.total - sort.cost.child_cost;
-	if (local > root.cost.total / 2 && local < root.cost.total) {
-		return local;
-	}
-	return nullopt;
+	const auto local = sort.cost.total - sort.cost.child_cost;
+	return local > root.cost.total / 2 && local < root.cost.total;
 }
 
 static bool HasExpandingGroupedJoin(const CostContext &root, SearchBudget &budget) {
@@ -1042,15 +1038,16 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	const bool expanding = grouped_graph && incumbent && partial && HasExpandingGroupedJoin(*incumbent, budget);
 	const bool filtered = filtered_aggregate_join && pushdown;
 	const bool range_split = ordered_scan == OrderedScanSearch::STAGED;
-	optional<double> cte_threshold;
-	auto cte_option = OptimizerType::TOP_N;
+	optional<OptimizerType> cte_option;
+	optional<double> threshold;
 	if (incumbent && !reuse && !expanding && !range_split && incumbent->input.operation == CostOperation::CTE) {
 		vector<reference<const CostContext>> producers;
 		auto &consumer = CTEConsumer(*incumbent, producers, budget);
-		if (producers.size() >= 2 && !filtered && !policy.disabled.count(OptimizerType::TOP_N)) {
-			cte_threshold = DominantConsumerSort(*incumbent, consumer);
+		if (producers.size() >= 2 && !filtered && !policy.disabled.count(OptimizerType::TOP_N) &&
+		    DominantConsumerSort(*incumbent, consumer)) {
+			cte_option = OptimizerType::TOP_N;
 		}
-		if (!cte_threshold && !distinct_split && !statistics.HasRecursiveCTE()) {
+		if (!cte_option && !distinct_split && !statistics.HasRecursiveCTE()) {
 			optional<double> conditional_target;
 			if (producers.size() >= 2 && !filtered && !multi_branch_distinct && partial && case_filter) {
 				conditional_target = DominantConditionalProducer(*incumbent, memo, budget, producers);
@@ -1059,37 +1056,36 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 				if (producers.size() == 1) {
 					producers.emplace_back(consumer);
 				}
-				cte_threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
-				if (cte_threshold) {
+				threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
+				if (threshold) {
 					cte_option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
 				}
 			}
-			if (!cte_threshold && conditional_target) {
-				cte_threshold = conditional_target;
+			if (!cte_option && conditional_target) {
+				threshold = conditional_target;
 				cte_option = OptimizerType::CASE_TO_FILTER_AGGREGATE;
 			}
 		}
 	}
 	// Producer choices multiply consumer contexts. Price relational alternatives before layout variants.
-	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_threshold;
+	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_option;
 	const bool conditional_join = !reuse && !expanding && partial && has_conditional_join && grouped_aggregates == 1 &&
-	                              !multi_branch_distinct && !filtered && !range_split && !cte_threshold && case_filter;
+	                              !multi_branch_distinct && !filtered && !range_split && !cte_option && case_filter;
 	const bool early_join = pushdown && simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
 	                        HasSmallJoinInputs(*incumbent, budget);
 	const bool set_join = filtered_set_join && grouped_aggregates == 1 && !has_mark && !multi_branch_distinct &&
-	                      !filtered && !cte_threshold && pushdown && build_side;
+	                      !filtered && !cte_option && pushdown && build_side;
 	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
 	                               conditional_join ||
-	                               (cte_threshold && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
-	if (reuse || expanding || filtered || bounded_expansion || cte_threshold) {
+	                               (cte_option && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
+	if (reuse || expanding || filtered || bounded_expansion || cte_option) {
 		// Price ordinary inputs before join or range expansion can exhaust the query budget.
 		vector<RuleId> early_rules;
-		auto threshold = cte_threshold;
-		const bool targeted = !distinct_split && (range_split || threshold);
+		const bool targeted = !distinct_split && (range_split || cte_option);
 		const bool aggregates = !targeted && (reuse || expanding || conditional_join);
 		bool price_join_layouts = false;
 		if (targeted) {
-			price_join_layouts = threshold && cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
+			price_join_layouts = cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
 		} else if (aggregates) {
 			price_join_layouts = conditional_join && price_conditional_layouts;
 		} else if (filtered && incumbent && !multi_branch_distinct && !distinct_join) {
@@ -1097,7 +1093,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 			price_join_layouts = !threshold && grouped_aggregates == 1 && !has_mark;
 		}
 		price_join_layouts = price_join_layouts && !policy.disabled.count(OptimizerType::COLUMN_LIFETIME);
-		const bool price_grouping = threshold || grouped_cte;
+		const bool price_grouping = cte_option || threshold || grouped_cte;
 		auto include = [&](idx_t i) {
 			auto &option = registry.GetExplorationRule(RuleId(i)).option;
 			if (price_join_layouts &&
@@ -1106,8 +1102,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 				return true;
 			}
 			if (targeted) {
-				return threshold ? (option && *option == cte_option)
-				                 : (!option || *option != OptimizerType::PARTITIONED_EXECUTION);
+				return cte_option ? option == cte_option : (!option || *option != OptimizerType::PARTITIONED_EXECUTION);
 			}
 			if (aggregates) {
 				return i >= aggregate_begin && i < aggregate_end;

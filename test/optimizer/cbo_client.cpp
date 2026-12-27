@@ -2121,33 +2121,52 @@ TEST_CASE("CBO prices CTE hash builds before expanding CTE alternatives", "[cbo]
 	}
 }
 
-TEST_CASE("CBO prices dominant consumer sorts before expanding CTE alternatives", "[cbo][cbo_cte_sort]") {
+TEST_CASE("CBO keeps join alternatives competitive after pricing a CTE consumer TopN", "[cbo][cbo_cte_sort]") {
+	const bool reverse_build = GENERATE(false, true);
+	const bool disabled = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(reverse_build, disabled, pruning);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
-	for (bool disabled : {false, true}) {
-		if (disabled) {
-			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
-		}
-		con.context->RunFunctionInTransaction([&]() {
-			Parser parser(*con.context);
-			parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i)), "
-			                  "b AS MATERIALIZED (SELECT i FROM range(12) t(i)) "
-			                  "SELECT x.i,a.i,b.i FROM range(30000000) x(i) LEFT JOIN a ON x.i=a.i "
-			                  "LEFT JOIN b ON x.i=b.i ORDER BY a.i,x.i LIMIT 20");
-			Planner planner(*con.context);
-			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizerOptions options;
-			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
-			auto plan = optimizer.Optimize(std::move(planner.plan));
-			auto &info = optimizer.GetInfo();
-			CHECK(info.optional_work <= options.optional_work_limit);
-			CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == !disabled);
-			if (!disabled) {
-				CHECK(info.selected_cost < info.incumbent_cost);
-			}
-		});
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
 	}
+	const string input =
+	    reverse_build ? "a JOIN range(100000) x(i) ON a.i=x.i" : "range(30000000) x(i) LEFT JOIN a ON x.i=a.i";
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("WITH a AS MATERIALIZED (SELECT i FROM range(10) t(i)), "
+		                  "b AS MATERIALIZED (SELECT i FROM range(12) t(i)) "
+		                  "SELECT x.i,a.i,b.i FROM " +
+		                  input + " LEFT JOIN b ON x.i=b.i ORDER BY a.i,x.i LIMIT 20");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		auto plan = optimizer.Optimize(std::move(planner.plan));
+		const auto &info = optimizer.GetInfo();
+		CHECK(info.optional_work <= options.optional_work_limit);
+		CHECK(info.outcome != SearchOutcome::COST_THRESHOLD_WITH_PLAN);
+		vector<reference<const PhysicalOperator>> pending {plan->Root()};
+		bool top_n = false;
+		while (!pending.empty()) {
+			auto &node = pending.back().get();
+			pending.pop_back();
+			top_n |= node.type == PhysicalOperatorType::TOP_N;
+			for (auto &child : node.children) {
+				pending.emplace_back(child.get());
+			}
+		}
+		CHECK(top_n == !disabled);
+		if (!disabled) {
+			CHECK(info.selected_cost < info.incumbent_cost);
+			if (reverse_build) {
+				CHECK(info.selected_join_alternatives > 0);
+			}
+		}
+	});
 }
 
 TEST_CASE("CBO estimates grouped extrema against the source key domain", "[cbo][cbo_extrema_domain]") {
