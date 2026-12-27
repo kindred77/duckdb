@@ -948,6 +948,8 @@ TEST_CASE("Memo revalidates frozen scalar bindings after interrupted parent rein
 
 TEST_CASE("CBO Memo cursors isolate implementation origins across publication and invalidation",
           "[cbo][cbo_physical_memo][cbo_member_cursor]") {
+	DuckDB db(nullptr);
+	Connection con(db);
 	Memo memo;
 	auto left = memo.InsertLogicalPlan(MemoConstant(1, 42));
 	auto right = memo.InsertLogicalPlan(MemoConstant(2, 42));
@@ -973,9 +975,18 @@ TEST_CASE("CBO Memo cursors isolate implementation origins across publication an
 	auto b = publish(second, 1, false);
 	auto sort = publish(first, 2, true);
 	REQUIRE(publish(first, 1, false) == a);
+	idx_t physical_position = 0;
+	SearchBudget initial(*con.context, 3);
+	for (auto expected : {a, b, sort}) {
+		CHECK(memo.NextPhysicalGroupExpression(right, physical_position, initial) == expected);
+	}
+	CHECK_FALSE(memo.NextPhysicalGroupExpression(left, physical_position, initial));
+	CHECK_FALSE(initial.IsExhausted());
 	REQUIRE(memo.NextImplementation(first) == a);
 	REQUIRE_FALSE(memo.NextImplementation(first, a));
 	auto c = publish(first, 3, false);
+	SearchBudget appended(*con.context, 1);
+	CHECK(memo.NextPhysicalGroupExpression(left, physical_position, appended) == c);
 	for (auto expected : {a, b, sort, c}) {
 		REQUIRE(memo.NextGroupExpression(left, position) == expected);
 	}
@@ -993,6 +1004,10 @@ TEST_CASE("CBO Memo cursors isolate implementation origins across publication an
 	memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(99)));
 	CHECK_FALSE(memo.NextImplementation(first));
 	CHECK_FALSE(memo.NextImplementation(second));
+	physical_position = 0;
+	SearchBudget empty(*con.context, 0);
+	CHECK_FALSE(memo.NextPhysicalGroupExpression(right, physical_position, empty));
+	CHECK_FALSE(empty.IsExhausted());
 	auto fresh = publish(first, 1, false);
 	CHECK(fresh != a);
 	CHECK(memo.NextImplementation(first) == fresh);
@@ -1002,10 +1017,14 @@ TEST_CASE("CBO Memo cursors isolate implementation origins across publication an
 	for (idx_t i = 2; i <= 64; i++) {
 		last = publish(first, i, false);
 	}
+	physical_position = 0;
 	auto previous = GroupExpressionId();
 	for (idx_t i = 1; i <= 64; i++) {
 		auto next = memo.NextImplementation(first, previous);
 		REQUIRE(next);
+		SearchBudget step(*con.context, 1);
+		REQUIRE(memo.NextPhysicalGroupExpression(right, physical_position, step) == next);
+		CHECK(step.GetConsumedWork(SearchWork::CONTEXT) == 1);
 		CHECK(memo.GetPhysicalExpression(*next).implementation == PhysicalOperatorId(i));
 		previous = *next;
 	}

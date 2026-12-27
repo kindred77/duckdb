@@ -227,7 +227,7 @@ public:
 	//! Charge skipped templates too. Pass nullopt for mandatory work and check optional budgets on an empty result.
 	optional<GroupExpressionId> NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
 	                                                       optional<SearchWork> work) const;
-	//! Visit raw member positions under the optimization budget, returning only current physical expressions.
+	//! Visit the current physical suffix in publication order. Reset position after a logical revision or merge.
 	optional<GroupExpressionId> NextPhysicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget) const;
 	//! Current non-enforcer implementations in insertion order for one logical expression.
 	optional<GroupExpressionId> NextImplementation(GroupExpressionId origin,
@@ -319,6 +319,7 @@ private:
 		GroupId parent;
 		GroupExpressionId representative;
 		vector<GroupExpressionId> expressions;
+		idx_t physical_begin = 0;
 		unordered_map<idx_t, RequestTable> requests;
 		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
@@ -360,6 +361,7 @@ private:
 		optional<NativePartitionEstimate> partition_estimate;
 	};
 	const GroupExpression &GetExpression(GroupExpressionId expression) const;
+	idx_t PhysicalBegin(const Group &group) const;
 	GroupId InsertLogicalPlanInternal(unique_ptr<LogicalOperator> plan, idx_t depth);
 	MemoInsertion InsertGroupExpressionInternal(
 	    unique_ptr<NativeOperatorSnapshot> snapshot, vector<GroupId> children,

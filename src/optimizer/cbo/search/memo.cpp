@@ -3462,6 +3462,16 @@ void Memo::RemoveLogicalParents(idx_t first_group) {
 	}
 }
 
+idx_t Memo::PhysicalBegin(const Group &group) const {
+	// A logical insertion or merge invalidates every physical member at once.
+	const auto &members = group.expressions;
+	if (members.empty()) {
+		return 0;
+	}
+	const auto &last = expressions[members.back().index]->physical;
+	return last && last->memo_version == version ? group.physical_begin : members.size();
+}
+
 optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescriptor physical, vector<GroupId> children,
                                                        const std::function<bool()> &permit_insert) {
 	GetOperatorSnapshot(physical.origin);
@@ -3584,7 +3594,8 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 	if (expressions.size() == expressions.capacity()) {
 		expressions.reserve(MaxValue<idx_t>(1, expressions.size() * 2));
 	}
-	auto &members = groups[group.index]->expressions;
+	auto &owner = *groups[group.index];
+	auto &members = owner.expressions;
 	if (members.size() == members.capacity()) {
 		members.reserve(MaxValue<idx_t>(1, members.size() * 2));
 	}
@@ -3600,6 +3611,7 @@ optional<MemoInsertion> Memo::InsertPhysicalExpression(PhysicalExpressionDescrip
 		}
 		tail = id;
 	}
+	owner.physical_begin = PhysicalBegin(owner);
 	expressions.push_back(std::move(expression));
 	members.push_back(id);
 	physical_expression_count++;
@@ -3666,18 +3678,14 @@ optional<GroupExpressionId> Memo::NextLogicalGroupExpression(GroupId group, idx_
 
 optional<GroupExpressionId> Memo::NextPhysicalGroupExpression(GroupId group, idx_t &position,
                                                               SearchBudget &budget) const {
-	const auto &members = groups[ResolveGroup(group).index]->expressions;
-	while (position < members.size()) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return nullopt;
-		}
-		auto id = members[position++];
-		const auto &physical = expressions[id.index]->physical;
-		if (physical && physical->memo_version == version) {
-			return id;
-		}
+	const auto &owner = *groups[ResolveGroup(group).index];
+	position = MaxValue(position, PhysicalBegin(owner));
+	if (position >= owner.expressions.size() || !budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		return nullopt;
 	}
-	return nullopt;
+	auto id = owner.expressions[position++];
+	D_ASSERT(expressions[id.index]->physical && expressions[id.index]->physical->memo_version == version);
+	return id;
 }
 
 vector<GroupExpressionId> Memo::GetGroupExpressions(GroupId group) const {

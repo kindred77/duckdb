@@ -3232,12 +3232,13 @@ TEST_CASE("CBO implementation visits leaf templates within each stage budget",
 	}
 }
 
-TEST_CASE("CBO group optimization resumes across obsolete physical templates",
+TEST_CASE("CBO group optimization resumes without revisiting obsolete physical templates",
           "[cbo][cbo_optimization_jobs][cbo_template_walk]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	constexpr idx_t width = 65;
+	const idx_t width = GENERATE(0, 65);
+	CAPTURE(width);
 	for (idx_t slice : {10000, 1, 7}) {
 		CAPTURE(slice);
 		Memo memo;
@@ -3280,8 +3281,8 @@ TEST_CASE("CBO group optimization resumes across obsolete physical templates",
 		REQUIRE(result.best);
 		CHECK(result.best->implementation == ImplementationId(2));
 		REQUIRE_FALSE(visits.empty());
-		// Two leaf implementations, then the logical member, obsolete templates and both current templates.
-		CHECK(visits.front() == 2 + 1 + width + 2);
+		// Publish and visit each current template once, regardless of the obsolete prefix.
+		CHECK(visits.front() == 2 * provider.candidates.size());
 		CHECK(engine.GetOptimizationContext(result.best->context).cost_contexts.size() == 2);
 	}
 	con.Rollback();
