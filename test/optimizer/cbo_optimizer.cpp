@@ -4264,33 +4264,67 @@ TEST_CASE("CBO prices conditional aggregates before expanding the join", "[cbo][
 	con.Rollback();
 }
 
-TEST_CASE("CBO prices filtered set joins before layout expansion", "[cbo][cbo_set_pricing]") {
+TEST_CASE("CBO prices filtered set join orientations and retains savings under a limited budget",
+          "[cbo][cbo_set_pricing]") {
 	const bool anti = GENERATE(false, true);
 	const bool prune = GENERATE(false, true);
-	const auto scenario = GENERATE(0, 1, 2);
-	CAPTURE(anti, prune, scenario);
+	enum class Scenario { BOTH, NO_PUSHDOWN, ONE_FILTER, FIXED_DIRECTION, LIMITED };
+	const auto scenario = GENERATE(Scenario::BOTH, Scenario::NO_PUSHDOWN, Scenario::ONE_FILTER,
+	                               Scenario::FIXED_DIRECTION, Scenario::LIMITED);
+	CAPTURE(anti, prune, idx_t(scenario));
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE x AS SELECT i, nullif(i%31,0) k FROM range(10000) t(i);"
 	                          "CREATE TABLE y AS SELECT i, nullif(i%31,0) k FROM range(10000) t(i); ANALYZE"));
-	if (scenario == 1) {
+	if (scenario == Scenario::NO_PUSHDOWN) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+	} else if (scenario == Scenario::FIXED_DIRECTION) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='build_side_probe_side'"));
 	}
 	con.BeginTransaction();
 	shared_ptr<Binder> binder;
 	const string operation = anti ? " EXCEPT " : " INTERSECT ";
-	const string predicate = scenario == 2 ? "" : " WHERE i>9000";
+	const string predicate = scenario == Scenario::ONE_FILTER ? "" : " WHERE i>9000";
 	auto plan = BindOptimizerQuery(
 	    con, "SELECT count(*) FROM (SELECT k FROM x WHERE i<1000" + operation + "SELECT k FROM y" + predicate + ") t",
 	    binder);
 	CostBasedOptimizerOptions options;
 	options.enable_pruning = prune;
+	if (scenario == Scenario::LIMITED) {
+		options.optional_work_limit = 4096;
+	}
 	CostBasedOptimizer optimizer(*binder, *con.context, options);
-	auto physical = optimizer.Optimize(std::move(plan));
+	set<JoinType> priced;
+	auto inspect = [&](const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
+		CHECK(winner.IsExecutable());
+		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+			for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+				if (!record->IsExecutable() || record->input.operation != CostOperation::HASH_JOIN) {
+					continue;
+				}
+				auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+				REQUIRE(op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				REQUIRE(join.conditions.size() == 1);
+				CHECK(join.conditions.front().GetComparisonType() == ExpressionType::COMPARE_NOT_DISTINCT_FROM);
+				priced.insert(join.join_type);
+			}
+		}
+	};
+	auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(plan), inspect);
+	auto physical = SealAndTranslate(*con.context, std::move(selection.root));
 	const auto &info = optimizer.GetInfo();
-	REQUIRE(info.stages.size() == (scenario == 0 ? 4 : 2));
+	REQUIRE_FALSE(info.stages.empty());
+	CHECK(info.optional_work <= options.optional_work_limit);
 	CHECK(info.stages.back().outcome == SearchOutcome::COMPLETED);
 	CHECK(info.selected_cost <= info.incumbent_cost);
+	CHECK(priced.count(anti ? JoinType::ANTI : JoinType::SEMI));
+	if (scenario == Scenario::LIMITED) {
+		CHECK(info.selected_cost < info.incumbent_cost);
+	} else {
+		CHECK(priced.count(anti ? JoinType::RIGHT_ANTI : JoinType::RIGHT_SEMI) ==
+		      idx_t(scenario != Scenario::FIXED_DIRECTION));
+	}
 	CHECK(OptimizerPhysicalCount(physical->Root(), PhysicalOperatorType::HASH_JOIN) == 1);
 	con.Rollback();
 }
