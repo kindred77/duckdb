@@ -31,6 +31,7 @@
 #include "duckdb/optimizer/remove_redundant_order.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/parsed_data/sample_options.hpp"
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -8611,6 +8612,49 @@ TEST_CASE("CBO resumed binding history preserves opaque and expanded inputs acro
 		auto resumed = run(true, true, cut);
 		REQUIRE(resumed.second == expected);
 	}
+}
+
+TEST_CASE("CBO partition covers verify scan repeatability without copying bind data",
+          "[cbo][cbo_partition_read_handle]") {
+	auto copies = make_shared_ptr<idx_t>(0);
+	auto input = RuleScan(5, copies);
+	auto &get = input->Cast<LogicalGet>();
+	get.function.stability = FunctionStability::CONSISTENT;
+	bool repeatable = true;
+	SECTION("stable scan") {
+	}
+	SECTION("non-repeatable sample") {
+		auto sample = make_uniq<SampleOptions>();
+		sample->sample_size = Value::DOUBLE(50);
+		sample->is_percentage = true;
+		sample->method = SampleMethod::SYSTEM_SAMPLE;
+		get.extra_info.sample_options = std::move(sample);
+		repeatable = false;
+	}
+	SECTION("volatile scan") {
+		get.function.stability = FunctionStability::VOLATILE;
+		repeatable = false;
+	}
+	vector<BoundOrderByNode> orders;
+	orders.emplace_back(
+	    OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(5), ProjectionIndex(0))));
+	auto order = make_uniq<LogicalOrder>(std::move(orders));
+	order->children.push_back(std::move(input));
+	order->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(order));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	const auto before = *copies;
+	auto split = [&]() {
+		return NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(1)}, TableIndex(10));
+	};
+	if (repeatable) {
+		REQUIRE_NOTHROW(split());
+	} else {
+		REQUIRE_THROWS_WITH(split(), Catch::Contains("repeatable leaf scan"));
+	}
+	CHECK(*copies == before);
 }
 
 TEST_CASE("CBO partition metadata reads do not copy bound scalar state", "[cbo][cbo_partition_read_handle]") {

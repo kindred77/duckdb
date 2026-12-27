@@ -1811,9 +1811,8 @@ NativeCandidatePlan NativeCandidatePlan::PartitionCover::Build(
 			throw InvalidInputException("Native partition cover cannot repeat parameters or effects");
 		}
 		if (node.type == LogicalOperatorType::LOGICAL_GET) {
-			auto scan = input.CopyOperatorWithoutChildren();
 			if (!inputs.empty() || node.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE ||
-			    ClassifyLogicalOperatorLocalRepeatability(*scan) != LogicalOperatorRepeatability::REPEATABLE) {
+			    ClassifyLogicalOperatorLocalRepeatability(node) != LogicalOperatorRepeatability::REPEATABLE) {
 				throw InvalidInputException("Native partition cover requires a repeatable leaf scan");
 			}
 			current = GroupExpressionId();
