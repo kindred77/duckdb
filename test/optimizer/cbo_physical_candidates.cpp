@@ -1270,15 +1270,16 @@ TEST_CASE("CBO string projection preparation resumes both scans and materializat
 	con.Rollback();
 }
 
-static void CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order,
-                                    idx_t producer_width = 0,
-                                    const std::function<void(const CostInput &)> &check_cost = {},
-                                    optional<CostOperation> target = nullopt, bool push_filter = false) {
+static idx_t CheckSelectedCostResume(Connection &con, const string &sql, bool prune, const OrderSpec &order,
+                                     idx_t producer_width = 0,
+                                     const std::function<void(const CostInput &)> &check_cost = {},
+                                     optional<CostOperation> target = nullopt, bool push_filter = false) {
 	struct Result {
 		double total;
 		double peak;
 		double startup;
 		idx_t generated;
+		idx_t work;
 		vector<idx_t> records;
 		vector<idx_t> storage;
 	};
@@ -1332,6 +1333,7 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		                result.best->cost.peak_memory_bytes,
 		                result.best->cost.startup,
 		                budget.GetConsumedWork(SearchWork::GENERATE),
+		                budget.GetConsumedWork() + budget.GetMandatoryWorkCount(),
 		                {},
 		                {}};
 		if (producer_width) {
@@ -1381,6 +1383,38 @@ static void CheckSelectedCostResume(Connection &con, const string &sql, bool pru
 		CHECK(resumed.records == serial.records);
 		CHECK(resumed.storage == serial.storage);
 	}
+	return serial.work;
+}
+
+TEST_CASE("CBO derives UNION ALL batch sizes and single-run pipelines in one visit per child",
+          "[cbo][cbo_native_physical][cbo_union_batches]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto measure = [&](idx_t threads) {
+		REQUIRE_NO_FAIL(con.Query("SET threads=" + to_string(threads)));
+		con.BeginTransaction();
+		const string sql = "SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3";
+		auto work = CheckSelectedCostResume(
+		    con, sql, prune, {}, 0,
+		    [&](const CostInput &input) {
+			    CHECK(input.output.batch_rows == 1);
+			    REQUIRE(bool(input.output.pipelines) == (threads == 1));
+			    if (input.output.pipelines) {
+				    const auto &runs = input.output.pipelines->Runs();
+				    REQUIRE(runs.size() == 3);
+				    for (idx_t i = 0; i < runs.size(); i++) {
+					    CHECK(runs[i].first_run == i);
+					    CHECK(runs[i].end_rows == double(i + 1));
+				    }
+			    }
+		    },
+		    CostOperation::UNION_ALL);
+		con.Rollback();
+		return work;
+	};
+	const auto parallel = measure(2);
+	CHECK(measure(1) == parallel);
 }
 
 struct CandidateStagedScan : TableScanPlan {

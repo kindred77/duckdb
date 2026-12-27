@@ -203,7 +203,7 @@ public:
 	}
 
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
-		return SetCost(scalar, OPERATION == CostOperation::UNION_ALL);
+		return SetCost(scalar);
 	}
 	optional_ptr<const ExecutionMapping> Mapping() const override {
 		return SetOperationMapping();

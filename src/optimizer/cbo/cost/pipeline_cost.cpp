@@ -95,6 +95,7 @@ struct PipelineProgress {
 	idx_t child = 0;
 	idx_t run = 0;
 	double skip = 0;
+	bool has_uncached = false;
 };
 
 struct CrossProductInput {
@@ -178,11 +179,14 @@ static void AppendCrossProductRun(CostPipelineLayout &layout, double rows, idx_t
 	slice(0, tail);
 }
 
-static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork &work,
+static void PreparePipelines(CostInput &cost, double offset, const SelectedCostInputs &selected,
                              unique_ptr<PipelineProgress> &progress, optional<CrossProductInput> cross = nullopt,
                              bool uncached = false) {
 	auto &output = uncached ? cost.output.uncached_pipelines : cost.output.pipelines;
-	if (output || !cost.output.local_rows || cost.output.has_unknown_rows) {
+	const bool summarize = !uncached && cost.operation == CostOperation::UNION_ALL;
+	const bool build =
+	    selected.sources.native_threads == 1 && !output && cost.output.local_rows && !cost.output.has_unknown_rows;
+	if (!build && !summarize) {
 		return;
 	}
 	if (!progress) {
@@ -193,12 +197,23 @@ static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork
 	auto &layout = cursor.layout;
 	// A cross product streams the left pipelines and scans its packed right input for each left chunk.
 	const auto inputs = cross ? idx_t(1) : cost.inputs.size();
-	for (auto &i = cursor.child; i < inputs && layout.Rows() < cost.output.local_rows; i++) {
+	for (auto &i = cursor.child; i < inputs && (summarize || layout.Rows() < cost.output.local_rows); i++) {
 		const auto &input = cost.inputs[i];
+		// The first run and the UNION batch summary use the same child visit.
+		if (summarize && !cursor.run) {
+			selected.work.Step();
+			AddUnionBatch(cost.output, input, i);
+			cursor.has_uncached |= bool(input.uncached_pipelines);
+		}
+		if (!build) {
+			continue;
+		}
 		const auto &pipelines = uncached && input.uncached_pipelines ? input.uncached_pipelines : input.pipelines;
 		const auto count = pipelines ? pipelines->Runs().size() : 1;
 		for (auto &j = cursor.run; j < count && layout.Rows() < cost.output.local_rows; j++) {
-			work.Step();
+			if (!summarize || j) {
+				selected.work.Step();
+			}
 			auto rows = input.local_rows;
 			auto batch = input.batch_rows;
 			CostPipelineLayout::Cycle cycle {};
@@ -229,7 +244,7 @@ static void PreparePipelines(CostInput &cost, double offset, NativeCandidateWork
 		}
 		cursor.run = 0;
 	}
-	if (layout.Rows() == cost.output.local_rows) {
+	if (build && layout.Rows() == cost.output.local_rows) {
 		output = make_shared_ptr<CostPipelineLayout>(std::move(layout));
 	}
 }
@@ -251,7 +266,7 @@ public:
 			if (offset.Type() == LimitNodeType::CONSTANT_VALUE || offset.Type() == LimitNodeType::UNSET) {
 				const auto skip = offset.Type() == LimitNodeType::UNSET ? 0 : double(offset.GetConstantValue());
 				// Even an aligned limit changes caching for later operators in this pipeline.
-				PreparePipelines(cost, skip, inputs.work, pipelines);
+				PreparePipelines(cost, skip, inputs, pipelines);
 			}
 		} else if (cost.output.global_rows == input.local_rows) {
 			cost.output.uncached_pipelines = input.uncached_pipelines;
@@ -326,29 +341,6 @@ void PrepareSetOperationCost(ClientContext &context, const NativeOperatorSnapsho
 	cost.window_inputs = std::move(cursor.windows);
 }
 
-class UnionTask final : public CostPreparationTask {
-public:
-	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
-		for (; next < cost.inputs.size(); ++next) {
-			inputs.work.Step();
-			AddUnionBatch(cost.output, cost.inputs[next], next);
-			has_uncached |= bool(cost.inputs[next].uncached_pipelines);
-		}
-		if (inputs.sources.native_threads == 1) {
-			PreparePipelines(cost, 0, inputs.work, pipelines);
-			if (has_uncached) {
-				PreparePipelines(cost, 0, inputs.work, uncached, nullopt, true);
-			}
-		}
-		return true;
-	}
-
-private:
-	idx_t next = 0;
-	unique_ptr<PipelineProgress> pipelines;
-	unique_ptr<PipelineProgress> uncached;
-	bool has_uncached = false;
-};
 class CrossProductTask final : public CostPreparationTask {
 public:
 	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
@@ -403,12 +395,12 @@ private:
 		}
 		const bool cache = cache_operators && cache_supported;
 		if (left.pipelines || uneven || right.local_rows > STANDARD_VECTOR_SIZE) {
-			PreparePipelines(cost, 0, work, pipelines, CrossProductInput {right.local_rows, cache});
+			PreparePipelines(cost, 0, inputs, pipelines, CrossProductInput {right.local_rows, cache});
 		} else {
 			cost.output.batch_rows = CrossProductBatch(left.local_rows, left.batch_rows, 0, right.local_rows, cache);
 		}
 		if ((small && cache) || left.uncached_pipelines) {
-			PreparePipelines(cost, 0, work, uncached, CrossProductInput {right.local_rows, false}, true);
+			PreparePipelines(cost, 0, inputs, uncached, CrossProductInput {right.local_rows, false}, true);
 		}
 	}
 };
@@ -435,14 +427,14 @@ private:
 };
 class SetTask final : public CostPreparationTask {
 public:
-	SetTask(idx_t nodes, bool concatenate) : nodes(nodes) {
-		if (concatenate) {
-			batches = make_uniq<UnionTask>();
-		}
+	explicit SetTask(idx_t nodes) : nodes(nodes) {
 	}
 	bool Apply(const SelectedCostInputs &inputs, CostInput &cost) override {
-		if (batches && !batches->Apply(inputs, cost)) {
-			return false;
+		if (cost.operation == CostOperation::UNION_ALL) {
+			PreparePipelines(cost, 0, inputs, pipelines);
+			if (pipelines->has_uncached) {
+				PreparePipelines(cost, 0, inputs, uncached, nullopt, true);
+			}
 		}
 		PrepareSetOperationCost(inputs.context, inputs.memo.GetOperatorSnapshot(inputs.owner.expression), double(nodes),
 		                        inputs.work, cost, progress);
@@ -451,12 +443,13 @@ public:
 
 private:
 	const idx_t nodes;
-	unique_ptr<UnionTask> batches;
+	unique_ptr<PipelineProgress> pipelines;
+	unique_ptr<PipelineProgress> uncached;
 	unique_ptr<SetOperationProgress> progress;
 };
 class SetPricing final : public CostProgram {
 public:
-	SetPricing(idx_t nodes, bool concatenate) : nodes(nodes), concatenate(concatenate) {
+	explicit SetPricing(idx_t nodes) : nodes(nodes) {
 	}
 	double ExpressionWork(const CostInput &cost) const override {
 		return cost.extra_cpu_work;
@@ -465,12 +458,11 @@ public:
 		return make_uniq<SetRequest>();
 	}
 	unique_ptr<CostPreparationTask> Start() const override {
-		return make_uniq<SetTask>(nodes, concatenate);
+		return make_uniq<SetTask>(nodes);
 	}
 
 private:
 	const idx_t nodes;
-	const bool concatenate;
 };
 template <class TASK>
 class PipelinePricing final : public CostProgram {
@@ -494,8 +486,8 @@ shared_ptr<const CostProgram> LimitCost(const NativeScalarProperties &scalar) {
 shared_ptr<const CostProgram> CrossProductCost(const NativeScalarProperties &scalar) {
 	return make_shared_ptr<const PipelinePricing<CrossProductTask>>(scalar.node_count);
 }
-shared_ptr<const CostProgram> SetCost(const NativeScalarProperties &scalar, bool concatenate) {
-	return make_shared_ptr<const SetPricing>(scalar.node_count, concatenate);
+shared_ptr<const CostProgram> SetCost(const NativeScalarProperties &scalar) {
+	return make_shared_ptr<const SetPricing>(scalar.node_count);
 }
 } // namespace cbo
 } // namespace duckdb
