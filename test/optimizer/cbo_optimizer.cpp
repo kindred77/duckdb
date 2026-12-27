@@ -2373,6 +2373,50 @@ TEST_CASE("CBO partition publication is atomic at the total work limit", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO partition bindings share only identical covers of the same source",
+          "[cbo][cbo_partition_binding][cbo_partition_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE pt_alias AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT k FROM pt_alias ORDER BY k", binder);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(logical));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto input = memo.GetChildGroups(source).at(0);
+	auto child = memo.GetRepresentativeExpressionId(input);
+	auto alias = memo.CopyRepresentativePlan(input);
+	alias->Cast<LogicalProjection>().table_index = binder->GenerateTableIndex();
+	auto added = memo.InsertGroupExpression(NativeOperatorSnapshot::CaptureOperator(std::move(alias)).snapshot,
+	                                        memo.GetChildGroups(child));
+	memo.MergeGroups(input, added.group);
+	Optimizer native(*binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativePartitionedExecutionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(native, memo, budget, registry);
+	REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+	const auto &records = search.GetCandidateRecords();
+	REQUIRE(records.size() == 2);
+	const auto split = records[0].insertion.expression;
+	CHECK(records[1].insertion.expression == split);
+	REQUIRE(memo.GetPartitionedOrderSource(split) == source);
+	auto index = memo.GetOperatorSnapshot(split).GetOperator().Cast<LogicalSetOperation>().table_index;
+	auto fixed = [&](int32_t cut, idx_t lower_rows) {
+		auto plan = NativeCandidatePlan::CreatePartitionedOrder(memo, source, {Value::INTEGER(cut)}, index, {},
+		                                                        {lower_rows, 5000000 - lower_rows});
+		auto inserted = memo.InsertEquivalentPlan(root, std::move(plan));
+		REQUIRE(inserted);
+		return inserted->expression;
+	};
+	auto first = fixed(1000, 1000);
+	CHECK(fixed(1000, 1000) == first);
+	CHECK(fixed(1001, 1000) != first);
+	CHECK(fixed(1000, 1001) != first);
+	con.Rollback();
+}
+
 TEST_CASE("CBO resumes a large scan split through range selection and cover construction",
           "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);

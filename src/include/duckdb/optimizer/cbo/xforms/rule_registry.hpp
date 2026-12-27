@@ -51,8 +51,8 @@ struct NativeRuleContext {
 		return prepared_statistics.get();
 	}
 	NativeStatisticsProvider &GetStatistics();
-	//! Only for a new root projection that restores the source's output slots.
-	TableIndex BindProjectionOutput(GroupExpressionId source, TableIndex generated);
+	//! Only for a new root whose output matches the source's output slots.
+	TableIndex BindRootOutput(GroupExpressionId source, TableIndex generated);
 
 private:
 	friend class NativeRuleSearch;
@@ -519,7 +519,7 @@ private:
 	unique_ptr<NativeStatisticsProvider> owned_statistics;
 	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
-	unordered_map<idx_t, TableIndex> projection_outputs;
+	unordered_map<idx_t, TableIndex> root_outputs;
 	unordered_map<idx_t, RuleBindings> generated_bindings;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;

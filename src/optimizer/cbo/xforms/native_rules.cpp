@@ -535,7 +535,7 @@ struct AggregateFunctionGeneration {
 		auto &plan = fragment.GetPlan();
 		if (plan->type == LogicalProjection::TYPE) {
 			auto &output = plan->Cast<LogicalProjection>().table_index;
-			output = context.BindProjectionOutput(source, output);
+			output = context.BindRootOutput(source, output);
 		}
 		if (input_context && !context.OptimizerDisabled(OptimizerType::REDUNDANT_ORDER)) {
 			RemoveRedundantOrder order;

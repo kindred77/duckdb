@@ -107,7 +107,8 @@ struct NativeCandidatePlan::PartitionGeneration {
 					     !statistics.HasConstantOrderPrefix(context.memo, binding.expression, ranges->key_index))) {
 						return;
 					}
-					union_index = context.optimizer.binder.GenerateTableIndex();
+					union_index =
+					    context.BindRootOutput(binding.expression, context.optimizer.binder.GenerateTableIndex());
 					cover.emplace(context.memo, binding.expression);
 				}
 				candidate = cover->Build(context.memo, ranges->boundaries, union_index, checkpoint, ranges->row_counts,
