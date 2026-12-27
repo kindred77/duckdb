@@ -16,6 +16,8 @@
 
 namespace duckdb {
 
+enum class JoinType : uint8_t;
+struct JoinCondition;
 class TupleDataLayout;
 
 //! Direct integer lookup for JoinHashTable.
@@ -63,6 +65,7 @@ public:
 	static constexpr idx_t DefaultRowCapacity() {
 		return MAX_BYTES / sizeof(uint64_t);
 	}
+	static bool SupportsDirectProbe(JoinType type, const vector<JoinCondition> &conditions);
 	void EnableDirectProbe(bool expand) {
 		expand_direct = expand;
 		direct_probe = true;

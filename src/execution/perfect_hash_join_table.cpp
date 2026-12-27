@@ -5,8 +5,18 @@
 #include "duckdb/common/array.hpp"
 #include "duckdb/common/types/row/tuple_data_layout.hpp"
 #include "duckdb/execution/ht_entry.hpp"
+#include "duckdb/common/enums/join_type.hpp"
+#include "duckdb/planner/joinside.hpp"
 
 namespace duckdb {
+
+bool PerfectHashJoinTable::SupportsDirectProbe(JoinType type, const vector<JoinCondition> &conditions) {
+	return (type == JoinType::INNER || type == JoinType::LEFT || type == JoinType::RIGHT || type == JoinType::OUTER ||
+	        type == JoinType::SEMI || type == JoinType::ANTI) &&
+	       conditions.size() == 1 && conditions.front().IsComparison() &&
+	       conditions.front().GetComparisonType() == ExpressionType::COMPARE_EQUAL &&
+	       conditions.front().GetLHS().GetReturnType() == LogicalType::INTEGER;
+}
 
 PerfectHashJoinTable::~PerfectHashJoinTable() {
 }

@@ -8,6 +8,7 @@
 namespace duckdb {
 
 namespace cbo {
+struct ExecutionRegistration;
 struct ImplementationMatcher;
 struct CandidatePreparation;
 } // namespace cbo
@@ -132,6 +133,7 @@ struct CostContext {
 	shared_ptr<const NativeStatisticsSnapshot> statistics;
 	shared_ptr<const NativeStatisticsSnapshot> baseline_statistics;
 	OptimizationContextId context;
+	shared_ptr<const cbo::ExecutionRegistration> registration;
 	//! A selected plan can outlive the request table that assigned its context ID.
 	shared_ptr<const OptimizationContextKey> key;
 	ImplementationId implementation;
@@ -222,6 +224,7 @@ struct FinalizedCandidate {
 	CostInput cost;
 	optional<PlanStatistics> statistics;
 	shared_ptr<const cbo::PhysicalBinding> parameters;
+	shared_ptr<const cbo::ExecutionRegistration> registration;
 };
 
 namespace cbo {

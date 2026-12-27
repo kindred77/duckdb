@@ -97,7 +97,6 @@ public:
 	idx_t source_stage = 0;
 	idx_t source_cost_context = 0;
 	idx_t estimated_cardinality = 0;
-	optional_idx known_rows;
 	double selected_cost = 0;
 	bool enforcer = false;
 

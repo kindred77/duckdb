@@ -2,7 +2,6 @@
 #include "duckdb/planner/logical_plan_verifier.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
-#include "duckdb/common/enums/physical_operator_type.hpp"
 #include "../translate/selection_bindings.hpp"
 #include "duckdb/optimizer/cbo/translate/execution_mapping.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
@@ -158,9 +157,6 @@ public:
 	unique_ptr<cbo::PhysicalExpression> ExtractPhysicalTree(GroupId root, const CostContext &selected,
 	                                                        optional_ptr<Binder> binder,
 	                                                        optional_ptr<Optimizer> join_filters, bool verify) {
-		if (binder && purpose == NativeSelectionPurpose::EXECUTION) {
-			offer = cbo::GetOperatorOffer(binder->context);
-		}
 		stage = selected.key->stage;
 		if (!stage.IsValid()) {
 			throw InternalException("Native selection has an invalid search stage");
@@ -212,51 +208,9 @@ private:
 	SearchStageId stage;
 	idx_t nodes = 0;
 	cbo::SelectedBounds bounds;
-	cbo::OperatorOffer offer;
 	bool has_join = false;
 	reference_set_t<const CostContext> active;
 	unordered_map<TableIndex, NativeSelectedCTEBinding> physical_cte_producers;
-
-	// Trial pricing is local to the winning operation. It cannot change the selected physical tree.
-	void SelectTrial(cbo::PhysicalExpression &node, const CostContext &plan) const {
-		if (!offer.registration || node.children.empty() || !node.children[0]->known_rows.IsValid()) {
-			return;
-		}
-		auto &binding = NativeBinding(node);
-		using Implementation = NativePhysicalImplementation;
-		const auto target = offer.registration->type;
-		switch (binding.implementation) {
-		case Implementation::HASH_JOIN: {
-			const auto &conditions = binding.local_operator->Cast<LogicalComparisonJoin>().conditions;
-			if (target != PhysicalOperatorType::HASH_JOIN || conditions.size() != 1 || !conditions[0].IsComparison() ||
-			    conditions[0].GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-			    conditions[0].GetLHS().GetReturnType() != LogicalType::INTEGER) {
-				return;
-			}
-			break;
-		}
-		case Implementation::PROJECTION:
-			if (plan.input.operation == CostOperation::PASS_THROUGH || target != PhysicalOperatorType::PROJECTION) {
-				return;
-			}
-			break;
-		case Implementation::UNGROUPED_AGGREGATE:
-		case Implementation::HASH_AGGREGATE:
-		case Implementation::PERFECT_HASH_AGGREGATE:
-		case Implementation::PARTITIONED_AGGREGATE:
-			if (target != PhysicalOperatorType::PROJECTION &&
-			    !(target == PhysicalOperatorType::UNGROUPED_AGGREGATE &&
-			      binding.implementation == Implementation::UNGROUPED_AGGREGATE)) {
-				return;
-			}
-			break;
-		default:
-			return;
-		}
-		if (offer.cheaper(node.children[0]->known_rows.GetIndex())) {
-			binding.registration = offer.registration;
-		}
-	}
 
 	void CheckCurrent() const {
 		budget.CheckInterrupt();
@@ -347,7 +301,6 @@ private:
 		result->source_stage = plan.key->stage.index;
 		result->source_cost_context = plan.id.index;
 		result->estimated_cardinality = recipe.estimated_cardinality;
-		result->known_rows = plan.statistics->rows;
 		result->selected_cost = plan.cost.total;
 		result->enforcer = plan.enforcer;
 		if (plan.properties.native_source_order &&
@@ -458,7 +411,9 @@ private:
 				BindSelectedLayout(*result, plan.expression, raw_group, recipe, *binder, cte_instance);
 			}
 			CheckOutputLayout(*result);
-			SelectTrial(*result, plan);
+			if (purpose == NativeSelectionPurpose::EXECUTION) {
+				binding.registration = plan.registration;
+			}
 			if (endpoints) {
 				auto &op = *binding.local_operator;
 				switch (binding.implementation) {

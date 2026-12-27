@@ -1143,6 +1143,7 @@ struct SearchEngine::State {
 		}
 		plan->implementation = finalized.implementation;
 		plan->parameters = std::move(finalized.parameters);
+		plan->registration = std::move(finalized.registration);
 		plan->properties = std::move(finalized.properties);
 		auto &properties = plan->properties;
 		properties.Validate(context.key->environment.topology);

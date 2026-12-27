@@ -1,5 +1,6 @@
 #pragma once
 #include "duckdb/optimizer/cbo/engine/selection_catalog.hpp"
+#include "duckdb/optimizer/cbo/xforms/implementation_offers.hpp"
 #include "../metadata/cost_metadata.hpp"
 #include "../translate/selected_layouts.hpp"
 
@@ -15,6 +16,7 @@ struct SearchSnapshot {
 	NativeStatisticsProvider &statistics;
 	using MemoVersion = pair<idx_t, idx_t>;
 
+	const OperatorOffer operator_offer = GetOperatorOffer(context);
 	mutable cbo::SelectedLayouts selected_layouts;
 	string default_collation;
 	idx_t perfect_hash_threshold;

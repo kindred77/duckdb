@@ -1,4 +1,7 @@
 #include "selected_cost.hpp"
+#include "duckdb/common/enums/physical_operator_type.hpp"
+#include "duckdb/execution/perfect_hash_join_table.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 
 namespace duckdb {
 namespace cbo {
@@ -144,6 +147,14 @@ public:
 			if (!program) {
 				program = recipe.parameters;
 			}
+			const auto &offer = query.operator_offer;
+			if (offer.registration && !owner.children.empty()) {
+				const auto rows = owner.children.front()->statistics->rows;
+				if (rows.IsValid() && SupportsTrial(offer.registration->type, result.cost, program) &&
+				    offer.cheaper(rows.GetIndex())) {
+					result.registration = offer.registration;
+				}
+			}
 			// Registration may suspend after the parameter program has taken ownership of the expressions.
 			cursor.ready = true;
 			return finish(recipe);
@@ -166,6 +177,25 @@ public:
 	}
 
 private:
+	// A verification trial authorizes a kernel on this layout without discounting the plan against its control.
+	bool SupportsTrial(PhysicalOperatorType target, const CostInput &input,
+	                   const shared_ptr<const FamilyParameters> &program) const {
+		using Implementation = NativePhysicalImplementation;
+		if (target == PhysicalOperatorType::PROJECTION) {
+			return (implementation == Implementation::PROJECTION && input.operation != CostOperation::PASS_THROUGH) ||
+			       ReadParameters<NativeAggregateCandidateProgram, false>(program);
+		}
+		if (target == PhysicalOperatorType::UNGROUPED_AGGREGATE) {
+			return implementation == Implementation::UNGROUPED_AGGREGATE;
+		}
+		if (target != PhysicalOperatorType::HASH_JOIN || implementation != Implementation::HASH_JOIN) {
+			return false;
+		}
+		const auto &op = query.memo.GetOperatorSnapshot(base->expression).GetOperator();
+		const auto &join = op.Cast<LogicalComparisonJoin>();
+		return PerfectHashJoinTable::SupportsDirectProbe(join.join_type, join.conditions);
+	}
+
 	SearchSnapshot &query;
 	RecipeCatalog &recipes;
 	SearchSnapshot::MemoVersion version;

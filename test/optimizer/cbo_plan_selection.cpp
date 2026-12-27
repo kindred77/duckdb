@@ -805,6 +805,77 @@ TEST_CASE("CBO propagates COPY statistics once before enumerating inputs", "[cbo
 	}
 }
 
+TEST_CASE("CBO extraction preserves the trial decision of a priced child selection",
+          "[cbo][cbo_operator_pricing][cbo_trial_selection]") {
+	using Experiment = selfevol::FilterExperiment;
+	using Target = Experiment::Target;
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE l AS SELECT i::INT k FROM range(64) t(i);"
+	                          "CREATE TABLE r AS FROM l"));
+	auto &context = *con.context;
+	auto check = [&](Target target, const string &sql, bool eligible = true, bool unknown = false) {
+		for (double setup : {-1.0, 31.0, 32.0, 33.0}) {
+			CAPTURE(sql, setup, unknown);
+			con.BeginTransaction();
+			if (setup >= 0) {
+				Experiment::EnableOperatorPricing(context, target, {1, 1, 0.5, setup});
+			}
+			Parser parser(context);
+			parser.ParseQuery(sql);
+			Planner planner(context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			if (unknown) {
+				auto &get = planner.plan->children.at(0)->Cast<LogicalGet>();
+				get.function.statistics = nullptr;
+				get.function.statistics_extended = nullptr;
+				get.function.cardinality = [](ClientContext &, const FunctionData *) {
+					return make_uniq<NodeStatistics>();
+				};
+			}
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(context, 100000);
+			NativeStatisticsProvider statistics(context, memo, budget);
+			PhysicalSearchSession provider(context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+			REQUIRE(result.best);
+			if (unknown) {
+				REQUIRE_FALSE(result.best->children.at(0)->statistics->rows.IsValid());
+			}
+			auto count = [&](NativeSelectionPurpose purpose = NativeSelectionPurpose::EXECUTION) {
+				auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *result.best, provider, budget,
+				                                                     *planner.binder, purpose);
+				idx_t registrations = 0;
+				VisitSelectedFixture(*tree, [&](cbo::PhysicalExpression &node) {
+					registrations += bool(NativeBinding(node).registration);
+				});
+				return registrations;
+			};
+			const bool cheaper = eligible && !unknown && setup == 31;
+			CHECK(count(NativeSelectionPurpose::LOGICAL_INSPECTION) == 0);
+			CHECK(count() == idx_t(cheaper));
+			Experiment::DisableOperatorPricing(context);
+			if (!cheaper) {
+				Experiment::EnableOperatorPricing(context, target, {1, 1, 0.5, 0});
+			}
+			CHECK(count() == idx_t(cheaper));
+			Experiment::DisableOperatorPricing(context);
+			con.Rollback();
+		}
+	};
+	check(Target::JOIN, "SELECT l.k FROM l JOIN r ON l.k=r.k");
+	check(Target::PROJECTION, "SELECT k+1 FROM l");
+	check(Target::SUMMARY, "SELECT sum(k) FROM l");
+	check(Target::JOIN, "SELECT l.k FROM l JOIN r ON l.k IS NOT DISTINCT FROM r.k", false);
+	check(Target::PROJECTION, "SELECT k FROM l", false);
+	check(Target::PROJECTION, "SELECT i+1 FROM range(64) t(i)", true, true);
+}
+
 TEST_CASE("CBO freezes optional operator pricing before sealing a selected join",
           "[cbo][cbo_operator_pricing][cbo_selection_integrity]") {
 	using Experiment = selfevol::FilterExperiment;
