@@ -9163,6 +9163,7 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 	REQUIRE(selected.best);
 	vector<unique_ptr<LogicalOperator>> pruned;
 	bool physical_pruned = false;
+	bool single_projection = false;
 	for (auto &cost : engine.GetOptimizationContext(selected.best->context).cost_contexts) {
 		if (!cost->IsExecutable()) {
 			continue;
@@ -9178,6 +9179,8 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 			    selected_pruned_layout =
 			        candidate_shape.first == native_shape.first && candidate_shape.second <= native_shape.second;
 			    if (selected_pruned_layout) {
+				    single_projection |=
+				        logical.type == LogicalProjection::TYPE && candidate_shape.second == types.size();
 				    auto copy = logical.Copy(*con.context);
 				    copy->ResolveOperatorTypes();
 				    pruned.push_back(std::move(copy));
@@ -9247,6 +9250,7 @@ TEST_CASE("CBO unused aggregate consumers prune projection slots without removin
 	}
 	REQUIRE_FALSE(pruned.empty());
 	REQUIRE(physical_pruned);
+	REQUIRE(single_projection);
 	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 	for (auto &candidate : pruned) {
 		auto actual = con.Query(make_uniq<LogicalPlanStatement>(std::move(candidate)));

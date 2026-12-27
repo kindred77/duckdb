@@ -570,11 +570,57 @@ struct DistinctAggregateGeneration {
 
 struct UnusedAggregateGeneration {
 	unique_ptr<AggregateOutputPruner> pruner;
+	optional_ptr<LogicalOperator> current;
+	vector<unique_ptr<Expression>> forwarded;
+
 	bool Rewrite(NativeRuleContext &context, NativeRuleFragment &fragment, const std::function<void()> &checkpoint) {
 		if (!pruner) {
 			pruner = make_uniq<AggregateOutputPruner>(context.optimizer, *fragment.GetPlan(), checkpoint);
 		}
-		return pruner->Prune();
+		if (!current) {
+			if (!pruner->Prune()) {
+				return false;
+			}
+			current = *fragment.GetPlan();
+		}
+		// Pruning can leave successive projections forwarding the same slots under different names.
+		while (!current->children.empty()) {
+			auto &input = current->children.front();
+			auto &outputs = current->expressions;
+			if (current->type != LogicalProjection::TYPE || input->type != LogicalProjection::TYPE ||
+			    input->children.empty() || outputs.empty() || outputs.size() != input->expressions.size()) {
+				checkpoint();
+				current = *input;
+				continue;
+			}
+			auto table = input->Cast<LogicalProjection>().table_index;
+			while (forwarded.size() < outputs.size()) {
+				checkpoint();
+				auto i = forwarded.size();
+				auto &outer = *outputs[i];
+				auto &inner = *input->expressions[i];
+				if (outer.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+				    inner.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					break;
+				}
+				auto &ref = outer.Cast<BoundColumnRefExpression>();
+				auto &source = inner.Cast<BoundColumnRefExpression>();
+				if (ref.Depth() || source.Depth() || ref.Binding() != ColumnBinding(table, ProjectionIndex(i)) ||
+				    !ref.GetReturnType().EqualsIncludingCollation(source.GetReturnType())) {
+					break;
+				}
+				forwarded.push_back(ref.WithBinding(source.Binding()));
+			}
+			if (forwarded.size() == outputs.size()) {
+				outputs.swap(forwarded);
+				auto child = std::move(input->children.front());
+				input = std::move(child);
+			} else {
+				current = *input;
+			}
+			forwarded.clear();
+		}
+		return true;
 	}
 	void Finish(NativeRuleContext &, NativeRuleFragment &) {
 		pruner.reset();
