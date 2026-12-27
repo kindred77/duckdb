@@ -37,7 +37,8 @@
 
 namespace duckdb {
 
-static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right);
+static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right,
+                                    bool renamed_projection = false);
 
 Memo::Memo(idx_t maximum_depth_p, idx_t maximum_nodes_p, optional_ptr<MemoProfile> profile)
     : maximum_depth(maximum_depth_p), maximum_nodes(maximum_nodes_p), profile(profile) {
@@ -756,10 +757,15 @@ static void DiscardIndexAppends(Index &index, IsAppended is_appended) {
 }
 
 static void RollbackLogicalIndexAppends(unordered_map<hash_t, vector<GroupExpressionId>> &index,
+                                        unordered_map<hash_t, vector<GroupExpressionId>> &projection_results,
                                         unordered_map<hash_t, vector<pair<GroupId, GroupId>>> &alias_index,
                                         idx_t first_expression, idx_t first_group) {
 	// Insertions append entries. Group merging rolls back its own index changes before unwinding here.
-	DiscardIndexAppends(index, [&](GroupExpressionId expression) { return expression.index >= first_expression; });
+	auto appended = [&](GroupExpressionId expression) {
+		return expression.index >= first_expression;
+	};
+	DiscardIndexAppends(index, appended);
+	DiscardIndexAppends(projection_results, appended);
 	DiscardIndexAppends(alias_index,
 	                    [&](const pair<GroupId, GroupId> &alias) { return alias.second.index >= first_group; });
 }
@@ -780,7 +786,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
+		RollbackLogicalIndexAppends(index, projection_results, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		throw;
@@ -814,11 +820,13 @@ optional<ExpressionOrigin> Memo::GetExpressionOrigin(GroupExpressionId expressio
 	return GetExpression(expression).origin;
 }
 
-GroupId Memo::GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
-                                       const vector<idx_t> &output_mapping) const {
+GroupId Memo::GetInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
+                                 const vector<idx_t> &output_mapping) const {
 	const auto &group = *groups[target.index];
 	const auto &types = snapshot.GetOperator().types;
-	if (group.parent != target || group.original_bindings != snapshot.GetOutputBindings() ||
+	if (group.parent != target ||
+	    (snapshot.GetOperator().type != LogicalProjection::TYPE &&
+	     group.original_bindings != snapshot.GetOutputBindings()) ||
 	    group.types.size() != types.size() || (!output_mapping.empty() && output_mapping.size() != types.size())) {
 		return GroupId();
 	}
@@ -839,7 +847,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	if (origin) {
 		origin->intermediate = false;
 	}
-	auto insertion_target = snapshot ? GetDirectInsertionTarget(target, *snapshot, output_mapping) : GroupId();
+	auto insertion_target = snapshot ? GetInsertionTarget(target, *snapshot, output_mapping) : GroupId();
 	auto old_groups = groups.size();
 	auto old_expressions = expressions.size();
 	auto old_version = version;
@@ -858,7 +866,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
+		RollbackLogicalIndexAppends(index, projection_results, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -875,7 +883,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	ResolveGroup(target);
 	ValidateExpressionOrigin(target, origin);
 	candidate.GetRootOutputBindings();
-	const auto insertion_target = GetDirectInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
+	const auto insertion_target = GetInsertionTarget(target, candidate.RootSnapshot(), output_mapping);
 	GroupExpressionId empty_join_source;
 	if (candidate.empty_join) {
 		const auto &proof = *candidate.empty_join;
@@ -1312,7 +1320,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		groups.resize(old_groups);
 		TruncateStatisticsSources(old_expressions);
 		expressions.resize(old_expressions);
-		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
+		RollbackLogicalIndexAppends(index, projection_results, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
 		binding_epoch++;
@@ -1558,7 +1566,30 @@ MemoInsertion Memo::InsertGroupExpressionInternal(
 			}
 		}
 	}
-	if (insertion_target.IsValid()) {
+	// A rule can allocate fresh output names each time it rediscovers a projection.
+	// Index only private roots by their original inputs. Merging groups never changes this key.
+	if (insertion_target.IsValid() && origin && !origin->intermediate && !expression->occurrence &&
+	    expression->snapshot->GetOperator().type == LogicalProjection::TYPE && expression->children.size() == 1 &&
+	    groups[insertion_target.index]->original_bindings != expression->snapshot->GetOutputBindings()) {
+		auto key = CombineHash(origin->source.index, origin->rule.index);
+		key = CombineHash(key, expression->children.front().index);
+		for (auto &item : expression->snapshot->GetOperator().expressions) {
+			key = CombineHash(key, item->Hash());
+		}
+		auto &published = projection_results[key];
+		for (auto id : published) {
+			auto &previous = *expressions[id.index];
+			if (!previous.duplicate.IsValid() && previous.origin->source == origin->source &&
+			    previous.origin->rule == origin->rule && previous.children == expression->children &&
+			    HasSameOutputCoordinates(insertion_target, previous.group) &&
+			    GroupExpressionsEqual(*expression, previous, true)) {
+				return {insertion_target, id};
+			}
+		}
+		published.emplace_back(expressions.size());
+	}
+	if (insertion_target.IsValid() &&
+	    groups[insertion_target.index]->original_bindings == expression->snapshot->GetOutputBindings()) {
 		vector<bool> visited(groups.size(), false);
 		const bool creates_cycle =
 		    std::any_of(expression->children.begin(), expression->children.end(),
@@ -1775,7 +1806,8 @@ static bool FilterExpressionsCanCommute(const LogicalOperator &op) {
 	return true;
 }
 
-static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right) {
+static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOperator &right,
+                                    bool renamed_projection) {
 	if (left.type != right.type || left.types != right.types) {
 		return false;
 	}
@@ -1872,7 +1904,8 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 		return true;
 	}
 	case LogicalOperatorType::LOGICAL_PROJECTION:
-		return left.Cast<LogicalProjection>().table_index == right.Cast<LogicalProjection>().table_index;
+		return renamed_projection ||
+		       left.Cast<LogicalProjection>().table_index == right.Cast<LogicalProjection>().table_index;
 	case LogicalOperatorType::LOGICAL_EXPRESSION_GET: {
 		auto &a = left.Cast<LogicalExpressionGet>();
 		auto &b = right.Cast<LogicalExpressionGet>();
@@ -2387,7 +2420,8 @@ bool Memo::HasIdentityUnaryInputs(const GroupExpression &expression) const {
 	return true;
 }
 
-bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const {
+bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right,
+                                 bool renamed_projection) const {
 	PlanningCallbackProfiler<0> timer(ProfileCounter(MemoProfileKind::EQUAL));
 	if (bool(left.partition_estimate) != bool(right.partition_estimate) ||
 	    (left.partition_estimate && !(*left.partition_estimate == *right.partition_estimate))) {
@@ -2432,6 +2466,11 @@ bool Memo::GroupExpressionsEqual(const GroupExpression &left, const GroupExpress
 	}
 	auto &a = left.snapshot->GetOperator();
 	auto &b = right.snapshot->GetOperator();
+	if (renamed_projection) {
+		// Identical child groups have identical input coordinates.
+		D_ASSERT(left.children == right.children && a.type == LogicalProjection::TYPE && b.type == a.type);
+		return OperatorParametersEqual(a, b, true);
+	}
 	if (a.type == b.type &&
 	    (a.type != LogicalOperatorType::LOGICAL_FILTER ||
 	     a.Cast<LogicalFilter>().projection_map.empty() == b.Cast<LogicalFilter>().projection_map.empty()) &&

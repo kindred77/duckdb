@@ -1563,6 +1563,96 @@ TEST_CASE("CBO candidate submission retains alternatives and deduplicates repeat
 	REQUIRE_FALSE(sink.GetCandidateRecords()[1].memo_changed);
 }
 
+TEST_CASE("Independent projection names do not share a scalar comparison bucket",
+          "[cbo][cbo_rules][cbo_projection_publication]") {
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	const idx_t count = 128;
+	for (idx_t i = 0; i < count; i++) {
+		memo.InsertLogicalPlan(RuleConstant(i + 1, 42));
+	}
+	CHECK(memo.GetGroupCount() == count + 1);
+	CHECK(profile.counters[static_cast<idx_t>(MemoProfileKind::EQUAL)].calls <= 2 * count);
+}
+
+TEST_CASE("An interrupted projection merge does not publish a reusable result",
+          "[cbo][cbo_rules][cbo_projection_publication]") {
+	Memo memo;
+	auto target = memo.InsertLogicalPlan(RuleConstant(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto children = memo.GetChildGroups(source);
+	ExpressionOrigin origin {RuleId(3), source, false};
+	const auto before = memo.GetExpressionCount();
+	auto stop = [&]() {
+		if (memo.GetExpressionCount() > before) {
+			throw InterruptException();
+		}
+	};
+	REQUIRE_THROWS_MATCHES(
+	    memo.InsertEquivalentExpression(target, RuleConstantSnapshot(2, 42), children, {}, origin, stop),
+	    std::exception, ExceptionMatches(ExceptionType::INTERRUPT, Catch::Contains("Interrupted")));
+	CHECK(memo.GetExpressionCount() == before);
+	// Reuse the rolled-back id for an unrelated projection before retrying.
+	auto independent = memo.InsertLogicalPlan(RuleConstant(3, 0));
+	auto next = memo.InsertEquivalentExpression(target, RuleConstantSnapshot(4, 42), children, {}, origin);
+	CHECK(memo.ResolveGroup(independent) != memo.ResolveGroup(next.group));
+	CHECK(memo.GetLogicalGroupExpressions(target).size() == 2);
+	auto repeated = memo.InsertEquivalentExpression(target, RuleConstantSnapshot(5, 42), children, {}, origin);
+	CHECK(next.expression == repeated.expression);
+}
+
+TEST_CASE("Repeated projection results retain target coordinates without interning fresh names",
+          "[cbo][cbo_rules][cbo_projection_publication]") {
+	const bool plan = GENERATE(false, true);
+	CAPTURE(plan);
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto pair = [](idx_t table) {
+		auto op = RuleConstant(table, 42);
+		op->expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+		op->ResolveOperatorTypes();
+		return op;
+	};
+	auto target = memo.InsertLogicalPlan(pair(1));
+	auto source = memo.GetRepresentativeExpressionId(target);
+	auto child = memo.GetChildGroups(source)[0];
+	SearchBudget budget(*con.context, 100);
+	NativeCandidateSink sink(memo, budget);
+	auto publish = [&](idx_t table, vector<idx_t> mapping) {
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(pair(table)).snapshot;
+		if (!plan) {
+			return sink.InsertCandidate(RuleId(3), source, target, std::move(snapshot), {child}, std::move(mapping));
+		}
+		NativeCandidatePlan candidate;
+		candidate.AddExpression(std::move(snapshot), {NativeCandidateInput::ExistingGroup(child)});
+		return sink.InsertPlanCandidate(RuleId(3), source, target, std::move(candidate), std::move(mapping));
+	};
+	auto first = publish(2, {});
+	REQUIRE(first);
+	CHECK(first->expression != source);
+	auto version = memo.GetVersion();
+	auto repeated = publish(3, {0, 1});
+	REQUIRE(repeated);
+	CHECK(repeated->expression == first->expression);
+	CHECK(memo.GetVersion() == version);
+	CHECK_FALSE(sink.GetCandidateRecords().back().memo_changed);
+	auto reordered = publish(4, {1, 0});
+	REQUIRE(reordered);
+	CHECK(reordered->expression != first->expression);
+	CHECK(memo.GetOutputSlotMapping(memo.GetExpressionGroup(reordered->expression)) == vector<idx_t> {1, 0});
+	REQUIRE_THROWS_MATCHES(publish(5, {0, 0}), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("bijection")));
+	auto independent = memo.InsertLogicalPlan(pair(6));
+	CHECK(memo.ResolveGroup(independent) != memo.ResolveGroup(target));
+	// An exact name match still joins the groups, even after a possible rename match.
+	auto original = memo.GetRepresentativeExpressionId(independent);
+	auto exact = publish(6, {});
+	REQUIRE(exact);
+	CHECK(exact->expression == original);
+	CHECK(memo.ResolveGroup(independent) == memo.ResolveGroup(target));
+}
+
 TEST_CASE("CBO candidate history moves linearly across repeated publications", "[cbo][cbo_rules][cbo_record_growth]") {
 	const bool plan = GENERATE(false, true);
 	CAPTURE(plan);

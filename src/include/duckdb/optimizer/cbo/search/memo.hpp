@@ -368,8 +368,8 @@ private:
 	    optional<ExpressionOrigin> origin = nullopt, GroupId insertion_target = GroupId(),
 	    GroupExpressionId shared_aggregate_source = GroupExpressionId(), idx_t source_occurrence = 0,
 	    GroupExpressionId empty_join_source = GroupExpressionId(), idx_t merged_scan_occurrence = 0);
-	GroupId GetDirectInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
-	                                 const vector<idx_t> &output_mapping) const;
+	GroupId GetInsertionTarget(GroupId target, const NativeOperatorSnapshot &snapshot,
+	                           const vector<idx_t> &output_mapping) const;
 	MemoInsertion InsertNewGroupMember(GroupId group, unique_ptr<GroupExpression> expression, hash_t hash);
 	unique_ptr<LogicalOperator> CopyOperatorWithRemappedInputs(const GroupExpression &expression) const;
 	optional_ptr<PlanningCallbackCounter> ProfileCounter(MemoProfileKind kind) const;
@@ -377,7 +377,8 @@ private:
 	bool HasIdentityUnaryInputs(const GroupExpression &expression) const;
 	struct MergeState;
 	hash_t HashGroupExpression(const GroupExpression &expression, optional_ptr<MergeState> merge = nullptr) const;
-	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right) const;
+	bool GroupExpressionsEqual(const GroupExpression &left, const GroupExpression &right,
+	                           bool renamed_projection = false) const;
 	// Borrow only until the next plan extraction or Memo mutation.
 	const vector<ColumnBinding> &GetCachedOutputBindings(GroupId group) const;
 	vector<ColumnBinding> GetNormalizedOutputBindings(const GroupExpression &expression) const;
@@ -415,6 +416,7 @@ private:
 	vector<GroupExpressionId> statistics_sources;
 	idx_t statistics_sources_version = 0;
 	unordered_map<hash_t, vector<GroupExpressionId>> index;
+	unordered_map<hash_t, vector<GroupExpressionId>> projection_results;
 	unordered_map<hash_t, vector<pair<GroupId, GroupId>>> alias_index;
 	idx_t maximum_depth;
 	idx_t maximum_nodes;
