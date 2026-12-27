@@ -386,19 +386,27 @@ hash_t NativeStatisticsSnapshot::ComputeHash() const {
 	return hash;
 }
 
-bool NativeStatisticsSnapshot::HasCurrentGroup(const Memo &memo, SearchBudget &budget) const {
+template <class Visit>
+static bool VisitCurrentDependencies(const NativeStatisticsSnapshot &snapshot, const Memo &memo, SearchBudget &budget,
+                                     Visit visit) {
+	const auto group = snapshot.group;
 	if (!group.IsValid() || group.index >= memo.GetGroupCount() ||
-	    !(group_version == memo.GetLogicalPropertiesVersion(group))) {
+	    !(snapshot.group_version == memo.GetLogicalPropertiesVersion(group))) {
 		return false;
 	}
-	for (auto &dependency : dependencies) {
+	for (auto &dependency : snapshot.dependencies) {
 		budget.RecordMandatoryWork();
 		if (!dependency.group.IsValid() || dependency.group.index >= memo.GetGroupCount() ||
 		    !(dependency.version == memo.GetLogicalPropertiesVersion(dependency.group))) {
 			return false;
 		}
+		visit(dependency.group, dependency.version);
 	}
 	return true;
+}
+
+bool NativeStatisticsSnapshot::HasCurrentGroup(const Memo &memo, SearchBudget &budget) const {
+	return VisitCurrentDependencies(*this, memo, budget, [](GroupId, GroupPropertyVersion) {});
 }
 
 void NativeStatisticsSnapshot::ValidateLayout(const Memo &memo, SearchBudget &budget, const string &role) const {
@@ -1635,23 +1643,23 @@ shared_ptr<const NativeStatisticsSnapshot> NativeStatisticsProvider::GetPlanStat
 	    memo, group, expression, cached, budget, [&] { return GetPlanStatistics(expression, children, outer, ctes); }));
 	const auto current = GetVersion();
 	unordered_map<idx_t, GroupPropertyVersion> dependencies;
-	auto add = [&](GroupId source, GroupPropertyVersion version) {
-		budget.RecordMandatoryWork();
+	auto record = [&](GroupId source, GroupPropertyVersion version) {
 		auto found = dependencies.emplace(source.index, version);
 		if (!found.second && !(found.first->second == version)) {
 			throw InvalidInputException("stale CBO statistics derivation dependencies");
 		}
 	};
+	auto add = [&](GroupId source, GroupPropertyVersion version) {
+		budget.RecordMandatoryWork();
+		record(source, version);
+	};
 	auto inherit = [&](const shared_ptr<const NativeStatisticsSnapshot> &source, bool external) {
 		budget.RecordMandatoryWork();
-		if (!source || !(source->version == current) || !source->HasCurrentGroup(memo, budget)) {
+		if (!source || !(source->version == current) || !VisitCurrentDependencies(*source, memo, budget, record)) {
 			throw InvalidInputException("stale CBO statistics derivation input");
 		}
 		if (external) {
 			add(source->group, source->group_version);
-		}
-		for (auto &dependency : source->dependencies) {
-			add(dependency.group, dependency.version);
 		}
 	};
 	for (auto &child : children) {

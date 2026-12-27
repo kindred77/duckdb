@@ -561,6 +561,54 @@ TEST_CASE("CBO representative estimates survive sibling publication but track in
 	con.Rollback();
 }
 
+TEST_CASE("CBO snapshot inheritance validates and collects external dependencies in one pass",
+          "[cbo][cbo_statistics][cbo_snapshot_inheritance]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(StatisticsScan(make_shared_ptr<idx_t>(0), true, LogicalType::INTEGER, 1));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto outer = memo.InsertLogicalPlan(StatisticsConstants(9, false));
+	vector<NativeStatisticsDependency> proof;
+	for (idx_t i = 10; i < 26; i++) {
+		auto group = memo.InsertLogicalPlan(StatisticsConstants(i, false));
+		proof.push_back({group, memo.GetLogicalPropertiesVersion(group)});
+	}
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider provider(*con.context, memo, budget);
+	auto frame = provider.GetGroupStatisticsSnapshot(outer);
+	auto view = frame->CopyStatistics(budget);
+	auto inherit = [&](const vector<NativeStatisticsDependency> &dependencies, idx_t &work) {
+		auto source = make_shared_ptr<const NativeStatisticsSnapshot>(frame->version, outer, view, budget,
+		                                                              frame->group_version, dependencies);
+		auto before = budget.GetMandatoryWorkCount();
+		auto result = provider.GetPlanStatisticsSnapshot(expression, root, {}, {{source, 1}});
+		work = budget.GetMandatoryWorkCount() - before;
+		return result;
+	};
+	idx_t baseline, work;
+	inherit({}, baseline);
+	auto plain = inherit({}, baseline);
+	auto result = inherit(proof, work);
+	REQUIRE(plain->dependencies.size() == 1);
+	REQUIRE(result->dependencies.size() == proof.size() + 1);
+	CHECK(result->dependencies.front().group == outer);
+	for (idx_t i = 0; i < proof.size(); i++) {
+		CHECK(result->dependencies[i + 1].group == proof[i].group);
+		CHECK(result->dependencies[i + 1].version == proof[i].version);
+	}
+	// One visit per input dependency and one per distinct output.
+	CHECK(work <= baseline + 2 * proof.size());
+	proof.push_back(proof.front());
+	CHECK(*inherit(proof, work) == *result);
+	proof.back().version.revision++;
+	REQUIRE_THROWS_WITH(inherit(proof, work), Catch::Contains("stale"));
+	proof.back().group = GroupId();
+	REQUIRE_THROWS_WITH(inherit(proof, work), Catch::Contains("stale"));
+	con.Rollback();
+}
+
 TEST_CASE("CBO selected scans reuse group snapshots only without external populations",
           "[cbo][cbo_statistics][cbo_representative_scan]") {
 	const bool known = GENERATE(false, true);
