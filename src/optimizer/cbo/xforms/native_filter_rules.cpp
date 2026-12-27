@@ -1398,6 +1398,7 @@ void RegisterNativeFilterRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition columns;
 	columns.name = "native_filter_output_columns";
 	columns.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	columns.stage_independent = true;
 	columns.option = OptimizerType::COLUMN_LIFETIME;
 	columns.pattern = MemoPattern::CreateColumnLifetimePattern();
 	columns.root_types = {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY};

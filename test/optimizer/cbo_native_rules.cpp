@@ -11261,6 +11261,12 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 	REQUIRE(pauses < 1024);
 	CHECK((pauses > 0) == (allowance < 100000));
 	REQUIRE(rules.GetCandidateRecords().size() == 1);
+	const auto triggers = rules.GetRuleTriggers().size();
+	const auto source = rules.GetCandidateRecords().front().source;
+	jobs.Prepare(1);
+	REQUIRE(rules.ApplyRule(source, RuleId(1)) == NativeRuleResult::COMPLETED);
+	CHECK(rules.GetRuleTriggers().size() == triggers);
+	REQUIRE(rules.GetCandidateRecords().size() == 1);
 	auto &record = rules.GetCandidateRecords().front();
 	REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
 	auto plan = memo.ExtractLogicalPlan(record.insertion.expression, *planner.binder, budget);
