@@ -24,6 +24,92 @@ namespace duckdb {
 namespace {
 struct NativeJoinBudgetExhausted {};
 
+struct JoinRegionCheck {
+	vector<reference<const MemoBinding>> pending;
+	idx_t leaves = 0;
+	bool checking = false;
+	idx_t side = 0;
+	idx_t map_index = 0;
+	vector<bool> seen;
+	idx_t condition_index = 0;
+
+	bool IsFullJoinMap(SearchBudget &budget, const vector<ProjectionIndex> &map, idx_t width) {
+		if (map.empty()) {
+			return true;
+		}
+		if (map.size() != width) {
+			return false;
+		}
+		seen.resize(width, false);
+		for (; map_index < width; map_index++) {
+			if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			auto slot = map[map_index].GetIndex();
+			if (slot >= width || seen[slot]) {
+				return false;
+			}
+			seen[slot] = true;
+		}
+		seen.clear();
+		map_index = 0;
+		return true;
+	}
+
+	bool operator()(NativeRuleContext &context) {
+		auto &budget = context.budget;
+		while (!pending.empty()) {
+			if (!checking && !budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return false;
+			}
+			auto &node = pending.back().get();
+			auto &snapshot = context.memo.GetOperatorSnapshot(node.expression);
+			auto &op = snapshot.GetOperator();
+			if (!checking) {
+				if (op.type == LogicalOperatorType::LOGICAL_GET && node.children.empty()) {
+					if (++leaves > 8) {
+						return false;
+					}
+					pending.pop_back();
+					continue;
+				}
+				if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || node.children.size() != 2) {
+					return false;
+				}
+				auto &join = op.Cast<LogicalComparisonJoin>();
+				if (join.join_type != JoinType::INNER || join.HasArbitraryConditions() || join.conditions.empty() ||
+				    join.mark_index.IsValid() || !join.mark_types.empty() ||
+				    !join.duplicate_eliminated_columns.empty() || join.delim_flipped || !join.expressions.empty()) {
+					return false;
+				}
+				checking = true;
+			}
+			auto &join = op.Cast<LogicalComparisonJoin>();
+			for (; side < 2; side++) {
+				if (!IsFullJoinMap(budget, side ? join.right_projection_map : join.left_projection_map,
+				                   snapshot.GetChildOutputTypes()[side].size())) {
+					return false;
+				}
+			}
+			for (; condition_index < join.conditions.size(); condition_index++) {
+				if (!budget.TryConsumeWork(SearchWork::GENERATE)) {
+					return false;
+				}
+				auto &condition = join.conditions[condition_index];
+				if (condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()) {
+					return false;
+				}
+			}
+			condition_index = side = 0;
+			checking = false;
+			pending.pop_back();
+			pending.push_back(node.children[1]);
+			pending.push_back(node.children[0]);
+		}
+		return leaves >= 2;
+	}
+};
+
 class NativeJoinEnumeration {
 public:
 	explicit NativeJoinEnumeration(NativeRuleContext &context)
@@ -57,8 +143,13 @@ private:
 			if (!copy_progress) {
 				copy_progress = make_uniq<NativeRuleFragment::CopyProgress>();
 			}
-			fragment =
-			    NativeRuleFragment::ResumeBindingCopy(memo, binding, budget, binder, *copy_progress, false, 64, 64);
+			fragment = NativeRuleFragment::ResumeBindingCopy(
+			    memo, binding, budget, binder, *copy_progress, false, 64, 64, false,
+			    [this](const MemoBinding &, const LogicalOperator &node, bool) {
+				    if (node.type == LogicalOperatorType::LOGICAL_GET) {
+					    scans.push_back(node.Cast<LogicalGet>());
+				    }
+			    });
 			if (!fragment && budget.IsExhausted()) {
 				throw NativeJoinBudgetExhausted();
 			}
@@ -66,13 +157,9 @@ private:
 			if (!fragment || fragment->GetPlan()->HasSideEffects() || fragment->GetPlan()->HasVolatileExpressions()) {
 				return false;
 			}
-			checks.push_back(*fragment->GetPlan());
 		}
 		// Graph relations borrow from this fragment across scheduler slices.
 		if (leaves.empty()) {
-			if (!IsSupportedJoinRegion()) {
-				return false;
-			}
 			if (!graph.BuildForEnumeration(*fragment->GetPlan(), graph_progress)) {
 				return false;
 			}
@@ -316,70 +403,6 @@ private:
 			throw NativeJoinBudgetExhausted();
 		}
 	}
-	bool IsFullJoinMap(const vector<ProjectionIndex> &map, idx_t width) {
-		if (map.empty()) {
-			return true;
-		}
-		if (map.size() != width) {
-			return false;
-		}
-		seen.resize(width, false);
-		for (; map_index < width; map_index++) {
-			ConsumeWork();
-			auto slot = map[map_index].GetIndex();
-			if (slot >= width || seen[slot]) {
-				return false;
-			}
-			seen[slot] = true;
-		}
-		seen.clear();
-		map_index = 0;
-		return true;
-	}
-
-	bool IsSupportedJoinRegion() {
-		while (!checks.empty()) {
-			auto &op = checks.back().get();
-			if (!checking) {
-				ConsumeWork();
-				if (op.type == LogicalOperatorType::LOGICAL_GET && op.children.empty()) {
-					scans.push_back(op.Cast<LogicalGet>());
-					checks.pop_back();
-					continue;
-				}
-				if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || op.children.size() != 2) {
-					return false;
-				}
-				auto &join = op.Cast<LogicalComparisonJoin>();
-				if (join.join_type != JoinType::INNER || join.HasArbitraryConditions() || join.conditions.empty() ||
-				    join.mark_index.IsValid() || !join.mark_types.empty() ||
-				    !join.duplicate_eliminated_columns.empty() || join.delim_flipped || !join.expressions.empty()) {
-					return false;
-				}
-				checking = true;
-			}
-			auto &join = op.Cast<LogicalComparisonJoin>();
-			for (; side < 2; side++) {
-				if (!IsFullJoinMap(side ? join.right_projection_map : join.left_projection_map,
-				                   join.children[side]->types.size())) {
-					return false;
-				}
-			}
-			for (; condition_index < join.conditions.size(); condition_index++) {
-				ConsumeWork();
-				auto &condition = join.conditions[condition_index];
-				if (condition.GetLHS().CanThrow() || condition.GetRHS().CanThrow()) {
-					return false;
-				}
-			}
-			condition_index = side = 0;
-			checking = false;
-			checks.pop_back();
-			checks.push_back(*join.children[1]);
-			checks.push_back(*join.children[0]);
-		}
-		return true;
-	}
 	idx_t GetExpressionRelationMask(const Expression &expr) {
 		unordered_set<RelationIndex> bindings;
 		if (!graph.relation_manager.ExtractBindings(expr, bindings)) {
@@ -506,12 +529,7 @@ private:
 	column_binding_map_t<idx_t> original_positions;
 
 	unique_ptr<NativeRuleFragment::CopyProgress> copy_progress;
-	vector<reference<LogicalOperator>> checks;
-	vector<reference<LogicalGet>> scans;
-	bool checking = false;
-	idx_t side = 0;
-	idx_t map_index = 0;
-	vector<bool> seen;
+	vector<reference<const LogicalGet>> scans;
 	idx_t condition_index = 0;
 	idx_t leaf_index = 0;
 	idx_t operator_index = 0;
@@ -558,25 +576,7 @@ NativeRuleDefinition CreateNativeJoinRule() {
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		// The application owns the binding until this check and its generator dispatch finish.
-		auto check = [pending = vector<reference<const MemoBinding>> {binding},
-		              leaves = idx_t(0)](NativeRuleContext &ctx) mutable {
-			while (!pending.empty()) {
-				if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
-					return false;
-				}
-				auto &current = pending.back().get();
-				pending.pop_back();
-				if (current.children.empty()) {
-					if (++leaves > 8) {
-						return false;
-					}
-				}
-				for (auto &child : current.children) {
-					pending.push_back(child);
-				}
-			}
-			return leaves >= 2;
-		};
+		JoinRegionCheck check {{binding}};
 		const bool legal = check(context);
 		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
 			*context.resume_legal = std::move(check);

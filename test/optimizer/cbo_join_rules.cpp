@@ -1322,6 +1322,39 @@ TEST_CASE("CBO exploration prices each connected Join split across stage stops",
 	CHECK(warm.records == serial.records);
 }
 
+TEST_CASE("CBO join enumeration checks full output maps before copying a binding",
+          "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
+	const bool nested = GENERATE(false, true);
+	const bool full = GENERATE(false, true);
+	CAPTURE(nested, full);
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con);
+	auto &join = (nested ? *plan->children[0] : *plan).Cast<LogicalComparisonJoin>();
+	if (full) {
+		join.right_projection_map = {ProjectionIndex(1), ProjectionIndex(0)};
+	} else {
+		join.right_projection_map = {ProjectionIndex(0)};
+	}
+	plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	registry.RegisterRule(CreateNativeJoinRule());
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(source, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE(search.GetRuleTriggers().size() == 1);
+	CHECK(search.GetRuleTriggers().front().legal == full);
+	CHECK(search.GetCandidateRecords().empty() == !full);
+	con.Rollback();
+}
+
 TEST_CASE("CBO Join generation resumes inside a split without refreshing the rule allowance",
           "[cbo][cbo_join_rules][cbo_join_generation_resume]") {
 	const bool limited = GENERATE(false, true);
