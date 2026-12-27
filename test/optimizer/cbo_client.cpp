@@ -1,4 +1,5 @@
 #include <algorithm>
+#include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
@@ -2215,28 +2216,49 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 	});
 }
 
-TEST_CASE("CBO bounds expansion for small filtered outer join aggregates", "[cbo][cbo_small_outer]") {
+TEST_CASE("CBO prices both join orientations after simplifying filtered outer aggregates", "[cbo][cbo_small_outer]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE small_input AS SELECT i FROM range(1000) t(i)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i FROM range(10000) t(i)"));
+	const auto bound = GENERATE(0, 5);
 	con.context->RunFunctionInTransaction([&]() {
-		auto stages = [&](const string &table, const string &group) {
+		auto check = [&](const string &table, const string &group) {
+			CAPTURE(bound, table, group);
 			Parser parser(*con.context);
 			parser.ParseQuery("SELECT count(b.i) FROM small_input a LEFT JOIN " + table +
-			                  " b ON a.i=b.i WHERE b.i IS NULL OR b.i<0 " + group);
+			                  " b ON a.i=b.i WHERE b.i IS NULL OR b.i<" + to_string(bound) + " " + group);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizer optimizer(*planner.binder, *con.context);
-			auto plan = optimizer.Optimize(std::move(planner.plan));
+			CostBasedOptimizerOptions options;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			unordered_set<JoinType> priced;
+			optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &best) {
+				    CHECK(best.IsExecutable());
+				    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+					    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						    auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+						    if (record->IsExecutable() && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+							    priced.insert(op.Cast<LogicalComparisonJoin>().join_type);
+						    }
+					    }
+				    }
+			    });
+			// When no key satisfies the comparison, only unmatched rows survive.
+			CHECK(priced.count(bound ? JoinType::LEFT : JoinType::ANTI));
+			CHECK(priced.count(bound ? JoinType::RIGHT : JoinType::RIGHT_ANTI));
+			CHECK(priced.count(JoinType::INNER) == (bound > 0 && group.empty()));
 			const auto &info = optimizer.GetInfo();
+			REQUIRE(!info.stages.empty());
 			CHECK(info.stages.back().had_plan);
+			CHECK(info.had_incumbent);
 			CHECK(info.selected_cost <= info.incumbent_cost);
-			return info.stages.size();
+			CHECK(info.optional_work <= options.optional_work_limit);
 		};
-		CHECK(stages("small_input", "GROUP BY a.i") == 4);
-		CHECK(stages("small_input", "") == 4);
-		CHECK(stages("large_input", "") == 3);
+		check("small_input", "GROUP BY a.i");
+		check("small_input", "");
+		check("large_input", "");
 	});
 }
 
