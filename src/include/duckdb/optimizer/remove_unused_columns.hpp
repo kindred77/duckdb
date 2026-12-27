@@ -220,14 +220,10 @@ public:
 
 private:
 	void VisitExpression(unique_ptr<Expression> *expression) override;
-	void CountSlots(idx_t &slots);
 	void PruneNode();
 
 private:
-	LogicalOperator &plan;
 	optional_ptr<LogicalOperator> current;
-	enum class Phase : uint8_t { BEFORE, PRUNE, AFTER, DONE };
-	Phase phase = Phase::BEFORE;
 	idx_t before = 0;
 	idx_t after = 0;
 	bool entered = false;

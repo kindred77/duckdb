@@ -646,21 +646,7 @@ void RemoveUnusedColumns::PruneProjection(LogicalProjection &proj, optional_ptr<
 
 AggregateOutputPruner::AggregateOutputPruner(Optimizer &optimizer, LogicalOperator &plan,
                                              std::function<void()> checkpoint)
-    : RemoveUnusedColumns(optimizer, std::move(checkpoint)), plan(plan), current(plan) {
-}
-
-void AggregateOutputPruner::CountSlots(idx_t &slots) {
-	while (current) {
-		Checkpoint();
-		if (current->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
-		    current->type == LogicalOperatorType::LOGICAL_PROJECTION) {
-			slots += current->expressions.size();
-		}
-		if (current->children.size() > 1) {
-			throw InternalException("Aggregate output pruning requires a unary fragment");
-		}
-		current = current->children.empty() ? nullptr : current->children.front().get();
-	}
+    : RemoveUnusedColumns(optimizer, std::move(checkpoint)), current(plan) {
 }
 
 // Queue children from the native expression visitor instead of descending on the C++ stack.
@@ -672,6 +658,12 @@ void AggregateOutputPruner::PruneNode() {
 	auto &op = *current;
 	if (!entered) {
 		Checkpoint();
+		if (op.children.size() > 1) {
+			throw InternalException("Aggregate output pruning requires a unary fragment");
+		}
+		if (!op.children.empty() && op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			before += op.expressions.size();
+		}
 		entered = true;
 	}
 	if (op.children.empty()) {
@@ -698,6 +690,7 @@ void AggregateOutputPruner::PruneNode() {
 		}
 		// A filter and its parent share references. Projections and aggregates start a child scope.
 		if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			after += op.expressions.size();
 			column_references.clear();
 			everything_referenced = false;
 		}
@@ -720,26 +713,13 @@ void AggregateOutputPruner::PruneNode() {
 }
 
 bool AggregateOutputPruner::Prune() {
-	if (phase == Phase::BEFORE) {
-		CountSlots(before);
-		current = plan;
-		phase = Phase::PRUNE;
+	while (current) {
+		PruneNode();
 	}
-	if (phase == Phase::PRUNE) {
-		while (current) {
-			PruneNode();
-		}
-		while (!filters.empty()) {
-			auto &filter = filters.back();
-			RemapPrunedProjectionMap(filter.first.get(), 0, filter.second, projection_map_replacements);
-			filters.pop_back();
-		}
-		current = plan;
-		phase = Phase::AFTER;
-	}
-	if (phase == Phase::AFTER) {
-		CountSlots(after);
-		phase = Phase::DONE;
+	while (!filters.empty()) {
+		auto &filter = filters.back();
+		RemapPrunedProjectionMap(filter.first.get(), 0, filter.second, projection_map_replacements);
+		filters.pop_back();
 	}
 	return after < before;
 }
