@@ -24,6 +24,38 @@ SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
 ----
 2
 
+statement ok
+SET debug_verify_stats=true
+
+query I
+SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v=1 OR v IS NULL OR v=4
+----
+3
+
+query I
+SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE coalesce(v, 1)=1 OR l.k=2
+----
+12
+
+query I
+SELECT count(v) FROM r RIGHT JOIN l USING(k) WHERE CASE WHEN v IS NULL THEN true ELSE v=1 END
+----
+2
+
+query I
+SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NOT DISTINCT FROM NULL OR r.k=1
+----
+11
+
+# The argument on the preserved side still counts the unmatched rows.
+query I
+SELECT count(l.k) FROM l LEFT JOIN r USING(k) WHERE coalesce(v, 1)=1
+----
+5003
+
+statement ok
+RESET debug_verify_stats
+
 query IIIIR
 SELECT count(v), sum(v), min(v), max(v), avg(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1 OR v=4
 ----
@@ -80,6 +112,19 @@ query II
 EXPLAIN SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR CAST(l.k AS TINYINT)=1
 ----
 physical_plan	<REGEX>:(?s).*(LEFT|RIGHT).*
+
+query II
+EXPLAIN SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR random()<0.5
+----
+physical_plan	<REGEX>:(?s).*(LEFT|RIGHT).*
+
+statement ok
+SET disabled_optimizers='expression_rewriter'
+
+query I
+SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE CASE WHEN v IS NULL THEN true ELSE v=1 END
+----
+2
 
 statement ok
 SET disabled_optimizers='outer_join_simplification'

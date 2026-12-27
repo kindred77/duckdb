@@ -2223,11 +2223,11 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i FROM range(10000) t(i)"));
 	const auto bound = GENERATE(0, 5);
 	con.context->RunFunctionInTransaction([&]() {
-		auto check = [&](const string &table, const string &group) {
-			CAPTURE(bound, table, group);
+		auto check = [&](const string &table, const string &group, const string &predicate, bool inner) {
+			CAPTURE(bound, table, group, predicate);
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT count(b.i) FROM small_input a LEFT JOIN " + table +
-			                  " b ON a.i=b.i WHERE b.i IS NULL OR b.i<" + to_string(bound) + " " + group);
+			parser.ParseQuery("SELECT count(b.i) FROM small_input a LEFT JOIN " + table + " b ON a.i=b.i WHERE " +
+			                  predicate + " " + group);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
@@ -2248,7 +2248,7 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 			// When no key satisfies the comparison, only unmatched rows survive.
 			CHECK(priced.count(bound ? JoinType::LEFT : JoinType::ANTI));
 			CHECK(priced.count(bound ? JoinType::RIGHT : JoinType::RIGHT_ANTI));
-			CHECK(priced.count(JoinType::INNER) == (bound > 0 && group.empty()));
+			CHECK(priced.count(JoinType::INNER) == inner);
 			const auto &info = optimizer.GetInfo();
 			REQUIRE(!info.stages.empty());
 			CHECK(info.stages.back().had_plan);
@@ -2256,9 +2256,16 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 			CHECK(info.selected_cost <= info.incumbent_cost);
 			CHECK(info.optional_work <= options.optional_work_limit);
 		};
-		check("small_input", "GROUP BY a.i");
-		check("small_input", "");
-		check("large_input", "");
+		const auto predicate = "b.i IS NULL OR b.i<" + to_string(bound);
+		check("small_input", "GROUP BY a.i", predicate, false);
+		check("small_input", "", predicate, bound > 0);
+		check("large_input", "", predicate, bound > 0);
+		if (bound) {
+			check("large_input", "", "b.i<5 OR b.i IS NOT DISTINCT FROM NULL", true);
+			check("large_input", "", "b.i<5 OR b.i IS NULL OR b.i<5", true);
+			check("large_input", "", "coalesce(b.i, 0)<5", true);
+			check("large_input", "", "CASE WHEN b.i IS NULL THEN true ELSE b.i<5 END", true);
+		}
 	});
 }
 

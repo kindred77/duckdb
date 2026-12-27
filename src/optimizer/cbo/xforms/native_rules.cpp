@@ -33,6 +33,7 @@
 #include "duckdb/optimizer/filter_pushdown.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/mark_join_simplifier.hpp"
+#include "duckdb/optimizer/join_simplification.hpp"
 #include "duckdb/optimizer/join_to_semi_join.hpp"
 #include "duckdb/optimizer/scalar_aggregate_merger.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
@@ -748,50 +749,45 @@ static optional_ptr<const BoundColumnRefExpression> ScalarCountColumn(const Logi
 	return column;
 }
 
-static optional_idx CountedTerm(const Expression &expr, const Expression &column) {
-	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR || ExpressionBarrier::Required(expr) ||
-	    expr.HasParameter() || ExpressionBarrier::Contains(expr) || !expr.IsConsistent()) {
-		return {};
-	}
-	auto &terms = expr.Cast<BoundConjunctionExpression>().GetChildren();
-	if (terms.size() != 2) {
-		return {};
-	}
-	for (idx_t i = 0; i < terms.size(); i++) {
-		if (terms[i]->GetExpressionType() == ExpressionType::OPERATOR_IS_NULL &&
-		    terms[i]->Cast<BoundOperatorExpression>().GetChildren().front()->Equals(column)) {
-			return optional_idx(1 - i);
-		}
-	}
-	return {};
-}
-
-static bool MatchesScalarCountLayout(const LogicalOperator &op) {
-	auto column = ScalarCountColumn(op);
-	if (!column || op.children.size() != 1) {
+static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOperator> &plan) {
+	auto column = ScalarCountColumn(*plan);
+	if (!column || plan->children.size() != 1 || plan->children[0]->type != LogicalFilter::TYPE) {
 		return false;
 	}
-	auto &filter = *op.children.front();
-	if (filter.type != LogicalOperatorType::LOGICAL_FILTER || filter.HasProjectionMap() ||
-	    filter.children.size() != 1 || filter.expressions.empty() ||
-	    filter.children.front()->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		return false;
-	}
-	auto &join = filter.children.front()->Cast<LogicalComparisonJoin>();
-	if ((join.join_type != JoinType::LEFT && join.join_type != JoinType::RIGHT) || join.children.size() != 2) {
-		return false;
-	}
-	auto &input = *join.children[join.join_type == JoinType::LEFT ? 1 : 0];
-	if (input.type != LogicalOperatorType::LOGICAL_GET ||
-	    input.Cast<LogicalGet>().table_index != column->Binding().table_index) {
+	auto &filter = plan->children.front()->Cast<LogicalFilter>();
+	if (filter.HasProjectionMap() || filter.children.size() != 1 ||
+	    filter.children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return false;
 	}
 	for (auto &expr : filter.expressions) {
-		if (!CountedTerm(*expr, *column).IsValid()) {
+		if (ExpressionBarrier::Required(*expr) || ExpressionBarrier::Contains(*expr) || !expr->IsConsistent()) {
 			return false;
 		}
 	}
-	return true;
+	auto &optimizer = context.optimizer;
+	// Only rows with a non-NULL argument contribute to scalar COUNT(column).
+	const auto verify = Settings::Get<DebugVerifyStatsSetting>(optimizer.context);
+	StatisticsPropagator constraints(optimizer.context, [&] { context.budget.CheckInterrupt(); });
+	for (auto &expr : filter.expressions) {
+		column_binding_map_t<unique_ptr<BaseStatistics>> inputs;
+		auto stats = BaseStatistics::CreateUnknown(column->GetReturnType()).ToUnique();
+		stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+		inputs[column->Binding()] = std::move(stats);
+		constraints.PropagateExpressionStatistics(expr, std::move(inputs));
+		// The conjuncts can run in any order. The constraint only describes contributing rows.
+		if (verify) {
+			expr = expr->Copy();
+		}
+	}
+	filter.expressions.push_back(
+	    make_uniq<BoundOperatorExpression>(ExpressionType::OPERATOR_IS_NOT_NULL, LogicalType::BOOLEAN, column->Copy()));
+	if (!context.OptimizerDisabled(OptimizerType::EXPRESSION_REWRITER)) {
+		optimizer.rewriter.VisitOperator(filter);
+	}
+	JoinSimplification simplify(optimizer.context, JoinSimplificationPhase::AFTER_FILTER_PUSHDOWN);
+	simplify.Optimize(plan);
+	return simplify.ExposedFilterInput() &&
+	       filter.children.front()->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
 }
 
 struct NativeRuleFragment::Generation {
@@ -864,20 +860,8 @@ struct NativeRuleFragment::Generation {
 		auto &plan = fragment->GetPlan();
 		auto &optimizer = context.optimizer;
 		const bool filtered = plan->children.front()->type == LogicalOperatorType::LOGICAL_FILTER;
-		if (plan->Cast<LogicalAggregate>().groups.empty()) {
-			if (!MatchesScalarCountLayout(*plan)) {
-				return false;
-			}
-			// Neither unmatched rows nor matches admitted only by IS NULL contribute to COUNT(column).
-			auto column = ScalarCountColumn(*plan);
-			auto &filter = plan->children.front()->Cast<LogicalFilter>();
-			for (auto &expr : filter.expressions) {
-				auto index = CountedTerm(*expr, *column).GetIndex();
-				auto term = std::move(expr->Cast<BoundConjunctionExpression>().GetChildrenMutable()[index]);
-				expr = std::move(term);
-			}
-			filter.SplitPredicates();
-			filter.children.front()->Cast<LogicalComparisonJoin>().join_type = JoinType::INNER;
+		if (plan->Cast<LogicalAggregate>().groups.empty() && !RestrictCountInput(context, plan)) {
+			return false;
 		}
 		if (filtered) {
 			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
