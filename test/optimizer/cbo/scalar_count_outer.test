@@ -1,5 +1,5 @@
 # name: test/optimizer/cbo/scalar_count_outer.test
-# description: Only scalar count of the null-tested column can discard null-extended rows
+# description: Check aggregate contributions from matched and null-extended outer join rows
 # group: [cbo]
 
 statement ok
@@ -23,6 +23,27 @@ query I
 SELECT count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
 ----
 2
+
+query IIIIR
+SELECT count(v), sum(v), min(v), max(v), avg(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1 OR v=4
+----
+3	6	1	4	2.000000
+
+query I
+SELECT count(DISTINCT v) FROM l LEFT JOIN r USING(k) WHERE v=1 OR v IS NULL OR v=4
+----
+2
+
+query IIIIR
+SELECT count(v), sum(v), min(v), max(v), avg(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=-1
+----
+0	NULL	NULL	NULL	NULL
+
+# The matched NULL and all unmatched left rows still contribute to the sum.
+query II
+SELECT count(DISTINCT v), sum(l.k) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
+----
+1	37497503
 
 query III
 SELECT count(v), count(*), count(r.k) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
