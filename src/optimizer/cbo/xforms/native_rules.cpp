@@ -1563,6 +1563,7 @@ NativeRuleDefinition CreateLateMaterializationRule(LogicalOperatorType type) {
 	rule.name = type == LogicalOperatorType::LOGICAL_TOP_N ? "late_fetch_top_n" : "late_fetch_limit";
 	rule.option = OptimizerType::LATE_MATERIALIZATION;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
+	rule.stage_independent = true;
 	rule.pattern = MemoPattern::CreateOperatorPattern(type, {MemoPattern::CreatePartitionInputPattern()});
 	rule.root_predicate = [](const LogicalOperator &op) {
 		if (op.type == LogicalOperatorType::LOGICAL_TOP_N) {

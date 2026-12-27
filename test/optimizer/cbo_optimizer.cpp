@@ -4921,6 +4921,49 @@ ORDER BY supplier_cnt DESC, p_brand, p_type, p_size;)SQL";
 
 } // namespace
 
+TEST_CASE("CBO repeated exploration retains distinct late fetch bindings without duplicating them",
+          "[cbo][cbo_late_fetch]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE t AS SELECT i::INTEGER k, i::VARCHAR v FROM range(10000) t(i)"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto check = [&](const string &suffix, idx_t expected, idx_t sources) {
+			CAPTURE(suffix);
+			shared_ptr<Binder> binder;
+			auto logical = BindOptimizerQuery(con, "SELECT v,k FROM t " + suffix, binder);
+			CostBasedOptimizerOptions options;
+			options.stages =
+			    vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}, {SearchStageId(1)}, {SearchStageId(2)}};
+			CostBasedOptimizer optimizer(*binder, *con.context, options);
+			auto inspect = [&](const Memo &memo, const SearchEngine &, const CostContext &best) {
+				CHECK(best.IsExecutable());
+				set<idx_t> roots;
+				idx_t count = 0;
+				for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+					GroupExpressionId id(i);
+					if (!memo.IsLogicalExpression(id)) {
+						continue;
+					}
+					auto source = memo.GetAuxiliarySource(id);
+					if (source.IsValid()) {
+						roots.insert(source.index);
+						count++;
+					}
+				}
+				CHECK(count == expected);
+				CHECK(roots.size() == sources);
+			};
+			optimizer.OptimizePhysicalSelectionForTesting(std::move(logical), inspect);
+			CHECK(optimizer.GetInfo().outcome == SearchOutcome::COMPLETED);
+		};
+		check("ORDER BY k DESC LIMIT 5 OFFSET 2", 1, 1);
+		check("LIMIT 5 OFFSET 2", 2, 2);
+		// The same TopN binds both the filter and the scan with a pushed predicate.
+		check("WHERE k>100 ORDER BY k DESC LIMIT 5 OFFSET 2", 2, 1);
+	});
+}
+
 TEST_CASE("CBO native candidate layouts and prices survive pruning across operator families",
           "[cbo][cbo_family_graph]") {
 	DuckDB db(nullptr);
@@ -4991,9 +5034,11 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 	compare("SELECT v,k FROM family_a TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)", {Op::SAMPLE, Op::SAMPLE_SCAN});
 	compare("WITH x AS MATERIALIZED (SELECT v,k FROM family_a) SELECT * FROM x UNION ALL SELECT * FROM x",
 	        {Op::CTE, Op::UNION_ALL});
-	for (auto strategy : {Strategy::FULL, Strategy::BOUNDED_EXPANSION}) {
+	for (auto strategy : {Strategy::FULL, Strategy::DEFAULT}) {
 		compare("SELECT v,k FROM family_a ORDER BY k DESC LIMIT 5 OFFSET 2", {Op::SORT, Op::LIMIT, Op::TOP_N},
 		        JoinType::INVALID, strategy);
+	}
+	for (auto strategy : {Strategy::FULL, Strategy::BOUNDED_EXPANSION}) {
 		compare("SELECT k,count(*) FROM family_a GROUP BY k ORDER BY k LIMIT 3 OFFSET 1",
 		        {Op::TOP_KEY_FILTER, Op::TOP_N}, JoinType::INVALID, strategy);
 	}
