@@ -105,6 +105,12 @@ idx_t Memo::GetNormalizationVersion() const {
 	return normalization_version;
 }
 
+bool Memo::MayHaveBindingAliases(GroupExpressionId expression) const {
+	const auto &member = GetExpression(expression);
+	const auto &owner = *groups[member.group.index];
+	return member.duplicate.IsValid() || owner.parent != member.group || owner.may_have_binding_aliases;
+}
+
 bool Memo::HasSameOutputCoordinates(GroupId left, GroupId right, const std::function<void()> &checkpoint) const {
 	if (ResolveGroup(left) != ResolveGroup(right)) {
 		return false;
@@ -3271,6 +3277,7 @@ void Memo::ReindexParents(MergeState &merge) {
 				members.erase(member);
 				merge.duplicate_changes.emplace_back(removed, expressions[removed.index]->duplicate);
 				expressions[removed.index]->duplicate = other;
+				groups[expressions[other.index]->group.index]->may_have_binding_aliases = true;
 				normalization_version++;
 				InvalidateLogicalProperties(group, merge);
 				duplicate = true;
@@ -3324,6 +3331,8 @@ void Memo::MergeGroups(GroupId left, GroupId right, vector<idx_t> mapping,
 		for (auto &entry : merge.representatives) {
 			auto &group = *groups[entry.first];
 			auto &saved = entry.second;
+			// Readers may have seen a provisional slot mapping.
+			group.may_have_binding_aliases = true;
 			group.logical_parents.swap(saved.parents);
 			if (saved.absorbed) {
 				group.parent = GroupId(entry.first);

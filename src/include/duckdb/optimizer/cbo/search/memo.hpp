@@ -276,6 +276,8 @@ public:
 	//! Identity of the current logical state, restored with a failed mutation.
 	idx_t GetRevision() const;
 	idx_t GetNormalizationVersion() const;
+	//! Could a previous binding have used a different member or different group coordinates?
+	bool MayHaveBindingAliases(GroupExpressionId expression) const;
 	const vector<GroupExpressionId> &GetStatisticsSources() const;
 	idx_t GetStatisticsSourcesVersion() const;
 	idx_t GetLogicalPropertiesEpoch() const;
@@ -324,6 +326,7 @@ private:
 		unordered_map<idx_t, SearchState> search_states;
 		vector<idx_t> parent_slots;
 		bool parent_slots_identity = true;
+		bool may_have_binding_aliases = false;
 		bool original_sharing_path = false;
 		bool original_aggregate_path = false;
 		vector<ColumnBinding> original_bindings;

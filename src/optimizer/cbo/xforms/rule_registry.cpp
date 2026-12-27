@@ -748,9 +748,11 @@ void NativeRuleSearch::BindingKeyProgress::Reset() {
 	additional_filter_inputs.clear();
 	next_input = 0;
 	filter_inputs_read = false;
+	may_have_aliases = false;
 }
 
-bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress) {
+bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress,
+                                       bool check_aliases) {
 	const auto dependency = rule.dependency;
 	const bool reads_statistics = dependency == NativeRuleDependency::BINDING_STATISTICS;
 	const bool reads_root_types = dependency == NativeRuleDependency::BINDING_REGION;
@@ -765,6 +767,9 @@ bool NativeRuleSearch::BuildBindingKey(const NativeRuleDefinition &rule, Binding
 		}
 		pending.pop_back();
 		const bool boundary = !current.expression.IsValid();
+		if (check_aliases && !boundary && !progress.may_have_aliases) {
+			progress.may_have_aliases = memo.MayHaveBindingAliases(current.expression);
+		}
 		bool needs_statistics = reads_statistics;
 		if (reads_statistics && rule.statistics_boundary_type) {
 			needs_statistics =
@@ -1302,7 +1307,10 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					binding_key.history->Append(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
-				if (!BuildBindingKey(rule, binding_key)) {
+				const auto version = memo.GetNormalizationVersion();
+				auto &bindings = generated_bindings.try_emplace(rule_id.index, version).first->second;
+				const bool stale = bindings.version != version;
+				if (!BuildBindingKey(rule, binding_key, stale)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS && !binding_key.inputs.empty() &&
@@ -1314,10 +1322,9 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return false;
 				}
 				frozen = FreezeBinding(binding_key.history);
-				// Only a miss can hide a match under a retired expression's old identity.
-				auto &bindings = generated_bindings[rule_id.index];
 				bool known = bindings.entries.count(*frozen) != 0;
-				if (!known && bindings.version != memo.GetNormalizationVersion()) {
+				// An opaque edge can change only with its parent. Check every exposed member of the binding.
+				if (!known && stale && binding_key.may_have_aliases) {
 					if (!NormalizeGeneratedBindings(bindings)) {
 						return false;
 					}

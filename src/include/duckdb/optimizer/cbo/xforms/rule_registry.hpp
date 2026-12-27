@@ -432,9 +432,11 @@ private:
 		idx_t next_statistics = 0;
 	};
 	struct RuleBindings {
+		explicit RuleBindings(idx_t version) : version(version) {
+		}
 		BindingHistories entries;
 		unique_ptr<BindingNormalization> normalization;
-		idx_t version = DConstants::INVALID_INDEX;
+		idx_t version;
 	};
 	struct BindingKeyProgress {
 		BindingNodeProgress node;
@@ -445,6 +447,7 @@ private:
 		vector<GroupId> additional_filter_inputs;
 		idx_t next_input = 0;
 		bool filter_inputs_read = false;
+		bool may_have_aliases = false;
 
 		void Reset();
 	};
@@ -479,7 +482,7 @@ private:
 	bool NormalizeGeneratedBindings(RuleBindings &bindings);
 	optional<GroupId> NormalizeOpaqueInput(GroupId group, const BindingHistory &entry, BindingNormalization &progress);
 	optional<bool> NormalizeBindingHistory(const BindingHistory &entry, BindingNormalization &progress);
-	bool BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress);
+	bool BuildBindingKey(const NativeRuleDefinition &rule, BindingKeyProgress &progress, bool check_aliases);
 	bool ReadStatisticsDependencies(BindingKeyProgress &progress,
 	                                optional_ptr<ApplicationCheckpoint> checkpoint = nullptr);
 	bool BuildFilterPropertiesKey(const MemoBinding &binding, const NativeRuleDefinition &rule,

@@ -3413,6 +3413,13 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 	auto sibling = product(102);
 	sibling->ResolveOperatorTypes();
 	auto sibling_id = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(sibling)));
+	// Make the sibling a survivor so a new binding must inspect the interrupted publication.
+	auto copy = product(102);
+	copy->children[0] = RuleConstant(104, 7);
+	copy->ResolveOperatorTypes();
+	auto retired = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(copy)));
+	memo.MergeGroups(memo.GetChildGroups(sibling_id)[0], memo.GetChildGroups(retired)[0]);
+	REQUIRE(memo.ResolveExpression(retired) == sibling_id);
 	NativeRuleRegistry registry;
 	auto observer = RegistryConstantRule("interleaved_probe");
 	observer.dependency = NativeRuleDependency::BINDING_LAYOUTS;
@@ -3481,7 +3488,7 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	REQUIRE(search.ApplyRule(probe, probe_id) == NativeRuleResult::COMPLETED);
 	REQUIRE(search.ApplyRule(sibling_id, id) == NativeRuleResult::COMPLETED);
-	CHECK(sibling_calls == 1);
+	CHECK(sibling_calls == 2);
 	REQUIRE(search.ApplyRule(source, id) == NativeRuleResult::BINDING_LIMIT);
 	CHECK(calls == width * width);
 	CHECK(search.GetCandidateRecords().size() == 1);
@@ -4231,15 +4238,21 @@ TEST_CASE("CBO history normalization resumes a chain of retired expressions",
 	idx_t edges = 0;
 	REQUIRE(memo.ResolveExpression(parents.back(), [&]() { edges++; }) == parents[1]);
 	REQUIRE(edges == 40);
+	// A fresh expression cannot match the retired chain, even on a miss of the same rule.
+	{
+		SearchBudget::WorkScope stage(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(probe, id) == NativeRuleResult::COMPLETED);
+	}
+	REQUIRE(calls == 2);
 	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
 	for (idx_t attempt = 0; attempt < 16 && result != NativeRuleResult::COMPLETED; attempt++) {
 		SearchBudget::WorkScope stage(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		const auto before = budget.GetConsumedWork();
-		result = search.ApplyRule(probe, id);
+		result = search.ApplyRule(memo.ResolveExpression(parents.back()), id);
 		CHECK(budget.GetConsumedWork() - before <= 24);
 		if (attempt == 0) {
 			REQUIRE(result == NativeRuleResult::BUDGET_EXHAUSTED);
-			REQUIRE(calls == 1);
+			REQUIRE(calls == 2);
 			if (revise) {
 				memo.MergeGroups(children[0], children[1]);
 			}
@@ -4248,7 +4261,8 @@ TEST_CASE("CBO history normalization resumes a chain of retired expressions",
 	REQUIRE(result == NativeRuleResult::COMPLETED);
 	CHECK(memo.ResolveExpression(parents.back()) == parents[revise ? 0 : 1]);
 	REQUIRE(search.ApplyRule(probe, id) == NativeRuleResult::COMPLETED);
-	CHECK(calls == 2);
+	// The survivor has a different opaque input binding.
+	CHECK(calls == 3);
 }
 
 TEST_CASE("CBO binding keys resume inside a wide reordered group member",
@@ -4436,6 +4450,18 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		REQUIRE(search.ApplyRule(hit.first, hit.second) == NativeRuleResult::COMPLETED);
 	}
 	REQUIRE(calls == entries.size());
+	// Retire a duplicate into the new member. Its miss can now hide an earlier binding.
+	auto copy = memo.CopyRepresentativePlan(memo.GetExpressionGroup(miss.first));
+	if (wide) {
+		copy->children[0] = RuleConstant(310, 0);
+	} else {
+		copy->children[0] = make_uniq<LogicalDummyScan>(TableIndex(310));
+	}
+	copy->ResolveOperatorTypes();
+	auto retired = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(copy)));
+	REQUIRE(retired != miss.first);
+	merge(make_pair(memo.GetChildGroups(miss.first)[0], memo.GetChildGroups(retired)[0]));
+	REQUIRE(memo.ResolveExpression(retired) == miss.first);
 	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
 	for (idx_t i = 0; i < 64 && result == NativeRuleResult::BUDGET_EXHAUSTED; i++) {
