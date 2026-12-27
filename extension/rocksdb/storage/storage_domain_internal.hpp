@@ -2009,20 +2009,30 @@ struct ReadDataCache {
 	unique_ptr<State> state;
 };
 
+class SynopsisStream {
+public:
+	void Open(std::unique_ptr<rocksdb::Iterator> source);
+	//! The returned bytes remain valid until this stream advances or closes.
+	std::optional<std::string_view> Read(const string &key, optional_ptr<ScanReadMetrics> metrics);
+
+private:
+	std::unique_ptr<rocksdb::Iterator> iterator;
+};
+
 synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                            const MetadataChanges *pending, const StorageColumn &column,
                                            const string &key, RowGroupId group, uint32_t ordinal, uint32_t page,
                                            uint32_t rows, optional_ptr<ScanReadMetrics> metrics,
                                            optional_ptr<uint64_t> input_bytes, bool fill_cache,
                                            optional_ptr<DataChunk> scratch, std::span<uint8_t> scratch_bytes,
-                                           optional_ptr<rocksdb::Iterator> pages);
+                                           optional_ptr<SynopsisStream> pages);
 synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
                                       optional_ptr<ScanReadMetrics> metrics = nullptr,
                                       optional_ptr<uint64_t> input_bytes = nullptr, bool fill_cache = true,
                                       optional_ptr<DataChunk> scratch = nullptr, std::span<uint8_t> scratch_bytes = {},
-                                      optional_ptr<rocksdb::Iterator> pages = nullptr);
+                                      optional_ptr<SynopsisStream> pages = nullptr);
 void PrepareReadData(const SnapshotCore &snapshot, const MetadataChanges *overlay, const StorageTableInfo &table,
                      TabletId tablet, const StorageRowGroupInfo &row_group, idx_t first, idx_t count,
                      std::span<const uint32_t> columns, bool include_targets, ReadDataCache &cache,

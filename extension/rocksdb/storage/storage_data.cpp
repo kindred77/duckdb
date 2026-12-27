@@ -904,12 +904,42 @@ std::optional<RowTarget> LookupPrimary(const SnapshotCore &snapshot, const Metad
 	                  {tablet, locations[0]->group_id, locations[0]->row_ordinal}};
 }
 
+void SynopsisStream::Open(std::unique_ptr<rocksdb::Iterator> source) {
+	iterator = std::move(source);
+	if (iterator->status().IsBusy()) {
+		iterator.reset();
+	}
+}
+
+std::optional<std::string_view> SynopsisStream::Read(const string &key, optional_ptr<ScanReadMetrics> metrics) {
+	if (!iterator) {
+		return std::nullopt;
+	}
+	if (metrics) {
+		++metrics->synopsis_iterator_attempts;
+	}
+	if (iterator->Valid()) {
+		iterator->Next();
+	} else if (iterator->status().ok()) {
+		iterator->Seek(key);
+	}
+	const auto status = iterator->status();
+	if (status.IsMemoryLimit()) {
+		// Release the slot and any pinned blocks before the fallback read.
+		iterator.reset();
+		return std::nullopt;
+	}
+	CheckRead(status);
+	Require(iterator->Valid() && iterator->key() == key, "Required column synopsis is missing");
+	return iterator->value().ToStringView();
+}
+
 synopsis::ColumnSynopsis ReadSynopsis(const SnapshotCore &snapshot, const MetadataChanges *overlay,
                                       const MetadataChanges *pending, const StorageColumn &column, TableId table,
                                       TabletId tablet, RowGroupId group, uint32_t ordinal, uint32_t page, uint32_t rows,
                                       optional_ptr<ScanReadMetrics> metrics, optional_ptr<uint64_t> input_bytes,
                                       bool fill_cache, optional_ptr<DataChunk> scratch,
-                                      std::span<uint8_t> scratch_bytes, optional_ptr<rocksdb::Iterator> pages) {
+                                      std::span<uint8_t> scratch_bytes, optional_ptr<SynopsisStream> pages) {
 	const auto key = SynopsisKey(snapshot.domain->catalog, table, tablet, group, ordinal, page);
 	return ReadSynopsisByKey(snapshot, overlay, pending, column, key, group, ordinal, page, rows, metrics, input_bytes,
 	                         fill_cache, scratch, scratch_bytes, pages);
@@ -921,7 +951,7 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
                                            uint32_t rows, optional_ptr<ScanReadMetrics> metrics,
                                            optional_ptr<uint64_t> input_bytes, bool fill_cache,
                                            optional_ptr<DataChunk> scratch, std::span<uint8_t> scratch_bytes,
-                                           optional_ptr<rocksdb::Iterator> pages) {
+                                           optional_ptr<SynopsisStream> pages) {
 	std::optional<ScanReadTimer> fetch_time;
 	if (metrics) {
 		fetch_time.emplace(metrics, &ScanReadMetrics::synopsis_fetch_ns);
@@ -945,26 +975,10 @@ synopsis::ColumnSynopsis ReadSynopsisByKey(const SnapshotCore &snapshot, const M
 		if (metrics) {
 			++metrics->synopsis_private_hits;
 		}
-	} else if (pages) {
-		if (metrics) {
-			++metrics->synopsis_iterator_attempts;
-		}
-		if (pages->Valid()) {
-			pages->Next();
-		} else if (pages->status().ok()) {
-			pages->Seek(key);
-		}
-		if (!pages->status().IsMemoryLimit()) {
-			CheckRead(pages->status());
-			Require(pages->Valid() && pages->key() == key, "Required column synopsis is missing");
-			bytes = pages->value().ToStringView();
-			Require(bytes.size() <= snapshot.domain->options.max_metadata_bytes,
-			        "Storage metadata record exceeds budget");
-		} else {
-			pages = nullptr;
-		}
-	}
-	if (!owned && !pages) {
+	} else if (auto current = pages ? pages->Read(key, metrics) : std::nullopt) {
+		bytes = *current;
+		Require(bytes.size() <= snapshot.domain->options.max_metadata_bytes, "Storage metadata record exceeds budget");
+	} else {
 		if (metrics) {
 			++metrics->synopsis_pinned_gets;
 		}

@@ -1759,7 +1759,7 @@ TabletStats StorageSnapshot::GetStats(
 			auto page_reads = core.Reads();
 			page_reads.iterate_lower_bound = &range_lower;
 			page_reads.iterate_upper_bound = &range_upper;
-			std::array<std::unique_ptr<rocksdb::Iterator>, 2> streams;
+			std::array<SynopsisStream, 2> streams;
 			auto append = [&](uint32_t ordinal, uint32_t page, uint32_t rows) {
 				if (incomplete) {
 					return;
@@ -1767,17 +1767,13 @@ TabletStats StorageSnapshot::GetStats(
 				check();
 				const auto &column = table.definition.columns[ordinal];
 				auto &endpoints = column.type.id() == LogicalTypeId::VARCHAR ? string_endpoints : fixed_endpoints;
-				optional_ptr<rocksdb::Iterator> pages;
+				optional_ptr<SynopsisStream> pages;
 				if (ordinal < streams.size() && page != synopsis::GROUP_PAGE && group.page_set_count > 1 &&
 				    overlay.synopses.empty()) {
-					auto &stream = streams[ordinal];
+					pages = &streams[ordinal];
 					if (page == 0) {
-						stream = domain.NewIterator(page_reads);
-						if (stream->status().IsBusy()) {
-							stream.reset();
-						}
+						pages->Open(domain.NewIterator(page_reads));
 					}
-					pages = stream.get();
 				}
 				uint64_t bytes = 0;
 				synopsis_key.resize(range_keys.lower.size());
@@ -2032,16 +2028,13 @@ struct ColumnScanCursor::State {
 			auto reads = core.Reads();
 			reads.iterate_lower_bound = &lower;
 			reads.iterate_upper_bound = &upper;
-			stream = core.domain->NewIterator(reads);
-			if (stream->status().IsBusy()) {
-				stream.reset();
-			}
+			stream.Open(core.domain->NewIterator(reads));
 		}
 		KeyRange keys;
 		rocksdb::Slice lower, upper;
-		std::unique_ptr<rocksdb::Iterator> stream;
+		SynopsisStream stream;
 	};
-	bool MayRead(optional_ptr<const StoragePageEntry> page_entry, optional_ptr<rocksdb::Iterator> pages = nullptr) {
+	bool MayRead(optional_ptr<const StoragePageEntry> page_entry, optional_ptr<SynopsisStream> pages = nullptr) {
 		if (!allow_pruning || predicates.empty()) {
 			return true;
 		}
@@ -2571,7 +2564,7 @@ struct ColumnScanCursor::State {
 						++m->pages_considered;
 						m->candidate_rows += entry->row_count;
 					}
-					if (!MayRead(entry, skipped ? skipped->stream.get() : nullptr)) {
+					if (!MayRead(entry, skipped ? &skipped->stream : nullptr)) {
 						if (auto *m = Metrics()) {
 							++m->pages_skipped;
 							m->rows_pruned += entry->row_count;

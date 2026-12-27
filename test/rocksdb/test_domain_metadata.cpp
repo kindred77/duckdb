@@ -141,6 +141,16 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 	SECTION("warm synopsis verification still checks current payload and checksum") {
 		fault = 6;
 	}
+	std::optional<rocksdb::Status> iterator_error;
+	SECTION("failed iterator releases its slot before the first point read") {
+		iterator_error = rocksdb::Status::MemoryLimit("controlled iterator pressure");
+	}
+	SECTION("no iterator slot uses point reads directly") {
+		iterator_error = rocksdb::Status::Busy("controlled iterator slots");
+	}
+	SECTION("iterator corruption does not become a point read") {
+		iterator_error = rocksdb::Status::Corruption("controlled iterator corruption");
+	}
 	DuckDB db(nullptr);
 	auto &manager = BufferManager::GetBufferManager(*db.instance);
 	auto core = make_shared_ptr<domain_detail::DomainCore>(FileSystem::GetFileSystem(*db.instance), manager,
@@ -190,6 +200,37 @@ TEST_CASE("Synopsis cache capacity fallback preserves snapshot and error boundar
 	auto &observer = static_cast<SynopsisCacheObserver &>(*core->db);
 	observer.fault = fault;
 	observer.expected_snapshot = snapshot.snapshot;
+	if (iterator_error) {
+		idx_t calls_at_release = NumericLimits<idx_t>::Maximum();
+		std::unique_ptr<rocksdb::Iterator> pages(rocksdb::NewErrorIterator(*iterator_error));
+		pages->RegisterCleanup(
+		    [](void *count, void *source) {
+			    *static_cast<idx_t *>(count) = static_cast<SynopsisCacheObserver *>(source)->calls;
+		    },
+		    &calls_at_release, &observer);
+		domain_detail::SynopsisStream stream;
+		stream.Open(std::move(pages));
+		ScanReadMetrics metrics;
+		auto read = [&] {
+			return domain_detail::ReadSynopsis(snapshot, nullptr, nullptr, column, 1, 1, 1, 0, synopsis::GROUP_PAGE, 1,
+			                                   &metrics, nullptr, true, nullptr, {}, &stream);
+		};
+		if (iterator_error->IsCorruption()) {
+			REQUIRE_THROWS_MATCHES(
+			    read(), std::exception,
+			    ExceptionMatches(ExceptionType::IO, Catch::Matchers::Contains("controlled iterator corruption")));
+			REQUIRE(observer.calls == 0);
+			return;
+		}
+		for (idx_t i = 0; i < 2; ++i) {
+			REQUIRE(read().minimum == original);
+			REQUIRE(calls_at_release == 0);
+		}
+		REQUIRE(metrics.synopsis_iterator_attempts == (iterator_error->IsBusy() ? 0 : 1));
+		REQUIRE(metrics.synopsis_pinned_gets == 2);
+		REQUIRE(observer.calls == 4);
+		return;
+	}
 	if (fault >= 4) {
 		observer.synopsis_bytes = std::move(snapshot_bytes);
 		if (fault == 5) {
