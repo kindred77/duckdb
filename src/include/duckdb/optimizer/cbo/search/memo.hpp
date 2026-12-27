@@ -235,6 +235,8 @@ public:
 	vector<GroupExpressionId> GetGroupExpressions(GroupId group) const;
 	vector<GroupExpressionId> GetLogicalGroupExpressions(GroupId group) const;
 	bool IsLogicalExpression(GroupExpressionId expression) const;
+	//! Identity of the original group slot even after its owner changes.
+	idx_t GetLogicalGroupIdentity(GroupId group) const;
 	//! Identity of the logical member, preserved across merges and unique across rollback/reuse.
 	idx_t GetLogicalExpressionIdentity(GroupExpressionId expression) const;
 	bool IsCurrentLogicalExpression(GroupExpressionId expression, idx_t identity) const;

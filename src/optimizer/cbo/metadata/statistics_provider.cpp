@@ -445,7 +445,6 @@ struct NativeStatisticsProvider::DependencyBuild {
 	optional<Visit> visit;
 	Memo::SlotMappingProgress slots;
 	set<pair<idx_t, idx_t>> visited;
-	unordered_set<idx_t> groups;
 };
 
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
@@ -499,8 +498,8 @@ void NativeStatisticsProvider::CaptureSources() {
 				throw InvalidInputException("Invalid native Delim producer layout");
 			}
 			const auto producer = inputs[join.delim_flipped ? 1 : 0];
-			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
-			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
+			captured_owners.push_back({producer, memo.GetLogicalGroupIdentity(producer),
+			                           memo.GetLogicalGroupIdentity(memo.ResolveGroup(producer))});
 			vector<GroupId> pending {inputs[join.delim_flipped ? 0 : 1]};
 			while (!pending.empty()) {
 				budget.RecordMandatoryWork();
@@ -541,8 +540,8 @@ void NativeStatisticsProvider::CaptureSources() {
 			recursive |= node.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
 			// Recursive references depend on the seed. Depending on the step would introduce a cycle.
 			auto producer = memo.GetChildGroups(expression)[0];
-			captured_owners.push_back({producer, memo.GetLogicalMembersVersion(producer).group_identity,
-			                           memo.GetLogicalMembersVersion(memo.ResolveGroup(producer)).group_identity});
+			captured_owners.push_back({producer, memo.GetLogicalGroupIdentity(producer),
+			                           memo.GetLogicalGroupIdentity(memo.ResolveGroup(producer))});
 			auto inserted = producers.emplace(node.Cast<LogicalCTE>().table_index, ProducerSource {producer, {}});
 			if (!inserted.second &&
 			    (memo.ResolveGroup(inserted.first->second.group) != memo.ResolveGroup(producer) ||
@@ -606,8 +605,8 @@ bool NativeStatisticsProvider::SourcesAreCurrent() {
 	for (auto &entry : producer_owners) {
 		budget.RecordMandatoryWork();
 		if (entry.group.index >= memo.GetGroupCount() ||
-		    memo.GetLogicalMembersVersion(entry.group).group_identity != entry.group_identity ||
-		    memo.GetLogicalMembersVersion(memo.ResolveGroup(entry.group)).group_identity != entry.owner_identity) {
+		    memo.GetLogicalGroupIdentity(entry.group) != entry.group_identity ||
+		    memo.GetLogicalGroupIdentity(memo.ResolveGroup(entry.group)) != entry.owner_identity) {
 			return false;
 		}
 	}
@@ -892,9 +891,16 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 	auto &key = result.key;
 	auto &entry = build.entry;
 	auto capture_group = [&](GroupId group) {
-		auto identity = memo.GetLogicalMembersVersion(group).group_identity;
-		if (build.groups.insert(group.index).second) {
-			result.groups.emplace_back(group, identity);
+		auto identity = memo.GetLogicalGroupIdentity(group);
+		if (!result.last_group.first.IsValid() || group > result.last_group.first) {
+			result.last_group = {group, identity};
+		}
+		return identity;
+	};
+	auto capture_expression = [&](GroupExpressionId expression) {
+		auto identity = memo.GetLogicalExpressionIdentity(expression);
+		if (!result.last_expression.first.IsValid() || expression > result.last_expression.first) {
+			result.last_expression = {expression, identity};
 		}
 		return identity;
 	};
@@ -941,10 +947,9 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 			}
 			visit.expression = expression;
 			capture_group(memo.GetExpressionGroup(expression));
-			auto identity = memo.GetLogicalExpressionIdentity(expression);
+			auto identity = capture_expression(expression);
 			key.push_back(expression.index);
 			key.push_back(identity);
-			result.expressions.emplace_back(expression, identity);
 			key.push_back(memo.GetChildGroups(expression).size());
 		}
 		if (!visit.registered) {
@@ -986,13 +991,12 @@ bool NativeStatisticsProvider::BuildDependencies(DependencyBuild &build) {
 				auto owner = memo.GetExpressionGroup(definition);
 				auto canonical_owner = memo.ResolveGroup(owner);
 				capture_group(owner);
-				auto identity = memo.GetLogicalExpressionIdentity(definition);
+				auto identity = capture_expression(definition);
 				key.push_back(definition.index);
 				key.push_back(owner.index);
 				key.push_back(identity);
 				key.push_back(canonical_owner.index);
 				key.push_back(capture_group(canonical_owner));
-				result.expressions.emplace_back(definition, identity);
 				entry.auxiliary.push_back({owner, memo.GetLogicalPropertiesVersion(owner)});
 				result.auxiliary.push_back(owner);
 			}
@@ -1014,52 +1018,20 @@ optional<bool> NativeStatisticsProvider::DependenciesAreLive(const NativeStatist
 	if (dependencies.session != version.session) {
 		throw InvalidInputException("Foreign CBO statistics dependency proof");
 	}
-	const auto epoch = memo.GetLogicalPropertiesEpoch();
-	const bool requires_validation = dependencies.alive && dependencies.checked_epoch != epoch;
-	auto &progress = dependencies.validation;
-	if (!requires_validation || progress.epoch != epoch) {
-		if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-			return nullopt;
-		}
-		if (!requires_validation) {
-			return dependencies.alive;
-		}
-		progress = {epoch, 0};
+	if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
+		return nullopt;
 	}
-	bool alive = true;
-	try {
-		for (; progress.next < dependencies.groups.size(); progress.next++) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-				return nullopt;
-			}
-			auto &group = dependencies.groups[progress.next];
-			if (group.first.index >= memo.GetGroupCount() ||
-			    memo.GetLogicalMembersVersion(group.first).group_identity != group.second) {
-				alive = false;
-				break;
-			}
-		}
-		if (alive) {
-			for (; progress.next - dependencies.groups.size() < dependencies.expressions.size(); progress.next++) {
-				if (!budget.TryConsumeWork(SearchWork::CONTEXT)) {
-					return nullopt;
-				}
-				auto &expression = dependencies.expressions[progress.next - dependencies.groups.size()];
-				if (expression.first.index >= memo.GetExpressionCount() ||
-				    !memo.IsLogicalExpression(expression.first) ||
-				    memo.GetLogicalExpressionIdentity(expression.first) != expression.second) {
-					alive = false;
-					break;
-				}
-			}
-		}
-	} catch (...) {
-		progress = {};
-		throw;
+	if (!dependencies.alive) {
+		return false;
 	}
-	progress = {};
+	// Both Memo arrays only append or truncate a suffix. A surviving last slot proves the entire prefix survived.
+	const auto &group = dependencies.last_group;
+	const auto &expression = dependencies.last_expression;
+	const bool alive =
+	    group.first.index < memo.GetGroupCount() && memo.GetLogicalGroupIdentity(group.first) == group.second &&
+	    expression.first.index < memo.GetExpressionCount() && memo.IsLogicalExpression(expression.first) &&
+	    memo.GetLogicalExpressionIdentity(expression.first) == expression.second;
 	dependencies.alive = alive;
-	dependencies.checked_epoch = epoch;
 	if (!alive) {
 		auto found = dependency_index.find(dependencies.hash);
 		if (found != dependency_index.end()) {

@@ -8655,11 +8655,18 @@ TEST_CASE("CBO statistics histories distinguish rolled-back implicit CTE produce
 	GroupId provisional;
 	GroupExpressionId provisional_expression;
 	idx_t provisional_identity = 0;
+	optional_ptr<NativeStatisticsProvider> provider;
+	shared_ptr<const NativeStatisticsDependencies> proof;
 	NativeRuleRegistry registry;
 	auto rule = RegistryConstantRule("implicit_producer_instance");
 	rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
 	rule.legal = [&](const MemoBinding &, NativeRuleContext &context) {
 		legal_calls++;
+		if (!proof) {
+			provider = context.GetStatistics();
+			proof = provider->GetDependencies(root);
+			REQUIRE(proof);
+		}
 		provisional = context.GetStatistics().GetCTEProducerGroup(consumer);
 		provisional_expression = context.memo.GetRepresentativeExpressionId(provisional);
 		provisional_identity = context.memo.GetLogicalMembersVersion(provisional).group_identity;
@@ -8715,6 +8722,9 @@ TEST_CASE("CBO statistics histories distinguish rolled-back implicit CTE produce
 	REQUIRE(provisional.IsValid());
 	CHECK_THROWS_WITH(search.ApplyRule(expression, id), Catch::Contains("producer definition"));
 	REQUIRE(memo.InsertEquivalentPlan(target, candidate(9)));
+	auto live = provider->DependenciesAreLive(*proof);
+	REQUIRE(live);
+	CHECK_FALSE(*live);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	auto current = statistics.GetCTEProducerGroup(consumer);
 	REQUIRE(current == provisional);
@@ -8848,11 +8858,11 @@ pair<GroupId, GroupId> InsertStatisticsCTEInputs(Memo &memo, idx_t count) {
 }
 } // namespace
 
-TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validation",
+TEST_CASE("CBO statistics proofs check liveness in one step and resume auxiliary validation",
           "[cbo][cbo_rules][cbo_statistics_dependency_handles]") {
-	const int32_t mode = GENERATE(0, 1, 2);
+	const bool replace_producer = GENERATE(false, true);
 	const auto slice = GENERATE(idx_t(1), idx_t(7));
-	CAPTURE(mode, slice);
+	CAPTURE(replace_producer, slice);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -8866,38 +8876,34 @@ TEST_CASE("CBO published statistics proofs resume liveness and auxiliary validat
 	auto first = statistics.GetDependencies(root);
 	REQUIRE(first);
 	memo.InsertLogicalPlan(RuleConstant(500, 99));
-	optional<bool> live;
+	{
+		SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto live = statistics.DependenciesAreLive(*first);
+		REQUIRE(live);
+		CHECK(*live);
+	}
 	shared_ptr<const NativeStatisticsDependencies> current;
 	for (idx_t attempt = 0; attempt < 512; attempt++) {
 		{
 			SearchBudget::WorkScope scope(budget, slice, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 			const auto before = budget.GetConsumedWork();
-			if (mode == 0) {
-				live = statistics.DependenciesAreLive(*first);
-			} else {
-				current = statistics.GetDependencies(root);
-			}
+			current = statistics.GetDependencies(root);
 			CHECK(budget.GetConsumedWork() - before <= slice);
-			if (live || current) {
+			if (current) {
 				break;
 			}
 			REQUIRE(scope.IsSearchStopped());
 		}
-		if (attempt == 0 && mode == 2) {
+		if (attempt == 0 && replace_producer) {
 			const auto replacement = memo.InsertLogicalPlan(RuleConstant(501, 7));
 			memo.MergeGroups(replacement, producer);
 			REQUIRE(memo.ResolveGroup(producer) == replacement);
 			REQUIRE(memo.GetLogicalPropertiesVersion(root) == root_version);
 		}
 	}
-	if (mode == 0) {
-		REQUIRE(live);
-		CHECK(*live);
-	} else {
-		REQUIRE(current);
-		CHECK((current == first) == (mode == 1));
-		CHECK(statistics.GetDependencies(root) == current);
-	}
+	REQUIRE(current);
+	CHECK((current != first) == replace_producer);
+	CHECK(statistics.GetDependencies(root) == current);
 	con.Rollback();
 }
 

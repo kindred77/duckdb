@@ -168,19 +168,13 @@ public:
 
 private:
 	friend class NativeStatisticsProvider;
-	struct ValidationProgress {
-		idx_t epoch = DConstants::INVALID_INDEX;
-		idx_t next = 0;
-	};
 	idx_t session = DConstants::INVALID_INDEX;
 	idx_t identity = DConstants::INVALID_INDEX;
 	hash_t hash = 0;
 	vector<idx_t> key;
-	vector<pair<GroupId, idx_t>> groups;
-	vector<pair<GroupExpressionId, idx_t>> expressions;
+	pair<GroupId, idx_t> last_group;
+	pair<GroupExpressionId, idx_t> last_expression;
 	vector<GroupId> auxiliary;
-	mutable idx_t checked_epoch = DConstants::INVALID_INDEX;
-	mutable ValidationProgress validation;
 	mutable bool alive = true;
 };
 
@@ -239,7 +233,10 @@ private:
 		idx_t checked_epoch;
 		vector<NativeStatisticsDependency> auxiliary;
 		vector<pair<GroupExpressionId, ProducerSource>> consumers;
-		NativeStatisticsDependencies::ValidationProgress validation;
+		struct ValidationProgress {
+			idx_t epoch = DConstants::INVALID_INDEX;
+			idx_t next = 0;
+		} validation;
 	};
 	optional<bool> ValidateDependencyEntry(DependencyEntry &entry, idx_t epoch);
 	bool BuildDependencies(DependencyBuild &build);

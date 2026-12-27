@@ -3709,6 +3709,13 @@ bool Memo::IsLogicalExpression(GroupExpressionId expression) const {
 	return bool(GetExpression(expression).snapshot);
 }
 
+idx_t Memo::GetLogicalGroupIdentity(GroupId group) const {
+	if (!group.IsValid() || group.index >= groups.size()) {
+		throw InternalException("Group ID does not belong to this Memo");
+	}
+	return groups[group.index]->logical_identity;
+}
+
 idx_t Memo::GetLogicalExpressionIdentity(GroupExpressionId expression) const {
 	auto &entry = GetExpression(expression);
 	if (!entry.snapshot) {
