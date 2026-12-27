@@ -2198,6 +2198,9 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			if (stage.cost_threshold && best && best->cost.total <= *stage.cost_threshold) {
 				return {SearchOutcome::COST_THRESHOLD_WITH_PLAN, std::move(best)};
 			}
+			if (stage.stop_on_completion && result.outcome == SearchOutcome::COMPLETED) {
+				break;
+			}
 		}
 		if (timed_out) {
 			return {best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN,

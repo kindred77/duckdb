@@ -2613,6 +2613,9 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 	SECTION("explicit rules") {
 		options.stages = vector<SearchStage> {{SearchStageId(0)}};
 	}
+	SECTION("explicit repricing after completed exploration") {
+		options.stages = vector<SearchStage> {{SearchStageId(0)}, {SearchStageId(7), vector<RuleId> {}}};
+	}
 	SECTION("without TopN") {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
 		topn = false;
@@ -2663,6 +2666,17 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 			CHECK(priced_split == *split);
 		}
 		const auto &info = optimizer.GetInfo();
+		REQUIRE(!info.stages.empty());
+		auto &last = info.stages.back();
+		if (options.stages) {
+			CHECK(last.stage == options.stages->back().id);
+		} else if (info.stages.size() > 1) {
+			auto &previous = info.stages[info.stages.size() - 2];
+			if (previous.outcome == SearchOutcome::COMPLETED) {
+				CHECK(std::find(last.exploration_rules.begin(), last.exploration_rules.end(), true) !=
+				      last.exploration_rules.end());
+			}
+		}
 		CHECK(info.had_incumbent);
 		CHECK(info.selected_cost <= info.incumbent_cost);
 		CHECK(info.optional_work <= options.optional_work_limit);

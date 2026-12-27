@@ -1169,8 +1169,6 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
 		stages.push_back({SearchStageId(2), nullopt,
 		                  bounded_expansion ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});
-		// Memo changes invalidate earlier winners. Reprice the final Memo without further transformations.
-		stages.push_back({SearchStageId(3), vector<RuleId> {}});
 	} else if (grouped_graph || (filtered_scalar_outer_join && build_side) ||
 	           (partial && grouped_inner_join && !multi_branch_distinct)) {
 		// Price the complete layout before exploring its individual join inputs.
@@ -1188,12 +1186,10 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 			const auto layout_work = remaining / 32;
 			stages[1] = {SearchStageId(1), std::move(layouts), layout_work};
 			stages.push_back({SearchStageId(2), std::move(others), remaining / 8 - layout_work});
-			stages.push_back({SearchStageId(3), vector<RuleId> {}});
 			return;
 		}
 		// Aggregate rewrites can exhaust the budget before either join orientation is repriced.
 		stages[1].optional_work_limit = remaining / 8;
-		stages.push_back({SearchStageId(2), vector<RuleId> {}});
 	}
 }
 
@@ -1488,6 +1484,11 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	if (default_search && remaining / 8 > 0) {
 		eligible.ConfigureStages(stages, registry, aggregate_begin, aggregate_end, policy, memo, statistics, incumbent,
 		                         budget, remaining);
+		if (stages.back().optional_work_limit) {
+			// A completed search priced the final Memo. Published implementations can vary by stage.
+			stages.back().stop_on_completion = !publications;
+			stages.push_back({SearchStageId(stages.size()), vector<RuleId> {}});
+		}
 	}
 	info.had_incumbent = (!info.search_finished || info.had_incumbent) && incumbent != nullptr;
 	info.incumbent_cost += incumbent ? incumbent->cost.total : 0;

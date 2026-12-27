@@ -10,7 +10,7 @@ namespace duckdb {
 namespace cbo {
 struct ImplementationMatcher;
 struct CandidatePreparation;
-}
+} // namespace cbo
 class NativeRuleSearch;
 struct SearchTaskProfile;
 
@@ -29,6 +29,8 @@ struct SearchStage {
 	optional<idx_t> optional_work_limit;
 	optional<double> cost_threshold;
 	optional<idx_t> time_limit_ms;
+	//! Remaining stages only recover from an incomplete search.
+	bool stop_on_completion = false;
 	static void Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget);
 };
 

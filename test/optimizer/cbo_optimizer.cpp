@@ -4988,11 +4988,12 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 		CheckCostGraph(run(true), reference);
 	};
 	compare("SELECT v, row_number() OVER (PARTITION BY v ORDER BY k) FROM family_a", {Op::WINDOW});
-	compare("SELECT v,k FROM family_a ORDER BY k DESC LIMIT 5 OFFSET 2", {Op::SORT, Op::LIMIT, Op::TOP_N});
 	compare("SELECT v,k FROM family_a TABLESAMPLE SYSTEM (50 PERCENT) REPEATABLE (42)", {Op::SAMPLE, Op::SAMPLE_SCAN});
 	compare("WITH x AS MATERIALIZED (SELECT v,k FROM family_a) SELECT * FROM x UNION ALL SELECT * FROM x",
 	        {Op::CTE, Op::UNION_ALL});
 	for (auto strategy : {Strategy::FULL, Strategy::BOUNDED_EXPANSION}) {
+		compare("SELECT v,k FROM family_a ORDER BY k DESC LIMIT 5 OFFSET 2", {Op::SORT, Op::LIMIT, Op::TOP_N},
+		        JoinType::INVALID, strategy);
 		compare("SELECT k,count(*) FROM family_a GROUP BY k ORDER BY k LIMIT 3 OFFSET 1",
 		        {Op::TOP_KEY_FILTER, Op::TOP_N}, JoinType::INVALID, strategy);
 	}

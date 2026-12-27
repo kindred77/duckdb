@@ -6065,6 +6065,7 @@ TEST_CASE("CBO stage switches preserve published joins after an exploration stop
 	}
 	const idx_t limit = 20000;
 	SearchStage interrupted {SearchStageId(10), nullopt, limit};
+	interrupted.stop_on_completion = !resume_join;
 	if (deadline) {
 		interrupted.time_limit_ms = timeout_ms;
 	}
