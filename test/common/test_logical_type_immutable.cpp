@@ -143,6 +143,18 @@ TEST_CASE("Test that type equality is symmetric", "[logical_type_immutable]") {
 	REQUIRE(LogicalType(LogicalType::VARCHAR) == LogicalType::VARCHAR_COLLATION("nocase"));
 }
 
+TEST_CASE("Collation equality handles shared and independently built nested types", "[logical_type_immutable]") {
+	auto nested = LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase"));
+	auto shared = nested;
+	auto separate = LogicalType::LIST(LogicalType::VARCHAR_COLLATION("nocase"));
+	auto plain = LogicalType::LIST(LogicalType::VARCHAR);
+	REQUIRE(nested.EqualsIncludingCollation(shared));
+	REQUIRE(nested.EqualsIncludingCollation(separate));
+	REQUIRE(nested == plain);
+	REQUIRE_FALSE(nested.EqualsIncludingCollation(plain));
+	REQUIRE_FALSE(plain.EqualsIncludingCollation(nested));
+}
+
 static LogicalType RoundtripCachedDecimalType(const LogicalType &type) {
 	Allocator allocator;
 	MemoryStream stream(allocator);

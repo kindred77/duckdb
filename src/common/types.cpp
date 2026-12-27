@@ -2387,6 +2387,9 @@ bool LogicalType::EqualTypeInfo(const LogicalType &rhs) const {
 }
 
 bool LogicalType::EqualsIncludingCollation(const LogicalType &rhs) const {
+	if (RefersToSameObject(type_info_, rhs.type_info_)) {
+		return true;
+	}
 	if (*this != rhs) {
 		return false;
 	}
