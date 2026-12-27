@@ -114,9 +114,8 @@ public:
 		}
 		const auto &producer = ctx.Producer(0);
 		auto inputs = ctx.parent.inputs;
-		if constexpr (OPERATION != CostOperation::CTE) {
-			inputs.relational = {};
-		}
+		// Statistics demand maps parent slots into the consumer's own output layout.
+		inputs.relational = {};
 		const auto id = this->Parameters().table_index;
 		inputs.cte_statistics.push_back({id, producer->statistics, producer->baseline_statistics});
 		inputs.cte_plans.push_back({id, producer, Policy()});

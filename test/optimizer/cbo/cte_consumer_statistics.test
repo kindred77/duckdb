@@ -1,0 +1,43 @@
+# name: test/optimizer/cbo/cte_consumer_statistics.test
+# description: Forward statistics through reordered materialized key domains without changing slot types
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE fact AS SELECT (i%1000)::INTEGER k, i AS v FROM range(10000) t(i)
+
+statement ok
+CREATE VIEW projected AS SELECT (k+1000)%1000 k, v FROM fact
+
+statement ok
+CREATE TABLE demand(k INTEGER, label VARCHAR)
+
+statement ok
+INSERT INTO demand VALUES (1,'a'), (2,'b'), (2,'c'), (NULL,'d')
+
+query II rowsort
+SELECT d.k, a.s FROM (SELECT k, sum(v) s FROM projected GROUP BY k) a JOIN demand d USING (k)
+----
+1	45010
+2	45020
+2	45020
+
+query II rowsort
+SELECT d.k, a.s FROM demand d JOIN (SELECT k, sum(v) s FROM projected GROUP BY k) a USING (k)
+----
+1	45010
+2	45020
+2	45020
+
+query TI rowsort
+SELECT d.label, a.s FROM demand d LEFT JOIN (SELECT k, sum(v) s FROM projected GROUP BY k) a USING (k)
+----
+a	45010
+b	45020
+c	45020
+d	NULL

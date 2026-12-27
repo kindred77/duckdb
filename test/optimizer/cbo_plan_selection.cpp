@@ -1983,6 +1983,39 @@ TEST_CASE("CBO runtime key domains share one demand scan", "[cbo][cbo_plan_selec
 	};
 	check("projected", true);
 	check("f", false);
+	// An extra parent slot would still type-check when every consumer column is INTEGER.
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT d.k,a.s FROM (SELECT k,min(k) s FROM projected GROUP BY k) a JOIN demand d USING(k)");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		bool reordered = false;
+		auto inspect = [&](const Memo &memo, const SearchEngine &engine, const CostContext &) {
+			for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+				auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
+				for (auto &record : context.cost_contexts) {
+					if (!record->IsExecutable() || record->input.operation != CostOperation::CTE) {
+						continue;
+					}
+					auto output = memo.GetSlotMapping(context.key->group, memo.GetExpressionGroup(record->expression));
+					auto &consumer = *record->children.at(1)->key;
+					auto input = memo.GetSlotMapping(memo.GetChildGroups(record->expression).at(1), consumer.group);
+					auto &needed = context.key->inputs.relational.statistics_columns;
+					auto &actual = consumer.inputs.relational.statistics_columns;
+					CHECK(actual.size() == needed.size());
+					for (auto &column : needed) {
+						auto slot = input.GetTarget(output.GetTarget(column.slot));
+						reordered |= slot != column.slot;
+						CHECK(std::find(actual.begin(), actual.end(), PropertyColumn {slot, column.type}) !=
+						      actual.end());
+					}
+				}
+			}
+		};
+		optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan), inspect);
+		CHECK(reordered);
+	});
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_eliminated_domain'"));
 	check("projected", false);
 }
