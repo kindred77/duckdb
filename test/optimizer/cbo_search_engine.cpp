@@ -2554,6 +2554,63 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 }
 } // namespace
 
+TEST_CASE("CBO prices a current child improvement before its group finishes and still visits the full frontier",
+          "[cbo][cbo_stage_sequence][cbo_child_progress]") {
+	const bool prune = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto run = [&](idx_t slice) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+		auto expression = memo.GetRepresentativeExpressionId(root);
+		auto child = memo.GetChildGroups(expression)[0];
+		auto scan = memo.GetRepresentativeExpressionId(child);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(scan, 1, 10), FrameworkLeaf(scan, 2, 1, true),
+		                       FrameworkParent(expression, 3, {child}), FrameworkParent(expression, 4, {child})};
+		provider.SetLevel(1, OptimizationLevel::HIGH);
+		provider.SetLevel(2, OptimizationLevel::LOW);
+		SearchEngine engine(memo, statistics, budget, provider, prune);
+		bool early = false;
+		for (;;) {
+			auto before = budget.GetConsumedWork();
+			auto result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(7), nullopt, slice}});
+			REQUIRE(budget.GetConsumedWork() > before);
+			REQUIRE(budget.GetConsumedWork() - before <= slice);
+			if (result.outcome == SearchOutcome::COMPLETED) {
+				REQUIRE(result.best);
+				CHECK(result.best->children.at(0)->implementation == ImplementationId(2));
+				auto &parent = engine.GetOptimizationContext(result.best->context);
+				vector<pair<idx_t, idx_t>> prices;
+				for (auto &plan : parent.cost_contexts) {
+					prices.emplace_back(plan->implementation.index, plan->children.at(0)->implementation.index);
+				}
+				std::sort(prices.begin(), prices.end());
+				const vector<pair<idx_t, idx_t>> expected {{3, 1}, {3, 2}, {4, 1}, {4, 2}};
+				CHECK(prices == expected);
+				return make_pair(budget.GetConsumedWork(), early);
+			}
+			REQUIRE_FALSE(budget.IsExhausted());
+			if (result.best) {
+				REQUIRE(result.best->IsExecutable());
+				auto &input = *result.best->children.at(0);
+				REQUIRE(input.IsExecutable());
+				if (engine.GetOptimizationContext(input.context).state == OptimizationContextState::OPTIMIZING) {
+					early |= input.implementation == ImplementationId(1);
+				}
+			}
+		}
+	};
+	auto full = run(10000);
+	auto stepped = run(1);
+	CHECK(stepped.first == full.first);
+	CHECK(stepped.second);
+	con.Rollback();
+}
+
 TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identical child inputs",
           "[cbo][cbo_input_contexts][cbo_seed_pair]") {
 	const bool refine = GENERATE(false, true);

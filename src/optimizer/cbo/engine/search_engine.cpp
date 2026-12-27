@@ -1605,9 +1605,24 @@ struct SearchEngine::State {
 						choice.seed_pending = false;
 					}
 					if (child.state != OptimizationContextState::OPTIMIZED) {
+						// The other inputs are fixed. Keep the selected plan, never an iterator into a live frontier.
+						const bool last = depth + 1 == order.size() && !refinement;
+						if (last && choice.observing && child.best && child.best != child.seed_plan) {
+							if (!visited) {
+								visited = make_uniq<unordered_set<idx_t>>();
+							}
+							if (visited->insert(child.best->id.index).second) {
+								SelectChild(child.best);
+								continue;
+							}
+						}
 						auto task = search.EnsureContextTask(choice.context);
 						if (!search.scheduler->AddDependency(GetTaskId(), task)) {
 							return SearchJobResult::YIELD;
+						}
+						if (last) {
+							search.scheduler->AwaitProgress(GetTaskId());
+							choice.observing = true;
 						}
 						child_visit = false;
 						return SearchJobResult::YIELD;
@@ -1617,6 +1632,7 @@ struct SearchEngine::State {
 						choice.position = child.frontier.cbegin();
 					}
 					if (*choice.position == child.frontier.cend()) {
+						visited.reset();
 						choices.pop_back();
 						if (!depth) {
 							return Complete();
@@ -1626,12 +1642,7 @@ struct SearchEngine::State {
 						++*choices.back().position;
 						continue;
 					}
-					const auto &child_plan = **choice.position;
-					if (!child_plan || child_plan->context != choice.context) {
-						throw InternalException("CBO frontier child belongs to a different optimization context");
-					}
-					children[child_index] = child_plan;
-					depth++;
+					SelectChild(**choice.position);
 				}
 			}
 			if (phase == ExpressionOptimizationState::CHILDREN_OPTIMIZED) {
@@ -1706,6 +1717,10 @@ struct SearchEngine::State {
 					frontier = {};
 					priced = true;
 				}
+				if (pending && pending == owner.best &&
+				    !search.scheduler->NotifyProgress(owner.optimization_task, next_waiter)) {
+					return SearchJobResult::YIELD;
+				}
 				if (!refined_input && refinement && pending->IsExecutable()) {
 					if (!refined_request) {
 						if (!refining) {
@@ -1726,6 +1741,7 @@ struct SearchEngine::State {
 					}
 				}
 				priced = false;
+				next_waiter = 0;
 				pending.reset();
 				if (phase == ExpressionOptimizationState::OPTIMIZING_REFINED_INPUT) {
 					return SearchJobResult::YIELD;
@@ -1780,7 +1796,20 @@ struct SearchEngine::State {
 			OptimizationContextId context;
 			optional<OptimizationContext::Frontier::const_iterator> position;
 			bool seed_pending;
+			bool observing = false;
 		};
+		void SelectChild(const shared_ptr<const CostContext> &plan) {
+			if (!plan || plan->context != choices[depth].context) {
+				throw InternalException("CBO frontier child belongs to a different optimization context");
+			}
+			if (visited && choices[depth].position && visited->count(plan->id.index)) {
+				++*choices[depth].position;
+				return;
+			}
+			children[order[depth]] = plan;
+			depth++;
+			child_visit = false;
+		}
 		void Trace() {
 			search.scheduler->RecordState(GetTaskId(), static_cast<idx_t>(phase));
 		}
@@ -1794,7 +1823,9 @@ struct SearchEngine::State {
 			}
 			depth--;
 			children[order[depth]].reset();
-			++*choices.back().position;
+			if (choices.back().position) {
+				++*choices.back().position;
+			}
 			SetPhase(ExpressionOptimizationState::OPTIMIZING_CHILDREN);
 			return SearchJobResult::YIELD;
 		}
@@ -1815,6 +1846,8 @@ struct SearchEngine::State {
 		bool already_scheduled = false;
 		bool initialized = false;
 		bool priced = false;
+		idx_t next_waiter = 0;
+		unique_ptr<unordered_set<idx_t>> visited;
 		FrontierCursor frontier;
 		RequestCursor preparation;
 		vector<SearchCandidate> enforcers;

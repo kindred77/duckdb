@@ -193,6 +193,10 @@ public:
 	void ReleasePendingJob(SearchTaskId task);
 	//! False means dependency validation exhausted the budget without registering the edge.
 	bool AddDependency(SearchTaskId parent, SearchTaskId dependency);
+	//! Suspend until the sole outstanding dependency improves or finishes. The edge stays live until completion.
+	void AwaitProgress(SearchTaskId parent);
+	//! Resume interested waiters, charging each visit once across budget stops.
+	bool NotifyProgress(SearchTaskId dependency, idx_t &next);
 	SchedulerResult ExecuteTasks();
 	void RecordState(SearchTaskId task, idx_t state);
 
@@ -204,7 +208,7 @@ private:
 	                 idx_t state = 0);
 	enum class DependencyCheck : uint8_t { ACYCLIC, CYCLE, BUDGET_EXHAUSTED };
 	Task &GetTask(SearchTaskId id);
-	void EnqueueReadyTask(SearchTaskId id);
+	void EnqueueReadyTask(SearchTaskId id, bool progress = false);
 	void LinkDependency(SearchTaskId parent, SearchTaskId dependency);
 	DependencyCheck CheckDependencyCycle(SearchTaskId from, SearchTaskId target);
 

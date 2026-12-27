@@ -697,38 +697,24 @@ static const CostContext &SkipUnaryCosts(const CostContext &input, SearchBudget 
 	return current.get();
 }
 
-static bool HasSmallJoinInputs(const CostContext &root, SearchBudget &budget) {
+static bool HasLeafJoinInputs(const CostContext &root, SearchBudget &budget,
+                              optional_idx max_scan_rows = optional_idx()) {
 	auto &join = SkipUnaryCosts(root, budget);
 	if (join.input.operation != CostOperation::HASH_JOIN || join.children.size() != 2) {
 		return false;
 	}
 	for (auto &child : join.children) {
 		auto &leaf = SkipUnaryCosts(*child, budget);
+		if (!leaf.children.empty()) {
+			return false;
+		}
 		auto &output = leaf.input.output;
-		if (leaf.input.operation != CostOperation::SCAN || !leaf.children.empty() || output.has_unknown_rows ||
-		    output.global_rows <= 0 || output.global_rows > STANDARD_VECTOR_SIZE) {
+		if (max_scan_rows.IsValid() && (leaf.input.operation != CostOperation::SCAN || output.has_unknown_rows ||
+		                                output.global_rows <= 0 || output.global_rows > max_scan_rows.GetIndex())) {
 			return false;
 		}
 	}
 	return true;
-}
-
-static optional<double> FilteredJoinThreshold(const CostContext &root, SearchBudget &budget) {
-	auto &join = SkipUnaryCosts(root, budget);
-	if (join.input.operation != CostOperation::HASH_JOIN || join.children.size() != 2) {
-		return nullopt;
-	}
-	for (auto &child : join.children) {
-		if (!SkipUnaryCosts(*child, budget).children.empty()) {
-			return nullopt;
-		}
-	}
-	// Stop only if the new plan saves at least the original join's entire local work.
-	const auto local = join.cost.total - join.cost.child_cost;
-	if (local <= 0 || local > root.cost.total || root.cost.total - local >= root.cost.total) {
-		return nullopt;
-	}
-	return root.cost.total - local;
 }
 
 static const CostContext &CTEConsumer(const CostContext &root, vector<reference<const CostContext>> &producers,
@@ -1072,7 +1058,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	const bool conditional_join = !reuse && !expanding && partial && has_conditional_join && grouped_aggregates == 1 &&
 	                              !multi_branch_distinct && !filtered && !range_split && !cte_option && case_filter;
 	const bool early_join = pushdown && simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
-	                        HasSmallJoinInputs(*incumbent, budget);
+	                        HasLeafJoinInputs(*incumbent, budget, STANDARD_VECTOR_SIZE);
 	const bool set_join = filtered_set_join && grouped_aggregates == 1 && !has_mark && !multi_branch_distinct &&
 	                      !filtered && !cte_option && pushdown && build_side;
 	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
@@ -1084,16 +1070,17 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 		const bool targeted = !distinct_split && (range_split || cte_option);
 		const bool aggregates = !targeted && (reuse || expanding || conditional_join);
 		bool price_join_layouts = false;
+		bool price_grouping = cte_option || grouped_cte;
 		if (targeted) {
 			price_join_layouts = cte_option == OptimizerType::CASE_TO_FILTER_AGGREGATE;
 		} else if (aggregates) {
 			price_join_layouts = conditional_join && price_conditional_layouts;
 		} else if (filtered && incumbent && !multi_branch_distinct && !distinct_join) {
-			threshold = FilteredJoinThreshold(*incumbent, budget);
-			price_join_layouts = !threshold && grouped_aggregates == 1 && !has_mark;
+			const bool leaf_inputs = HasLeafJoinInputs(*incumbent, budget);
+			price_grouping |= leaf_inputs;
+			price_join_layouts = !leaf_inputs && grouped_aggregates == 1 && !has_mark;
 		}
 		price_join_layouts = price_join_layouts && !policy.disabled.count(OptimizerType::COLUMN_LIFETIME);
-		const bool price_grouping = cte_option || threshold || grouped_cte;
 		auto include = [&](idx_t i) {
 			auto &option = registry.GetExplorationRule(RuleId(i)).option;
 			if (price_join_layouts &&

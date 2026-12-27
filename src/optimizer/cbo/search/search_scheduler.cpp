@@ -199,6 +199,7 @@ struct SearchScheduler::Task {
 	bool queued = false;
 	bool resume_dispatch = false;
 	bool running = false;
+	bool observing = false;
 };
 
 struct SearchScheduler::ChildBatch {
@@ -235,9 +236,9 @@ SearchScheduler::Task &SearchScheduler::GetTask(SearchTaskId id) {
 	return *tasks[id.index];
 }
 
-void SearchScheduler::EnqueueReadyTask(SearchTaskId id) {
+void SearchScheduler::EnqueueReadyTask(SearchTaskId id, bool progress) {
 	auto &task = GetTask(id);
-	if (!task.complete && !task.queued && !task.running && !task.pending) {
+	if (!task.complete && !task.queued && !task.running && (!task.pending || (progress && task.observing))) {
 		ready.push_back(id);
 		task.queued = true;
 		if (task.waiting) {
@@ -391,6 +392,26 @@ void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId depend
 	}
 }
 
+void SearchScheduler::AwaitProgress(SearchTaskId parent) {
+	auto &task = GetTask(parent);
+	if (!task.running || task.pending != 1) {
+		throw InternalException("CBO progress requires one outstanding dependency");
+	}
+	task.observing = true;
+	task.waiting = true;
+}
+
+bool SearchScheduler::NotifyProgress(SearchTaskId dependency, idx_t &next) {
+	auto &waiters = GetTask(dependency).waiters;
+	for (; next < waiters.size(); next++) {
+		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
+			return false;
+		}
+		EnqueueReadyTask(waiters[next], true);
+	}
+	return true;
+}
+
 SchedulerResult SearchScheduler::ExecuteTasks() {
 	if (failed || running) {
 		throw InternalException("Cannot resume a failed or running CBO scheduler");
@@ -427,8 +448,9 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 				task.queued = false;
 				continue;
 			}
-			// Only a job still building its dependency list may resume with outstanding children.
-			if (task.complete || (task.pending && !(task.resume_dispatch && task.job->CanResumeScheduling()))) {
+			// A progress notification permits work on a finished selection while the dependency stays open.
+			if (task.complete || (task.pending && !(task.observing && !task.waiting) &&
+			                      !(task.resume_dispatch && task.job->CanResumeScheduling()))) {
 				task.resume_dispatch = false;
 				if (budget.DeadlineReached()) {
 					running = false;
@@ -444,6 +466,7 @@ SchedulerResult SearchScheduler::ExecuteTasks() {
 						auto &parent = GetTask(waiter);
 						D_ASSERT(parent.pending);
 						parent.pending--;
+						parent.observing = false;
 						EnqueueReadyTask(waiter);
 					}
 					next_waiter = 0;
