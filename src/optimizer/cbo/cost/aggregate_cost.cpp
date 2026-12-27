@@ -1378,6 +1378,27 @@ public:
 	bool Quote(const RequestCostInputs &inputs, CostInput &cost,
 	           shared_ptr<const FamilyParameters> &parameters) override {
 		auto expression = inputs.expression;
+		// Only the representative input is shared. Each selected child still gets its own quote.
+		const bool reusable = inputs.work.mandatory || !inputs.work.budget.HasLocalLimit();
+		auto &requests = inputs.metadata.aggregate_requests;
+		const auto key = make_pair(expression.index, operation);
+		auto &buffers = BufferManager::GetBufferManager(inputs.context);
+		const auto memory_limit = buffers.GetMaxMemory();
+		const auto operator_limit = buffers.GetOperatorMemoryLimit();
+		if (reusable) {
+			auto found = requests.find(key);
+			if (found != requests.end()) {
+				const auto &prior = found->second;
+				if (prior.input == inputs.representative_input && prior.environment == inputs.environment &&
+				    prior.memory_limit == memory_limit && prior.operator_limit == operator_limit &&
+				    prior.statistics == inputs.statistics.GetVersion()) {
+					inputs.work.Step();
+					cost = prior.cost;
+					parameters = prior.parameters;
+					return true;
+				}
+			}
+		}
 		auto estimate = inputs.statistics.GetExpressionEstimate(expression);
 		AggregateEstimator estimator(inputs.metadata);
 		parameters = estimator.Quote(cost.operation, expression, inputs.environment, inputs.work, cost, nullptr,
@@ -1385,6 +1406,10 @@ public:
 		// A different selected child can make this implementation feasible.
 		if (!parameters) {
 			cost.memory_check_deferred = true;
+		} else if (reusable) {
+			requests.insert_or_assign(key, AggregateRequestEstimate {inputs.statistics.GetVersion(), inputs.environment,
+			                                                         inputs.representative_input, memory_limit,
+			                                                         operator_limit, cost, parameters});
 		}
 		return true;
 	}

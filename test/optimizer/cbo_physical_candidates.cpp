@@ -3495,13 +3495,16 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 		REQUIRE(physical);
 		RequiredProperties required;
 		required.columns = provider.GetOutputColumns(root, budget);
+		SearchEnvironment environment;
+		vector<shared_ptr<const NativeCandidateParameters>> registrations;
 		auto prepare = [&]() {
 			const auto before = budget.GetConsumedWork(SearchWork::GENERATE);
-			auto batch = provider.PrepareCandidate(physical->expression, required, {}, budget);
+			auto batch = provider.PrepareCandidate(physical->expression, required, environment, budget);
 			REQUIRE(batch.complete);
 			REQUIRE(batch.candidates.size() == 1);
 			auto &candidate = batch.candidates[0];
 			const auto &recipe = provider.GetParameters(candidate);
+			registrations.push_back(NativeParameters(candidate.parameters));
 			REQUIRE(recipe.implementation == NativePhysicalImplementation::PERFECT_HASH_AGGREGATE);
 			REQUIRE(recipe.AggregateProgram().group_statistics.size() == 1);
 			CHECK(NumericStats::Min(*recipe.AggregateProgram().group_statistics[0]) == Value::INTEGER(-2));
@@ -3514,6 +3517,11 @@ TEST_CASE("CBO perfect aggregate range preparation reuses the propagated group k
 		const auto mandatory = budget.GetMandatoryWorkCount() - before;
 		CAPTURE(input_width, key_slot, mandatory);
 		CHECK(mandatory < width);
+		CHECK(registrations[0]->id != registrations[1]->id);
+		CHECK(registrations[0]->parameters == registrations[1]->parameters);
+		environment.resources.max_threads++;
+		prepare();
+		CHECK(registrations[1]->parameters != registrations[2]->parameters);
 		return generated;
 	};
 	const auto narrow = measure(1, 0);

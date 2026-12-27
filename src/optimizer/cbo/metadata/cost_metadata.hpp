@@ -1,6 +1,7 @@
 #pragma once
 
 #include "source_statistics.hpp"
+#include "duckdb/common/map.hpp"
 #include "duckdb/optimizer/cbo/search/binding_prefix_index.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
@@ -53,6 +54,16 @@ struct FunctionMetadataProgress {
 
 optional_ptr<const CTEPlanInput> ResolveCTEInput(const Memo &memo, NativeStatisticsProvider &statistics,
                                                  const CostContext &consumer, idx_t version);
+struct AggregateRequestEstimate {
+	StatisticsVersion statistics;
+	SearchEnvironment environment;
+	shared_ptr<const NativeStatisticsSnapshot> input;
+	idx_t memory_limit;
+	idx_t operator_limit;
+	CostInput cost;
+	shared_ptr<const FamilyParameters> parameters;
+};
+
 struct CostMetadata {
 	ClientContext &context;
 	const Memo &memo;
@@ -62,6 +73,7 @@ struct CostMetadata {
 	optional<vector<column_t>> PartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                            SearchBudget &budget);
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
+	mutable map<pair<idx_t, CostOperation>, AggregateRequestEstimate> aggregate_requests;
 	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work);
 	optional_ptr<const CTEPlanInput> CTEBinding(const CostContext &consumer) const;
 	std::function<idx_t()> GetVersion;

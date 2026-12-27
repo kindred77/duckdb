@@ -26,15 +26,8 @@ SearchSnapshot::SearchSnapshot(ClientContext &context, const Memo &memo, NativeS
       force_external(Settings::Get<DebugForceExternalSetting>(context)),
       verify_parallelism(ClientConfig::GetConfig(context).verify_parallelism),
       native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
-      sources(context, native_threads, verify_parallelism, statistics_enabled), metadata {context,
-                                                                                          memo,
-                                                                                          statistics,
-                                                                                          sources,
-                                                                                          force_external,
-                                                                                          {},
-                                                                                          [this]() {
-	                                                                                          return GetVersion();
-                                                                                          }},
+      sources(context, native_threads, verify_parallelism, statistics_enabled),
+      metadata {context, memo, statistics, sources, force_external, {}, {}, [this]() { return GetVersion(); }},
       observed_memo_version(GetMemoVersion()), provider_version(NextSearchVersion()) {
 }
 
@@ -91,6 +84,7 @@ idx_t SearchSnapshot::GetVersion() const {
 	}
 	if (observed_memo_version != GetMemoVersion()) {
 		metadata.unique_sets_cache.clear();
+		metadata.aggregate_requests.clear();
 
 		selected_layouts.Clear();
 		observed_memo_version = GetMemoVersion();
