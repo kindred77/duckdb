@@ -2477,6 +2477,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition distinct;
 	distinct.name = "native_distinct_aggregate_stages";
 	distinct.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	distinct.stage_independent = true;
 	distinct.option = OptimizerType::DISTINCT_AGGREGATE_REWRITE;
 	distinct.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
 	                                                      {MemoPattern::CreateGroupPattern()});

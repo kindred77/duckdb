@@ -1273,7 +1273,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 			optional<FrozenBinding> frozen;
 			if (once) {
 				if (!binding_key.history) {
-					binding_key.history = make_shared_ptr<BindingHistory>(stage);
+					binding_key.history = make_shared_ptr<BindingHistory>(rule.stage_independent ? 0 : stage);
 					binding_key.history->Append(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}

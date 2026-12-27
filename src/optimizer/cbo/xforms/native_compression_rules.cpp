@@ -260,6 +260,7 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 		NativeRuleDefinition rule;
 		rule.name = "compressed_materialization_" + LogicalOperatorToString(type);
 		rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+		rule.stage_independent = true;
 		rule.option = OptimizerType::COMPRESSED_MATERIALIZATION;
 		vector<MemoPattern> children {MemoPattern::CreateGroupPattern()};
 		if (type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {

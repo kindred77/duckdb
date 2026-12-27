@@ -4559,6 +4559,12 @@ TEST_CASE("CBO registers native aggregate function and distinct stage alternativ
 		NativeRuleSearch search(optimizer, memo, budget, registry);
 		REQUIRE(search.Explore() == SchedulerResult::COMPLETED);
 		CHECK_FALSE(search.GetCandidateRecords().empty());
+		if (profile.distinct) {
+			auto triggers = search.GetRuleTriggers().size();
+			search.GetMemoSearch().Prepare(1);
+			REQUIRE(search.ApplyRule(original, RuleId(2)) == NativeRuleResult::COMPLETED);
+			CHECK(search.GetRuleTriggers().size() == triggers);
+		}
 		REQUIRE(memo.GetLogicalGroupExpressions(root)[0] == original);
 		idx_t root_candidates = 0;
 		for (const auto &record : search.GetCandidateRecords()) {
@@ -10618,6 +10624,10 @@ TEST_CASE("CBO resumes compression across order, grouping sets and both join inp
 		} else {
 			REQUIRE(search.ApplyRule(source, RuleId(rule)) == NativeRuleResult::COMPLETED);
 		}
+		auto triggers = search.GetRuleTriggers().size();
+		search.GetMemoSearch().Prepare(1);
+		REQUIRE(search.ApplyRule(source, RuleId(rule)) == NativeRuleResult::COMPLETED);
+		CHECK(search.GetRuleTriggers().size() == triggers);
 		REQUIRE(search.GetCandidateRecords().size() == 1);
 		auto &record = search.GetCandidateRecords()[0];
 		REQUIRE(record.source == source);

@@ -145,6 +145,8 @@ struct NativeRuleDefinition : cbo::TransformDefinition {
 	optional<idx_t> remaining_work_divisor;
 	//! A fully bound generator can resume after staging a prefix without rerunning its legality check.
 	bool resumable_batch = false;
+	//! Completed bindings depend only on their recorded inputs, even across search stages.
+	bool stage_independent = false;
 	//! Prepare the root group after promise acceptance. Binding-only inputs are read lazily.
 	bool prepare_group_statistics = false;
 	//! Restrict statistics reads to opaque inputs whose representative has this type.
