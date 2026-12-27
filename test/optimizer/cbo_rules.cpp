@@ -4274,23 +4274,26 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		                                                       {MemoPattern::CreateGroupPattern()}, 0, 2);
 		wide_rule.legal = observe;
 		const auto union_rule = registry.RegisterRule(std::move(wide_rule));
-		for (auto count : {idx_t(2), width}) {
+		for (auto count : {idx_t(2), width, idx_t(2)}) {
 			vector<unique_ptr<LogicalOperator>> children;
 			for (idx_t i = 0; i < count; i++) {
 				children.push_back(RuleConstant(10 + i, NumericCast<int32_t>(i)));
 			}
-			auto plan = make_uniq<LogicalSetOperation>(TableIndex(100 + count), 1, std::move(children),
+			auto plan = make_uniq<LogicalSetOperation>(TableIndex(100 + entries.size()), 1, std::move(children),
 			                                           LogicalOperatorType::LOGICAL_UNION, true);
 			plan->ResolveOperatorTypes();
 			auto root = memo.InsertLogicalPlan(std::move(plan));
 			entries.emplace_back(memo.GetRepresentativeExpressionId(root), union_rule);
 		}
 	} else {
-		for (idx_t i = 0; i < width; i++) {
+		for (idx_t i = 0; i <= width; i++) {
 			auto group = memo.InsertLogicalPlan(RuleConstant(10 + i, NumericCast<int32_t>(i)));
 			entries.emplace_back(memo.GetRepresentativeExpressionId(group), small);
 		}
 	}
+	// Keep one unseen binding of the same rule to exercise the miss after a direct hit.
+	const auto miss = entries.back();
+	entries.pop_back();
 	auto duplicate = [&](idx_t table) {
 		auto left = memo.InsertLogicalPlan(RuleConstant(table, 7));
 		auto right = memo.InsertLogicalPlan(RuleConstant(table + 1, 7));
@@ -4339,13 +4342,18 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 		SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 		REQUIRE(search.ApplyRule(entries.front().first, small) == NativeRuleResult::COMPLETED);
 	}
-	const auto &probe_entry = entries[wide ? 1 : 0];
+	const auto &hit = entries[wide ? 1 : 0];
+	{
+		SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(search.ApplyRule(hit.first, hit.second) == NativeRuleResult::COMPLETED);
+	}
+	REQUIRE(calls == entries.size());
 	auto result = NativeRuleResult::BUDGET_EXHAUSTED;
 	idx_t stops = 0;
 	for (idx_t i = 0; i < 64 && result == NativeRuleResult::BUDGET_EXHAUSTED; i++) {
 		{
 			SearchBudget::WorkScope scope(budget, 24, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
-			result = search.ApplyRule(probe_entry.first, probe_entry.second);
+			result = search.ApplyRule(miss.first, miss.second);
 			if (result == NativeRuleResult::BUDGET_EXHAUSTED) {
 				REQUIRE(scope.IsSearchStopped());
 				stops++;
@@ -4358,6 +4366,8 @@ TEST_CASE("CBO binding history normalization resumes large and wide histories", 
 	}
 	REQUIRE(stops > 1);
 	REQUIRE(result == NativeRuleResult::COMPLETED);
+	entries.push_back(miss);
+	REQUIRE(calls == entries.size());
 	for (auto &entry : entries) {
 		REQUIRE(search.ApplyRule(entry.first, entry.second) == NativeRuleResult::COMPLETED);
 	}

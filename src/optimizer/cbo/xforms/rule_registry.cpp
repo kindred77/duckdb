@@ -567,9 +567,7 @@ bool NativeRuleSearch::AppendBindingNode(GroupId group, GroupExpressionId expres
 
 bool NativeRuleSearch::NormalizeGeneratedBindings(RuleBindings &bindings) {
 	const auto version = memo.GetNormalizationVersion();
-	if (bindings.version == version) {
-		return true;
-	}
+	D_ASSERT(bindings.version != version);
 	const auto revision = memo.GetRevision();
 	auto &pending = bindings.normalization;
 	if (!pending || pending->version != version || pending->revision != revision) {
@@ -1300,8 +1298,7 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					binding_key.history->Append(rule_id.index);
 					binding_key.pending.push_back(binding);
 				}
-				auto &bindings = generated_bindings[rule_id.index];
-				if (!NormalizeGeneratedBindings(bindings) || !BuildBindingKey(rule, binding_key)) {
+				if (!BuildBindingKey(rule, binding_key)) {
 					return false;
 				}
 				if (rule.dependency == NativeRuleDependency::BINDING_STATISTICS && !binding_key.inputs.empty() &&
@@ -1313,7 +1310,16 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 					return false;
 				}
 				frozen = FreezeBinding(binding_key.history);
-				if (bindings.entries.count(*frozen)) {
+				// Only a miss can hide a match under a retired expression's old identity.
+				auto &bindings = generated_bindings[rule_id.index];
+				bool known = bindings.entries.count(*frozen) != 0;
+				if (!known && bindings.version != memo.GetNormalizationVersion()) {
+					if (!NormalizeGeneratedBindings(bindings)) {
+						return false;
+					}
+					known = bindings.entries.count(*frozen) != 0;
+				}
+				if (known) {
 					binding_key.Reset();
 					return true;
 				}
