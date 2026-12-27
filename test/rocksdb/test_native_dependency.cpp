@@ -434,6 +434,49 @@ TEST_CASE("Rocks native dependency supports atomic CF writes snapshot ranges and
 		REQUIRE(db->DestroyColumnFamilyHandle(owner.release()).ok());
 }
 
+TEST_CASE("Rocks forward iteration honors a changed exclusive bound after reseek", "[rocks_dependency]") {
+	auto db = OpenDependency(duckdb::TestCreatePath("rocks-reseek"));
+	rocksdb::WriteBatch batch;
+	for (auto key : {"a", "b", "c", "d", "e"}) {
+		REQUIRE(batch.Put(key, key).ok());
+	}
+	REQUIRE(db->Write({}, &batch).ok());
+	REQUIRE(db->Flush(rocksdb::FlushOptions {}).ok());
+	NativeSnapshot old(*db);
+	REQUIRE(old.value != nullptr);
+	REQUIRE(db->Delete({}, "c").ok());
+	REQUIRE(db->Flush(rocksdb::FlushOptions {}).ok());
+
+	for (bool previous : {false, true}) {
+		rocksdb::Slice upper("e");
+		rocksdb::ReadOptions reads;
+		reads.snapshot = previous ? old.value : nullptr;
+		reads.iterate_upper_bound = &upper;
+		std::unique_ptr<rocksdb::Iterator> it(db->NewIterator(reads));
+		it->Seek("b");
+		REQUIRE(it->Valid());
+		it->Next();
+		REQUIRE(it->Valid());
+		REQUIRE(it->key().ToString() == (previous ? "c" : "d"));
+		it->Prev();
+		REQUIRE(it->Valid());
+		REQUIRE(it->key().ToString() == "b");
+		it->Next();
+		REQUIRE(it->Valid());
+		REQUIRE(it->key().ToString() == (previous ? "c" : "d"));
+
+		upper = rocksdb::Slice("c");
+		it->Seek("a");
+		REQUIRE(it->Valid());
+		it->Next();
+		REQUIRE(it->Valid());
+		REQUIRE(it->key().ToString() == "b");
+		it->Next();
+		REQUIRE_FALSE(it->Valid());
+		REQUIRE(it->status().ok());
+	}
+}
+
 TEST_CASE("Rocks shares native LZ4 and flushes compressed data with UTF8 paths", "[rocks_dependency]") {
 	const auto &supported = rocksdb::GetSupportedCompressions();
 	REQUIRE(std::find(supported.begin(), supported.end(), rocksdb::kLZ4Compression) != supported.end());
