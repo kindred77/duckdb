@@ -1597,11 +1597,11 @@ TEST_CASE("An interrupted projection merge does not publish a reusable result",
 	auto next = memo.InsertEquivalentExpression(target, RuleConstantSnapshot(4, 42), children, {}, origin);
 	CHECK(memo.ResolveGroup(independent) != memo.ResolveGroup(next.group));
 	CHECK(memo.GetLogicalGroupExpressions(target).size() == 2);
-	auto repeated = memo.InsertEquivalentExpression(target, RuleConstantSnapshot(5, 42), children, {}, origin);
+	auto repeated = memo.InsertEquivalentExpression(target, RuleConstantSnapshot(4, 42), children, {}, origin);
 	CHECK(next.expression == repeated.expression);
 }
 
-TEST_CASE("Repeated projection results retain target coordinates without interning fresh names",
+TEST_CASE("Projection publication respects output names and target coordinates",
           "[cbo][cbo_rules][cbo_projection_publication]") {
 	const bool plan = GENERATE(false, true);
 	CAPTURE(plan);
@@ -1632,11 +1632,16 @@ TEST_CASE("Repeated projection results retain target coordinates without interni
 	REQUIRE(first);
 	CHECK(first->expression != source);
 	auto version = memo.GetVersion();
-	auto repeated = publish(3, {0, 1});
+	auto repeated = publish(2, {0, 1});
 	REQUIRE(repeated);
 	CHECK(repeated->expression == first->expression);
 	CHECK(memo.GetVersion() == version);
 	CHECK_FALSE(sink.GetCandidateRecords().back().memo_changed);
+	auto renamed = publish(3, {0, 1});
+	REQUIRE(renamed);
+	CHECK(renamed->expression != first->expression);
+	CHECK(memo.GetVersion() != version);
+	CHECK(sink.GetCandidateRecords().back().memo_changed);
 	auto reordered = publish(4, {1, 0});
 	REQUIRE(reordered);
 	CHECK(reordered->expression != first->expression);
@@ -1645,7 +1650,7 @@ TEST_CASE("Repeated projection results retain target coordinates without interni
 	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("bijection")));
 	auto independent = memo.InsertLogicalPlan(pair(6));
 	CHECK(memo.ResolveGroup(independent) != memo.ResolveGroup(target));
-	// An exact name match still joins the groups, even after a possible rename match.
+	// An exact name match still joins the groups.
 	auto original = memo.GetRepresentativeExpressionId(independent);
 	auto exact = publish(6, {});
 	REQUIRE(exact);
