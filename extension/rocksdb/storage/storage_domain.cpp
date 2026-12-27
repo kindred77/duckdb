@@ -1570,12 +1570,16 @@ TabletStats StorageSnapshot::GetStats(
 	reads.fill_cache = false;
 	reads.iterate_lower_bound = &lower;
 	reads.iterate_upper_bound = &upper;
-	std::unique_ptr<rocksdb::Iterator> groups(domain.NewIterator(reads));
-	const auto start = limits.after_group_id ? bounds.lower + Number(limits.after_group_id) : bounds.lower;
-	groups->Seek(start);
-	if (limits.after_group_id && groups->Valid() && groups->key() == start) {
-		groups->Next();
-	}
+	auto open_groups = [&](uint64_t after) {
+		auto it = domain.NewIterator(reads);
+		const auto start = after ? bounds.lower + Number(after) : bounds.lower;
+		it->Seek(start);
+		if (after && it->Valid() && it->key() == start) {
+			it->Next();
+		}
+		return it;
+	};
+	auto groups = open_groups(limits.after_group_id);
 	auto private_group = overlay.row_groups.upper_bound({table_id, tablet, limits.after_group_id});
 	auto private_valid = [&]() {
 		return private_group != overlay.row_groups.end() && std::get<0>(private_group->first) == table_id &&
@@ -1599,7 +1603,9 @@ TabletStats StorageSnapshot::GetStats(
 		const bool native = native_id == id;
 		const bool staged = private_valid() && std::get<2>(private_group->first) == id;
 		auto advance = [&]() {
-			if (native) {
+			if (!groups) {
+				groups = open_groups(id);
+			} else if (native) {
 				groups->Next();
 			}
 			if (staged) {
@@ -1708,7 +1714,13 @@ TabletStats StorageSnapshot::GetStats(
 			delta_reads.fill_cache = false;
 			delta_reads.iterate_lower_bound = &delta_lower;
 			delta_reads.iterate_upper_bound = &delta_upper;
-			std::unique_ptr<rocksdb::Iterator> deltas(domain.NewIterator(delta_reads));
+			auto deltas = domain.TryNewIterator(delta_reads);
+			if (!deltas) {
+				// The descriptor is owned. Yield its slot and resume after this group on the same snapshot.
+				CheckRead(groups->status());
+				groups.reset();
+				deltas = domain.NewIterator(delta_reads);
+			}
 			deltas->SeekToFirst();
 			const bool empty_native = !deltas->Valid();
 			auto staged_delta = overlay.deltas.lower_bound(delta_bounds.lower);
@@ -1838,7 +1850,9 @@ TabletStats StorageSnapshot::GetStats(
 		stats.next_group_id = uint32_t(id);
 		advance();
 	}
-	CheckRead(groups->status());
+	if (groups) {
+		CheckRead(groups->status());
+	}
 	check();
 	if (limits.collect_base_layout) {
 		stats.base_layout = BaseScanLayout {head.publication_revision, head.delta_page_rows, layout, layout->pages};

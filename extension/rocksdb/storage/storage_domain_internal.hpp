@@ -998,9 +998,15 @@ struct DomainCore {
 		    std::shared_ptr<rocksdb::RateLimiter>(native_resources, native_resources->rate_limiter().get());
 		return result;
 	}
+	std::unique_ptr<rocksdb::Iterator> TryNewIterator(const rocksdb::ReadOptions &reads) const {
+		return migration::TryNewGovernedIterator(*db, native_resources, reads);
+	}
 	std::unique_ptr<rocksdb::Iterator> NewIterator(const rocksdb::ReadOptions &reads) const {
-		return std::unique_ptr<rocksdb::Iterator>(
-		    migration::NewGovernedIterator(db.get(), native_resources, reads, db->DefaultColumnFamily()));
+		auto it = TryNewIterator(reads);
+		if (!it) {
+			it.reset(rocksdb::NewErrorIterator(rocksdb::Status::Busy("node iterator slots exhausted")));
+		}
+		return it;
 	}
 	rocksdb::Status Write(PreparedWriteBatch &batch);
 	template <class BEFORE_WRITE>

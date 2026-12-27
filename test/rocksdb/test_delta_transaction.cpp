@@ -7877,7 +7877,16 @@ TEST_CASE("Original tablet statistics retain complete groups layouts and bounded
 	StorageOptions options;
 	options.rowgroup_max_rows = 2;
 	options.delta_rows_per_range = 1;
-	StorageDomain domain(fs, manager, TestCreatePath("original-tablet-stats"), 1, options);
+	migration::NativeResourceOptions limits;
+	SECTION("default iterator capacity") {
+	}
+	SECTION("group and Delta scans share the only iterator slot") {
+		limits.max_iterators = 1;
+	}
+	NativeDeltaOptions backend;
+	backend.native_resources = domain_detail::CreateHostNativeResources(manager, limits);
+	const auto root = TestCreatePath("original-tablet-stats-" + std::to_string(limits.max_iterators));
+	StorageDomain domain(fs, manager, root, 1, options, backend);
 	const auto table = Seed(domain, true);
 	for (int64_t id : {1, 3, 5}) {
 		auto insert = domain.Begin();
@@ -7893,6 +7902,15 @@ TEST_CASE("Original tablet statistics retain complete groups layouts and bounded
 		REQUIRE(Commit(*insert).state == CommitState::COMMITTED);
 	}
 	auto view = domain.CaptureSnapshot();
+	if (limits.max_iterators == 1) {
+		REQUIRE(backend.native_resources->TryAcquireIterator());
+		StatsOptions stats;
+		stats.collect_delta_layout = true;
+		REQUIRE_THROWS_MATCHES(
+		    view->GetStats(table, 1, stats), std::exception,
+		    ExceptionMatches(ExceptionType::TRANSACTION, Catch::Contains("iterator slots exhausted")));
+		backend.native_resources->ReleaseIterator();
+	}
 	CheckOriginalStats(*view, table);
 
 	const auto target = *view->Lookup(table, 1, EncodePrimaryKey(int64_t(3)));
@@ -7933,6 +7951,7 @@ TEST_CASE("Original tablet statistics retain complete groups layouts and bounded
 	REQUIRE(facts.synopsis_layout->ranges[5].values->maximum->GetValue<int64_t>() == 99);
 	fold->Rollback();
 	REQUIRE(domain.CaptureSnapshot()->GetStats(table, 1, all).delta_layout->chunks.size() == 1);
+	REQUIRE(backend.native_resources->stats().active_iterators == 0);
 }
 
 TEST_CASE("Original tablet statistics share frozen private facts through rollback and retained owners",
