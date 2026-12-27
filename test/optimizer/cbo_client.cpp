@@ -2533,7 +2533,8 @@ TEST_CASE("CBO accounts for sort keys that outgrow inline storage", "[cbo][cbo_c
 	});
 }
 
-TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo_client][cbo_scan_limit]") {
+TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan limits",
+          "[cbo][cbo_client][cbo_scan_limit]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(
@@ -2541,48 +2542,47 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 	string sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT 5";
 	CostBasedOptimizerOptions options;
 	bool topn = true;
-	bool split = true;
-	bool staged = false;
+	optional<bool> split = true;
 	SECTION("ordered filtered input") {
 		sql = "SELECT k FROM ordered_keys WHERE k < 1000 ORDER BY k";
-		staged = true;
+		split = nullopt;
 		topn = false;
 	}
 	SECTION("ordered single CTE reader") {
 		sql = "WITH f AS (SELECT k FROM ordered_keys WHERE k < 1000) SELECT k FROM f ORDER BY k";
-		staged = true;
+		split = nullopt;
 		topn = false;
 	}
 	SECTION("price distinct alternatives before splitting their grouped inputs") {
 		sql = "SELECT k % 10 AS g, count(DISTINCT k) FROM ordered_keys GROUP BY g ORDER BY g";
-		staged = true;
+		split = nullopt;
 		topn = false;
 	}
 	SECTION("ordered groups without a filter") {
 		sql = "SELECT k,count(*) FROM ordered_keys GROUP BY k ORDER BY count(*) DESC,k LIMIT 10";
-		staged = true;
+		split = nullopt;
 	}
 	SECTION("ordered filtered groups") {
 		sql = "SELECT k, count(*) FROM ordered_keys WHERE k < 1000 GROUP BY k ORDER BY k LIMIT 10";
-		staged = true;
+		split = nullopt;
 	}
 
-	SECTION("single vector") {
+	SECTION("partitioning disabled") {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partitioned_execution'"));
 		split = false;
 	}
-	SECTION("multiple output vectors") {
-		sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT 2049";
+	SECTION("limits around the vector boundary") {
+		const auto limit = GENERATE(5, 2047, 2048, 2049);
+		sql = "SELECT k FROM ordered_keys ORDER BY k LIMIT " + to_string(limit);
 	}
 	SECTION("one default row group") {
 		sql += " OFFSET 122875";
-		split = false;
 	}
 	SECTION("beyond a default row group") {
 		sql += " OFFSET 122876";
 	}
 	SECTION("deep offset reduced by row group pruning") {
 		sql += " OFFSET 4000000";
-		split = false;
 	}
 	SECTION("deep offset without pruning") {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='row_group_pruner'"));
@@ -2601,11 +2601,28 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		CAPTURE(sql);
 		bool found_split = false;
+		bool priced_split = false;
+		bool priced_topn = false;
+		bool priced_sort = false;
 		bool found_topn = false;
 		bool found_sort = false;
 		optimizer.OptimizePhysicalSelectionForTesting(
-		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &engine, const CostContext &best) {
+			    CHECK(best.IsExecutable());
+			    for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+				    for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+					    if (!record->IsExecutable()) {
+						    continue;
+					    }
+					    auto id = record->expression;
+					    auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
+					    priced_split |= memo.GetPartitionedOrderSource(id).IsValid();
+					    priced_sort |= type == LogicalOperatorType::LOGICAL_ORDER_BY;
+					    priced_topn |= type == LogicalOperatorType::LOGICAL_TOP_N;
+				    }
+			    }
 			    for (idx_t i = 0; i < memo.GetGroupCount(); i++) {
 				    for (auto id : memo.GetLogicalGroupExpressions(GroupId(i))) {
 					    auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
@@ -2617,14 +2634,15 @@ TEST_CASE("CBO bounds range expansion for small ordered scan limits", "[cbo][cbo
 		    });
 		CHECK(found_sort);
 		CHECK(found_topn == topn);
-		if (!staged) {
-			CHECK(found_split == split);
+		CHECK(priced_sort);
+		CHECK(priced_topn == topn);
+		if (split) {
+			CHECK(found_split == *split);
+			CHECK(priced_split == *split);
 		}
-		if (staged || (split && topn && !options.stages)) {
-			const auto &stages = optimizer.GetInfo().stages;
-			REQUIRE(stages.size() >= 3);
-			CHECK(stages[1].had_plan);
-			CHECK(stages[1].exploration_rules != stages[2].exploration_rules);
-		}
+		const auto &info = optimizer.GetInfo();
+		CHECK(info.had_incumbent);
+		CHECK(info.selected_cost <= info.incumbent_cost);
+		CHECK(info.optional_work <= options.optional_work_limit);
 	});
 }

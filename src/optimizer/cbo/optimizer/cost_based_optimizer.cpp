@@ -225,7 +225,7 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	return true;
 }
 
-enum class OrderedScanSearch : uint8_t { DEFAULT, SMALL, STAGED, DISTINCT, FILTERED_JOIN };
+enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT, FILTERED_JOIN };
 
 enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
@@ -251,7 +251,8 @@ struct InputRuleEligibility {
 	bool grouped_chain = false;
 
 	void ApplyRulePolicy(NativeRulePolicy &policy) const;
-	void ClassifyInput(const LogicalOperator &plan, NativeRulePolicy &policy, SearchBudget &budget, idx_t remaining);
+	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget,
+	                   idx_t remaining);
 	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
 	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
 	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
@@ -627,9 +628,6 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 		if (op.children.empty()) {
 			if (producer) {
 				return OrderedScanSearch::DEFAULT;
-			}
-			if (limited && small && !grouped) {
-				return OrderedScanSearch::SMALL;
 			}
 			if (split_distinct && !limited && plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
 				return OrderedScanSearch::DISTINCT;
@@ -1025,16 +1023,13 @@ void InputRuleEligibility::ApplyRulePolicy(NativeRulePolicy &policy) const {
 	}
 }
 
-void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, NativeRulePolicy &policy, SearchBudget &budget,
-                                         idx_t remaining) {
+void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy,
+                                         SearchBudget &budget, idx_t remaining) {
 	const bool distinct_enabled = !policy.disabled.count(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	if (!policy.disabled.count(OptimizerType::TOP_N) && !policy.disabled.count(OptimizerType::PARTITIONED_EXECUTION) &&
 	    (plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 	     !policy.disabled.count(OptimizerType::CTE_INLINING))) {
 		ordered_scan = ClassifyOrderedScan(plan, budget, distinct_enabled);
-		if (ordered_scan == OrderedScanSearch::SMALL) {
-			policy.disabled.insert(OptimizerType::PARTITIONED_EXECUTION);
-		}
 	}
 	if (remaining / 8 > 0) {
 		grouped_chain = grouped_aggregates >= 2 && !has_mark && IsGroupedCTEChain(plan, budget);
