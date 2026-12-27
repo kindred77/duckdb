@@ -614,7 +614,7 @@ struct DistinctAggregateGeneration {
 			};
 			MultiStageAggregateRewriter generator(context.optimizer, AggregateRewritePolicy::UNCONDITIONAL, true,
 			                                      nullptr, checkpoint, validate);
-			auto changed = generator.RewriteFragment(fragment.GetPlan(), progress);
+			auto changed = generator.RewriteFragment(fragment.GetPlan(), progress, context.GetDistinctBindings());
 			progress.reset();
 			context.budget.CheckInterrupt();
 			if (!changed) {

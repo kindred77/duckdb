@@ -20,6 +20,10 @@ NativeStatisticsProvider &NativeRuleContext::GetStatistics() {
 	return search.GetStatistics();
 }
 
+unordered_map<TableIndex, TableIndex> &NativeRuleContext::GetDistinctBindings() {
+	return search.distinct_bindings;
+}
+
 TableIndex NativeRuleContext::BindRootOutput(GroupExpressionId source, TableIndex generated) {
 	return search.root_outputs.try_emplace(memo.GetLogicalExpressionIdentity(source), generated).first->second;
 }

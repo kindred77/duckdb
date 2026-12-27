@@ -5530,6 +5530,7 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	                                   [&]() { work++; });
 	serial.VisitOperator(control);
 	REQUIRE(serial.WasChanged());
+	unordered_map<TableIndex, TableIndex> distinct_bindings;
 	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
 	struct Yield {};
 	bool complete = false;
@@ -5544,7 +5545,7 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 			consumed++;
 		});
 		try {
-			auto changed = step.RewriteFragment(input.plan, progress);
+			auto changed = step.RewriteFragment(input.plan, progress, distinct_bindings);
 			REQUIRE(changed);
 			complete = true;
 		} catch (const Yield &) {
@@ -5552,6 +5553,7 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	}
 	REQUIRE(complete);
 	REQUIRE(consumed == work);
+	CHECK(distinct_bindings.empty());
 	progress.reset();
 	input.plan->ResolveOperatorTypes();
 	REQUIRE(input.plan->types == control->types);
@@ -5564,6 +5566,50 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	for (idx_t col = 0; col < expected.size(); col++) {
 		REQUIRE(actual->Collection().GetValue(col, 0).GetValue<int64_t>() == expected[col]);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("DISTINCT staging shares deduplication across column pruning orders", "[cbo][cbo_distinct_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE stage_input(k INTEGER, v INTEGER); "
+	                          "INSERT INTO stage_input VALUES (0,3),(1,1),(2,1),(2,NULL),(3,2)"));
+	con.BeginTransaction();
+	auto input = BindAggregateContext(con, "SELECT count(DISTINCT v) FROM stage_input WHERE k > 0");
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	auto outputs = memo.GetOriginalOutputBindings(root);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeFilterRules(registry);
+	SearchBudget budget(*con.context, 30000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	set<idx_t> input_widths;
+	set<idx_t> local_groups;
+	for (auto id : memo.GetLogicalGroupExpressions(root)) {
+		auto &snapshot = memo.GetOperatorSnapshot(id);
+		auto &op = snapshot.GetOperator();
+		if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.expressions.size() != 1) {
+			continue;
+		}
+		if (op.expressions.front()->Cast<BoundAggregateExpression>().IsDistinct()) {
+			input_widths.insert(snapshot.GetChildOutputBindings().front().size());
+			continue;
+		}
+		CHECK(snapshot.GetOutputBindings() == outputs);
+		local_groups.insert(memo.ResolveGroup(memo.GetChildGroups(id).front()).index);
+		auto plan = memo.ExtractLogicalPlan(id, *input.binder, budget);
+		REQUIRE(plan->children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {2}));
+	}
+	CHECK(input_widths == set<idx_t> {1, 2});
+	CHECK(local_groups.size() == 1);
 	con.Rollback();
 }
 
@@ -5648,6 +5694,8 @@ TEST_CASE("DISTINCT staging resumes with single and shared branches and preserve
 		REQUIRE(candidate->expressions.back()->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT);
 	} else {
 		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+		CHECK(memo.GetOperatorSnapshot(record.insertion.expression).GetOutputBindings() ==
+		      memo.GetOriginalOutputBindings(root));
 		REQUIRE(candidate->children.size() == 1);
 		CHECK(candidate->children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 	}

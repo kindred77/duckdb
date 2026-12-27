@@ -51,6 +51,7 @@ struct NativeRuleContext {
 		return prepared_statistics.get();
 	}
 	NativeStatisticsProvider &GetStatistics();
+	unordered_map<TableIndex, TableIndex> &GetDistinctBindings();
 	//! Only for a new root whose output matches the source's output slots.
 	TableIndex BindRootOutput(GroupExpressionId source, TableIndex generated);
 
@@ -523,6 +524,8 @@ private:
 	optional_ptr<NativeStatisticsProvider> statistics_provider;
 	vector<NativeRuleTrigger> triggers;
 	unordered_map<idx_t, TableIndex> root_outputs;
+	//! Private deduplication tables per source table, shared across equivalent inputs.
+	unordered_map<TableIndex, TableIndex> distinct_bindings;
 	unordered_map<idx_t, RuleBindings> generated_bindings;
 	unordered_map<idx_t, unordered_map<idx_t, ApplicationCheckpoint>> completed_applications;
 	idx_t application_revision = 0;

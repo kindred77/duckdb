@@ -30,13 +30,15 @@ public:
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
 	//! Resume a single aggregate over a frozen leaf. The caller validates and resolves the final tree.
 	struct Progress;
-	bool RewriteFragment(unique_ptr<LogicalOperator> &op, shared_ptr<Progress> &progress);
+	bool RewriteFragment(unique_ptr<LogicalOperator> &op, shared_ptr<Progress> &progress,
+	                     unordered_map<TableIndex, TableIndex> &distinct_bindings);
 	bool WasChanged() const;
 	bool HasNewFilters() const;
 
 private:
 	void Checkpoint() const;
-	bool TryRewrite(unique_ptr<LogicalOperator> &op, optional_ptr<Progress> progress = nullptr);
+	bool TryRewrite(unique_ptr<LogicalOperator> &op, optional_ptr<Progress> progress = nullptr,
+	                optional_ptr<unordered_map<TableIndex, TableIndex>> distinct_bindings = nullptr);
 	bool ShouldRewrite(const BoundAggregateExpression &aggregate, const LogicalAggregate &op) const;
 	unique_ptr<Expression> VisitReplace(BoundColumnRefExpression &expr, unique_ptr<Expression> *expr_ptr) override;
 

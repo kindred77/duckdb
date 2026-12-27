@@ -206,7 +206,8 @@ static unique_ptr<LogicalOperator> CreateProjection(Optimizer &optimizer, unique
 static unique_ptr<LogicalAggregate>
 CreateDistinctAggregate(Optimizer &optimizer, LogicalAggregate &aggr, const DistinctAggregateSet &set,
                         unique_ptr<LogicalOperator> input,
-                        const column_binding_map_t<ColumnBinding> &input_replacements) {
+                        const column_binding_map_t<ColumnBinding> &input_replacements,
+                        optional_ptr<unordered_map<TableIndex, TableIndex>> local_bindings) {
 	const idx_t group_count = aggr.groups.size();
 	auto &source_aggregate = aggr.expressions[set.source_index]->Cast<BoundAggregateExpression>();
 
@@ -216,8 +217,19 @@ CreateDistinctAggregate(Optimizer &optimizer, LogicalAggregate &aggr, const Dist
 	for (auto &group : aggr.groups) {
 		distinct_groups.push_back(AggregateRewriteHelper::CopyAndRebind(*group, input_replacements));
 	}
-	auto distinct_group_index = optimizer.binder.GenerateTableIndex();
-	auto distinct_aggregate_index = optimizer.binder.GenerateTableIndex();
+	// Keep the local stage distinct from its parent, with stable names across input rewrites.
+	auto bind_local = [&](TableIndex source) {
+		if (!local_bindings || !source.IsValid()) {
+			return optimizer.binder.GenerateTableIndex();
+		}
+		const auto found = local_bindings->find(source);
+		if (found != local_bindings->end()) {
+			return found->second;
+		}
+		return local_bindings->emplace(source, optimizer.binder.GenerateTableIndex()).first->second;
+	};
+	const auto distinct_group_index = bind_local(aggr.group_index);
+	const auto distinct_aggregate_index = bind_local(aggr.aggregate_index);
 
 	// Group on comparison keys, but pass original values to the final aggregate. When these differ,
 	// FIRST carries a representative, just as for collated GROUP BY.
@@ -273,8 +285,8 @@ CreateDistinctAggregate(Optimizer &optimizer, LogicalAggregate &aggr, const Dist
 		                                                value_columns, filter_column_offset));
 	}
 
-	auto final_group_index = optimizer.binder.GenerateTableIndex();
-	auto final_aggregate_index = optimizer.binder.GenerateTableIndex();
+	const auto final_group_index = local_bindings ? aggr.group_index : optimizer.binder.GenerateTableIndex();
+	const auto final_aggregate_index = local_bindings ? aggr.aggregate_index : optimizer.binder.GenerateTableIndex();
 	auto final = make_uniq<LogicalAggregate>(final_group_index, final_aggregate_index, std::move(final_aggregates));
 	final->groups = std::move(final_groups);
 	final->children.push_back(std::move(distinct));
@@ -723,7 +735,8 @@ struct MultiStageAggregateRewriter::Progress {
 	vector<unique_ptr<Expression>> outputs;
 };
 
-bool MultiStageAggregateRewriter::RewriteFragment(unique_ptr<LogicalOperator> &op, shared_ptr<Progress> &progress) {
+bool MultiStageAggregateRewriter::RewriteFragment(unique_ptr<LogicalOperator> &op, shared_ptr<Progress> &progress,
+                                                  unordered_map<TableIndex, TableIndex> &distinct_bindings) {
 	if (!progress) {
 		if (op->children.size() != 1 || !op->children[0]->children.empty()) {
 			throw InternalException("Aggregate staging requires one frozen input");
@@ -738,10 +751,11 @@ bool MultiStageAggregateRewriter::RewriteFragment(unique_ptr<LogicalOperator> &o
 		LogicalOperatorVisitor::VisitOperator(op);
 		progress->visited = true;
 	}
-	return TryRewrite(op, *progress);
+	return TryRewrite(op, *progress, distinct_bindings);
 }
 
-bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, optional_ptr<Progress> progress) {
+bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, optional_ptr<Progress> progress,
+                                             optional_ptr<unordered_map<TableIndex, TableIndex>> distinct_bindings) {
 	if (op->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op->children.size() != 1) {
 		return false;
 	}
@@ -919,9 +933,10 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, op
 		column_binding_map_t<ColumnBinding> input_replacements;
 		auto input_filter = filter_extractor.Extract(set.aggregate_indices);
 		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
-		auto final = CreateDistinctAggregate(optimizer, aggr, set, std::move(input), input_replacements);
 		// A single DISTINCT branch already exports the fragment slots in source order.
-		if (progress && !needs_cte && aggr.grouping_functions.empty()) {
+		auto direct = !needs_cte && aggr.grouping_functions.empty() ? distinct_bindings : nullptr;
+		auto final = CreateDistinctAggregate(optimizer, aggr, set, std::move(input), input_replacements, direct);
+		if (direct) {
 			op = std::move(final);
 			changed = true;
 			return true;
