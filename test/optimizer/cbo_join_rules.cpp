@@ -483,14 +483,14 @@ TEST_CASE("CBO simplifies projected anti joins only with non-null evidence", "[c
 TEST_CASE("CBO keeps computed projection placements as executable alternatives", "[cbo][cbo_placement]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	const bool disabled = GENERATE(false, true);
+	const string policy = GENERATE("", ",projection_placement", ",statistics_propagation");
+	const bool disabled = !policy.empty();
 	const bool lift = GENERATE(false, true);
-	CAPTURE(disabled, lift);
+	CAPTURE(policy, lift);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, repeat('x',100) AS v FROM range(100) t(i);"
 	                          "CREATE TABLE f AS SELECT i%100 AS i FROM range(10000) t(i);"
 	                          "CREATE TABLE s AS SELECT i FROM range(10) t(i)"));
-	REQUIRE_NO_FAIL(con.Query(disabled ? "SET disabled_optimizers='join_order,projection_pullup,projection_placement'"
-	                                   : "SET disabled_optimizers='join_order,projection_pullup'"));
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='join_order,projection_pullup" + policy + "'"));
 	con.BeginTransaction();
 	Planner planner(*con.context);
 	Parser parser(*con.context);
@@ -517,6 +517,16 @@ TEST_CASE("CBO keeps computed projection placements as executable alternatives",
 		status = search.Explore(root);
 	}
 	REQUIRE(status == SchedulerResult::COMPLETED);
+	bool placed = false;
+	for (auto &trigger : search.GetRuleTriggers()) {
+		auto &rule = registry.GetExplorationRule(trigger.rule);
+		if (!rule.option || *rule.option != OptimizerType::PROJECTION_PLACEMENT) {
+			continue;
+		}
+		CHECK_FALSE(memo.GetExpressionOrigin(trigger.expression));
+		placed |= trigger.candidates > 0;
+	}
+	CHECK(placed == !disabled);
 	auto alternatives = memo.GetLogicalGroupExpressions(root);
 	REQUIRE(alternatives.size() == (disabled ? 1 : 2));
 	REQUIRE_NO_FAIL(con.Query("PRAGMA disable_optimizer"));

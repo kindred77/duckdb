@@ -193,10 +193,16 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 	}
 }
 
-bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions) {
+bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions,
+                        optional_ptr<bool> computed_projection = nullptr) {
 	vector<pair<reference<const Expression>, idx_t>> scalar;
-	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](const unique_ptr<Expression> *expression) { scalar.emplace_back(**expression, 0); });
+	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
+		if (computed_projection && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		    (*expression)->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			*computed_projection = true;
+		}
+		scalar.emplace_back(**expression, 0);
+	});
 	while (!scalar.empty()) {
 		context.InterruptCheck();
 		auto current = scalar.back();
@@ -231,7 +237,7 @@ enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
 struct InputRuleEligibility {
 	bool key_domains = false;
-	bool placement = false;
+	bool computed_projection = false;
 	bool has_mark = false;
 	bool grouped_join_graph = false;
 	bool grouped_join_layout = false;
@@ -347,16 +353,6 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (eligible && entry.cte_scope.IsValid() && op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT) {
 			eligible->materialized_join_graph = true;
 		}
-		if (eligible && !eligible->placement && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
-		    op.children.size() == 1 && op.children.front()->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
-		    op.children.front()->Cast<LogicalComparisonJoin>().join_type == JoinType::INNER) {
-			for (auto &expr : op.expressions) {
-				if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-					eligible->placement = true;
-					break;
-				}
-			}
-		}
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			// Mixed DISTINCT stages can introduce shared inputs and multiple aggregate branches.
 			if (op.expressions.size() > 1 && !eligible->multi_branch_distinct) {
@@ -438,8 +434,6 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			eligible->has_mark |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::MARK;
 			for (auto &child : op.children) {
-				eligible->placement |= op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
-				                       child->type == LogicalOperatorType::LOGICAL_PROJECTION;
 				has_grouped_input |= child->type == LogicalOperatorType::LOGICAL_PROJECTION &&
 				                     child->children.size() == 1 &&
 				                     child->children[0]->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
@@ -503,7 +497,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
-		if (!CanOptimizeScalars(context, op, expressions)) {
+		if (!CanOptimizeScalars(context, op, expressions, eligible ? &eligible->computed_projection : nullptr)) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -1005,7 +999,8 @@ bool HasRepeatedTable(const Memo &memo, SearchBudget &budget) {
 }
 
 void InputRuleEligibility::ApplyRulePolicy(NativeRulePolicy &policy) const {
-	if (!placement || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
+	// Placement only moves computations from original projections.
+	if (!computed_projection || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
 		policy.disabled.insert(OptimizerType::PROJECTION_PLACEMENT);
 	}
 	if (!key_domains) {

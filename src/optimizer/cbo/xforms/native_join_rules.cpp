@@ -856,6 +856,9 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 		rule.pattern = std::move(pattern);
 		rule.option = OptimizerType::PROJECTION_PLACEMENT;
 		rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
+		rule.compatible = [](optional<cbo::TransformId> origin) {
+			return !origin;
+		};
 		rule.root_predicate = [](const LogicalOperator &op) {
 			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				return op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
@@ -890,7 +893,8 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 					// The scan is a reused fragment boundary, never a new evaluation.
 					continue;
 				}
-				if (context.memo.GetExpressionOrigin(node.expression) || snapshot.RequiresSeparateEvaluation() ||
+				if ((node.expression != binding.expression && context.memo.GetExpressionOrigin(node.expression)) ||
+				    snapshot.RequiresSeparateEvaluation() ||
 				    (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 				     op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER)) {
 					return false;
