@@ -2685,7 +2685,9 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
 		topn = false;
 	}
-	con.context->RunFunctionInTransaction([&]() {
+	optional<double> unpruned_cost;
+	optional<double> cheapest_split_inputs;
+	auto search = [&]() {
 		Parser parser(*con.context);
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
@@ -2708,7 +2710,15 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 					    }
 					    auto id = record->expression;
 					    auto type = memo.GetOperatorSnapshot(id).GetOperator().type;
-					    priced_split |= memo.GetPartitionedOrderSource(id).IsValid();
+					    if (memo.GetPartitionedOrderSource(id).IsValid()) {
+						    priced_split = true;
+						    if (!options.enable_pruning) {
+							    CHECK(record->cost.child_cost <= record->cost.total);
+							    if (!cheapest_split_inputs || record->cost.child_cost < *cheapest_split_inputs) {
+								    cheapest_split_inputs = record->cost.child_cost;
+							    }
+						    }
+					    }
 					    priced_sort |= type == LogicalOperatorType::LOGICAL_ORDER_BY;
 					    priced_topn |= type == LogicalOperatorType::LOGICAL_TOP_N;
 				    }
@@ -2726,11 +2736,22 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 		CHECK(found_topn == topn);
 		CHECK(priced_sort);
 		CHECK(priced_topn == topn);
+		const auto &info = optimizer.GetInfo();
+		if (!options.enable_pruning) {
+			unpruned_cost = info.selected_cost;
+		} else if (unpruned_cost) {
+			CHECK(info.selected_cost == *unpruned_cost);
+		}
 		if (split) {
 			CHECK(found_split == *split);
-			CHECK(priced_split == *split);
+			if (options.enable_pruning && *split && !priced_split) {
+				// Even the cheapest complete set of UNION inputs must exceed the admitted root cost.
+				REQUIRE(cheapest_split_inputs);
+				CHECK(*cheapest_split_inputs > info.selected_cost);
+			} else {
+				CHECK(priced_split == *split);
+			}
 		}
-		const auto &info = optimizer.GetInfo();
 		REQUIRE(!info.stages.empty());
 		auto &last = info.stages.back();
 		if (options.stages) {
@@ -2745,5 +2766,11 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 		CHECK(info.had_incumbent);
 		CHECK(info.selected_cost <= info.incumbent_cost);
 		CHECK(info.optional_work <= options.optional_work_limit);
-	});
+	};
+	if (split && *split) {
+		options.enable_pruning = false;
+		con.context->RunFunctionInTransaction(search);
+		options.enable_pruning = true;
+	}
+	con.context->RunFunctionInTransaction(search);
 }
