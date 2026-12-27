@@ -1634,6 +1634,18 @@ struct SearchEngine::State {
 				}
 			}
 			if (phase == ExpressionOptimizationState::CHILDREN_OPTIMIZED) {
+				// The seed already satisfied this request and entered the frontier with these exact children.
+				const auto &seed = owner.seed_plan;
+				if (candidate.complete_for_template && !refined_input && !refinement && seed &&
+				    (!candidate.pricing || candidate.op->ReusesSeed()) &&
+				    seed->physical_expression == candidate.physical_expression &&
+				    seed->optimization_request == candidate.optimization_request &&
+				    seed->implementation == candidate.implementation && seed->parameters == candidate.parameters &&
+				    seed->children == children) {
+					priced = true;
+					SetPhase(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
+					return SearchJobResult::YIELD;
+				}
 				if (!pending) {
 					auto prepared = search.PrepareCostContext(owner, context, candidate, children, false, costing);
 					if (search.budget.IsExhausted()) {
@@ -1693,7 +1705,7 @@ struct SearchEngine::State {
 					frontier = {};
 					priced = true;
 				}
-				if (!refined_input && pending->IsExecutable() && refinement) {
+				if (!refined_input && refinement && pending->IsExecutable()) {
 					if (!refined_request) {
 						if (!refining) {
 							refining = refinement->start(search.memo, search.statistics);
@@ -1868,7 +1880,7 @@ struct SearchEngine::State {
 					if (pending_candidates.empty()) {
 						SearchCandidateBatch batch;
 						if (owner.prepared_seed && owner.prepared_seed->physical_expression == physical) {
-							// Reuse preparation only. The expression job still optimizes children and finalizes cost.
+							// The expression job still optimizes children and prices every new selection.
 							batch.candidates.push_back(std::move(*owner.prepared_seed));
 							owner.prepared_seed.reset();
 						} else {

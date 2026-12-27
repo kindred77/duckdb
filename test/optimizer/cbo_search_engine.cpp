@@ -2265,6 +2265,7 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 		}
 	};
 	parent.op = make_shared_ptr<TwoRequests>();
+	parent.complete_for_template = GENERATE(false, true);
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent};
 	provider.seeds = {1, 2, 7};
 	SearchEngine engine(memo, statistics, budget, provider, false);
@@ -2287,12 +2288,15 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	REQUIRE(result.best->children[0]->implementation == ImplementationId(1));
 	auto &context = engine.GetOptimizationContext(result.best->context);
 	shared_ptr<const CostContext> ordered;
+	idx_t ordered_prices = 0;
 	for (auto &cost : context.cost_contexts) {
 		REQUIRE(cost->state == CostContextState::COSTED);
 		if (cost->optimization_request == 0 && cost->children.size() == 1) {
 			ordered = cost;
+			ordered_prices++;
 		}
 	}
+	CHECK(ordered_prices == (parent.complete_for_template ? 1 : 2));
 	REQUIRE(ordered);
 	REQUIRE(ordered->physical_expression == result.best->physical_expression);
 	REQUIRE(ordered->children[0]->implementation == ImplementationId(2));
@@ -4121,11 +4125,26 @@ TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 	REQUIRE(result.best);
 	auto group = root;
+	auto selected = result.best;
 	for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER}) {
 		auto expression = memo.GetRepresentativeExpressionId(group);
 		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == type);
 		CAPTURE(type);
 		CHECK(provider.prepared[expression.index] == (routed ? 1 : 0));
+		const auto &context = engine.GetOptimizationContext(selected->context);
+		REQUIRE(context.seed_plan);
+		if (!routed) {
+			auto &seed = *context.seed_plan;
+			idx_t prices = 0;
+			for (auto &cost : context.cost_contexts) {
+				if (cost->physical_expression == seed.physical_expression && cost->children == seed.children &&
+				    cost->optimization_request == seed.optimization_request) {
+					prices++;
+				}
+			}
+			CHECK(prices == 1);
+		}
+		selected = selected->children.at(0);
 		group = memo.GetChildGroups(expression).at(0);
 	}
 	CHECK(result.best->optimization_request == 0);
