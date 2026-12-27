@@ -1,3 +1,5 @@
+#include "duckdb/function/aggregate/distributive_function_utils.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/optimizer/late_materialization.hpp"
 #include "duckdb/optimizer/partition_aggregate.hpp"
 #include "duckdb/optimizer/runtime_filter_cast.hpp"
@@ -663,6 +665,73 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 
 } // namespace
 
+static optional_ptr<const BoundColumnRefExpression> ScalarCountColumn(const LogicalOperator &op) {
+	auto &agg = op.Cast<LogicalAggregate>();
+	if (!agg.groups.empty() || !agg.grouping_sets.empty() || !agg.grouping_functions.empty() ||
+	    agg.expressions.size() != 1) {
+		return nullptr;
+	}
+	auto &count = agg.expressions.front()->Cast<BoundAggregateExpression>();
+	auto &args = count.GetChildren();
+	if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    count.IsDistinct() || count.GetFilter() || count.GetOrderBys() ||
+	    count.StateExportMode() != AggregateStateExportMode::NONE || count.Function().GetName() != "count" ||
+	    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
+		return nullptr;
+	}
+	auto &column = args.front()->Cast<BoundColumnRefExpression>();
+	if (column.Depth()) {
+		return nullptr;
+	}
+	return column;
+}
+
+static optional_idx CountedTerm(const Expression &expr, const Expression &column) {
+	if (expr.GetExpressionType() != ExpressionType::CONJUNCTION_OR || ExpressionBarrier::Required(expr) ||
+	    expr.HasParameter() || ExpressionBarrier::Contains(expr) || !expr.IsConsistent()) {
+		return {};
+	}
+	auto &terms = expr.Cast<BoundConjunctionExpression>().GetChildren();
+	if (terms.size() != 2) {
+		return {};
+	}
+	for (idx_t i = 0; i < terms.size(); i++) {
+		if (terms[i]->GetExpressionType() == ExpressionType::OPERATOR_IS_NULL &&
+		    terms[i]->Cast<BoundOperatorExpression>().GetChildren().front()->Equals(column)) {
+			return optional_idx(1 - i);
+		}
+	}
+	return {};
+}
+
+bool MatchesScalarCountLayout(const LogicalOperator &op) {
+	auto column = ScalarCountColumn(op);
+	if (!column || op.children.size() != 1) {
+		return false;
+	}
+	auto &filter = *op.children.front();
+	if (filter.type != LogicalOperatorType::LOGICAL_FILTER || filter.HasProjectionMap() ||
+	    filter.children.size() != 1 || filter.expressions.empty() ||
+	    filter.children.front()->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	auto &join = filter.children.front()->Cast<LogicalComparisonJoin>();
+	if ((join.join_type != JoinType::LEFT && join.join_type != JoinType::RIGHT) || join.children.size() != 2) {
+		return false;
+	}
+	auto &input = *join.children[join.join_type == JoinType::LEFT ? 1 : 0];
+	if (input.type != LogicalOperatorType::LOGICAL_GET ||
+	    input.Cast<LogicalGet>().table_index != column->Binding().table_index) {
+		return false;
+	}
+	for (auto &expr : filter.expressions) {
+		if (!CountedTerm(*expr, *column).IsValid()) {
+			return false;
+		}
+	}
+	return true;
+}
+
 struct NativeRuleFragment::Generation {
 	unique_ptr<NativeCandidatePlan::ScanPairCertificate> pair;
 
@@ -733,6 +802,21 @@ struct NativeRuleFragment::Generation {
 		auto &plan = fragment->GetPlan();
 		auto &optimizer = context.optimizer;
 		const bool filtered = plan->children.front()->type == LogicalOperatorType::LOGICAL_FILTER;
+		if (plan->Cast<LogicalAggregate>().groups.empty()) {
+			if (!MatchesScalarCountLayout(*plan)) {
+				return false;
+			}
+			// Neither unmatched rows nor matches admitted only by IS NULL contribute to COUNT(column).
+			auto column = ScalarCountColumn(*plan);
+			auto &filter = plan->children.front()->Cast<LogicalFilter>();
+			for (auto &expr : filter.expressions) {
+				auto index = CountedTerm(*expr, *column).GetIndex();
+				auto term = std::move(expr->Cast<BoundConjunctionExpression>().GetChildrenMutable()[index]);
+				expr = std::move(term);
+			}
+			filter.SplitPredicates();
+			filter.children.front()->Cast<LogicalComparisonJoin>().join_type = JoinType::INNER;
+		}
 		if (filtered) {
 			FilterPushdown pushdown(optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
 			plan->children.front() = pushdown.Rewrite(std::move(plan->children.front()));
@@ -2278,8 +2362,10 @@ static bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
 
 static bool MatchesJoinLayout(const LogicalOperator &op, bool filtered) {
 	auto &aggr = op.Cast<LogicalAggregate>();
-	if (aggr.groups.empty() || aggr.preserve_input_order || aggr.grouping_sets.size() > 1 ||
-	    !aggr.grouping_functions.empty()) {
+	if (aggr.groups.empty()) {
+		return filtered && ScalarCountColumn(op);
+	}
+	if (aggr.preserve_input_order || aggr.grouping_sets.size() > 1 || !aggr.grouping_functions.empty()) {
 		return false;
 	}
 	bool sensitive = false;
@@ -2312,6 +2398,11 @@ static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext 
 		return context.budget.TryConsumeWork(SearchWork::GENERATE);
 	};
 	vector<reference<const MemoBinding>> pending {binding};
+	auto &aggregate = context.memo.GetOperatorSnapshot(binding.expression).GetOperator().Cast<LogicalAggregate>();
+	const bool scalar = aggregate.groups.empty();
+	if (scalar && context.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION)) {
+		return false;
+	}
 	idx_t leaves = 0, splits = 1, nodes = 0;
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
@@ -2332,8 +2423,10 @@ static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext 
 			splits *= 3;
 		} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 			auto &join = op.Cast<LogicalComparisonJoin>();
-			if (join.join_type != JoinType::INNER || join.HasProjectionMap() || join.HasArbitraryConditions() ||
-			    join.conditions.size() != 1 || !join.expressions.empty()) {
+			const bool allowed = scalar ? join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT
+			                            : join.join_type == JoinType::INNER;
+			if (!allowed || join.HasProjectionMap() || join.HasArbitraryConditions() || join.conditions.size() != 1 ||
+			    !join.expressions.empty()) {
 				return false;
 			}
 			auto &key = join.conditions.front();
@@ -2349,7 +2442,7 @@ static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext 
 	}
 	// Each leaf is on the left, on the right or outside a split. Reserve the local passes before copying.
 	auto work = splits + 4 * nodes;
-	if (leaves < 3 || context.budget.GetRemainingWork() < work) {
+	if ((scalar ? leaves != 2 : leaves < 3) || context.budget.GetRemainingWork() < work) {
 		return false;
 	}
 	while (work--) {

@@ -240,6 +240,7 @@ struct InputRuleEligibility {
 	bool price_conditional_layouts = false;
 	bool filtered_aggregate_join = false;
 	bool filtered_set_join = false;
+	bool scalar_count_layout = false;
 	bool filtered_scalar_outer_join = false;
 	bool simple_outer_aggregate = false;
 	bool multi_branch_distinct = false;
@@ -388,6 +389,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 						eligible->filtered_aggregate_join |= type == JoinType::INNER;
 						if (type == JoinType::LEFT || type == JoinType::RIGHT) {
 							eligible->filtered_scalar_outer_join |= !grouped;
+							eligible->scalar_count_layout |=
+							    !grouped && !entry.cte_scope.IsValid() && MatchesScalarCountLayout(op);
 							eligible->simple_outer_aggregate |= op.expressions.size() == 1;
 						}
 					}
@@ -1176,7 +1179,9 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	} else if (grouped_graph || (filtered_scalar_outer_join && build_side) ||
 	           (partial && grouped_inner_join && !multi_branch_distinct)) {
 		// Price the complete layout before exploring its individual join inputs.
-		if (grouped_join_layout && grouped_aggregates == 1 && pushdown && build_side &&
+		const bool count_layout =
+		    scalar_count_layout && !policy.disabled.count(OptimizerType::OUTER_JOIN_SIMPLIFICATION);
+		if (((grouped_join_layout && grouped_aggregates == 1) || count_layout) && pushdown && build_side &&
 		    !policy.disabled.count(OptimizerType::JOIN_ORDER) &&
 		    !policy.disabled.count(OptimizerType::COLUMN_LIFETIME) &&
 		    !policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
