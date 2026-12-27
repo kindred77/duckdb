@@ -1631,6 +1631,7 @@ static void StageGroupData(TransactionCore &transaction, TableId table_id, Table
 				decode_ns = mark();
 				transaction.write_metrics.delta_previous_values_scattered += old.Count();
 				vector<ColumnScatterPosition> scatter;
+				scatter.reserve(positions.size());
 				for (idx_t index = 0; index < positions.size(); ++index) {
 					scatter.push_back({index, presence.rank(positions[index].ordinal) - 1});
 				}
