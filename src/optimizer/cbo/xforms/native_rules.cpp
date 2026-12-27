@@ -704,7 +704,7 @@ static optional_idx CountedTerm(const Expression &expr, const Expression &column
 	return {};
 }
 
-bool MatchesScalarCountLayout(const LogicalOperator &op) {
+static bool MatchesScalarCountLayout(const LogicalOperator &op) {
 	auto column = ScalarCountColumn(op);
 	if (!column || op.children.size() != 1) {
 		return false;

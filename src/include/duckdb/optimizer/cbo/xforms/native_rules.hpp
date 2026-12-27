@@ -9,7 +9,6 @@ using FrozenFragmentRewrite = bool (*)(Optimizer &, unique_ptr<LogicalOperator> 
 NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
                                                                 idx_t maximum_depth);
 
-bool MatchesScalarCountLayout(const LogicalOperator &op);
 bool MatchesGroupedJoinLayout(const LogicalOperator &op);
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry);
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry);

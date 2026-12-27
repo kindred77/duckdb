@@ -6605,10 +6605,20 @@ TEST_CASE("CBO completed applications are checked before transformation jobs are
 		}
 		return counts;
 	};
-	auto initial = run();
+	const bool bounded = GENERATE(false, true);
+	DispatchCounts initial;
+	if (bounded) {
+		SearchBudget::WorkScope scope(budget, 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		initial = run();
+	} else {
+		initial = run();
+	}
 	REQUIRE(initial.jobs == 1);
 	CHECK(initial.context_work <= (properties ? 32 : 27));
 	REQUIRE(calls == 1);
+	const auto matches = budget.GetConsumedWork(SearchWork::MATCH);
+	REQUIRE(search.ApplyRule(head, id) == NativeRuleResult::COMPLETED);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == matches);
 	memo.InsertLogicalPlan(RuleConstant(90, 117));
 	CHECK(run().jobs == 0);
 	CHECK(calls == 1);
@@ -10207,6 +10217,7 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 	auto validation_start = budget.GetConsumedWork(SearchWork::CONTEXT);
 	bool validated = false;
 	idx_t stops = 0;
+	bool changed_input = false;
 	bool late_insert = false;
 	optional_idx restart_work;
 	for (;;) {
@@ -10220,8 +10231,23 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 			break;
 		}
 		REQUIRE(stage.IsSearchStopped());
-		if (scenario == 2 && !late_insert && calls == 1 && events.back().key.type == SearchTaskType::EXPLORE_GROUP &&
-		    budget.GetConsumedWork(SearchWork::MATCH) > matches) {
+		if (scenario == 2 && calls == 1 && !changed_input) {
+			// Invalidate the completed match before interrupting the late binding pass.
+			auto child = memo.GetChildGroups(expression).front();
+			auto source = memo.GetRepresentativeExpressionId(child);
+			auto properties = memo.GetLogicalPropertiesVersion(root);
+			auto alternate = RuleConstant(104, 0);
+			alternate->expressions[0] = BoundCastExpression::AddCastToType(
+			    *con.context, make_uniq<BoundConstantExpression>(Value::BIGINT(0)), LogicalType::INTEGER);
+			alternate->ResolveOperatorTypes();
+			memo.InsertEquivalentExpression(child,
+			                                NativeOperatorSnapshot::CaptureOperator(std::move(alternate)).snapshot,
+			                                memo.GetChildGroups(source), {0});
+			REQUIRE_FALSE(memo.GetLogicalPropertiesVersion(root) == properties);
+			changed_input = true;
+		} else if (scenario == 2 && !late_insert && calls == 1 &&
+		           events.back().key.type == SearchTaskType::EXPLORE_GROUP &&
+		           budget.GetConsumedWork(SearchWork::MATCH) > matches) {
 			REQUIRE(memo.InsertLogicalPlan(RuleConstant(102, 102)) != root);
 			late_insert = true;
 		}
@@ -10246,6 +10272,7 @@ TEST_CASE("CBO wide queued transforms resume input validation across short stage
 	}
 	CHECK_FALSE(restart_work.IsValid());
 	CHECK(validated == tiny);
+	CHECK(changed_input == (scenario == 2));
 	CHECK(late_insert == (scenario == 2));
 	CHECK((stops > 0) == sliced);
 	CHECK(calls == 1);

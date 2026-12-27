@@ -1055,9 +1055,16 @@ static bool SupportsApplicationCheckpoint(const NativeRuleDefinition &rule) {
 optional<bool> NativeRuleSearch::CanSkipApplication(GroupExpressionId expression, RuleId rule_id,
                                                     optional_ptr<optional<ApplicationCheck>> checked) {
 	auto &rule = registry.rules[rule_id.index];
-	if (budget.HasLocalLimit() || rule.promise || rule.binding_limit || rule.work_limit ||
-	    rule.remaining_work_divisor || (policy && (policy->binding_limit || policy->work_limit)) ||
-	    !SupportsApplicationCheckpoint(rule)) {
+	if (budget.HasThrowingWorkLimit() || HasGlobalExplorationDependency(rule_id)) {
+		return false;
+	}
+	if (budget.HasLocalLimit()) {
+		if (HasStatisticsExplorationDependency(rule_id)) {
+			return false;
+		}
+		return CheckApplicationComplete(expression, rule_id);
+	}
+	if (!SupportsApplicationCheckpoint(rule)) {
 		return false;
 	}
 	auto complete = CheckApplicationComplete(expression, rule_id);
@@ -1075,6 +1082,12 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 		if (entry != previous->second.end()) {
 			current = entry->second;
 		}
+	}
+	// A bounded dispatch already paid for the rule visit. Only reuse an exact subtree version.
+	if (budget.HasLocalLimit() && !HasStatisticsExplorationDependency(rule_id)) {
+		return current && current->complete && current->checked_properties &&
+		       current->source_identity == memo.GetLogicalExpressionIdentity(expression) &&
+		       *current->checked_properties == memo.GetLogicalPropertiesVersion(memo.GetExpressionGroup(expression));
 	}
 	const auto epoch = memo.GetLogicalPropertiesEpoch();
 	unique_ptr<ApplicationKeyProgress> saved;
@@ -1098,6 +1111,10 @@ optional<bool> NativeRuleSearch::CheckApplicationComplete(GroupExpressionId expr
 	}
 	const bool needs_review = checkpoint.checked_properties ? !(*checkpoint.checked_properties == source)
 	                                                        : checkpoint.checked_version != epoch;
+	// Resumable enumeration records the owner version without a per-input review key.
+	if (needs_review && checkpoint.key.empty()) {
+		return false;
+	}
 	if (needs_review) {
 		if (!saved) {
 			for (auto input : checkpoint.properties) {
@@ -1474,9 +1491,16 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 		saved->resume_legal = nullptr;
 		saved->resume_generation = nullptr;
 		saved->publication_result = stop;
-		return PublishApplication(std::move(saved), *continuation);
-	}
-	if (!PublishCandidates(progress)) {
+		auto properties = memo.GetLogicalPropertiesVersion(group);
+		stop = PublishApplication(std::move(saved), *continuation);
+		if (stop != NativeRuleResult::COMPLETED || HasGlobalExplorationDependency(rule_id) ||
+		    HasStatisticsExplorationDependency(rule_id)) {
+			return stop;
+		}
+		checkpoint.checked_properties = properties;
+		checkpoint.complete = true;
+		complete_application = true;
+	} else if (!PublishCandidates(progress)) {
 		return NativeRuleResult::BUDGET_EXHAUSTED;
 	}
 	if (complete_application && stop == NativeRuleResult::COMPLETED) {
