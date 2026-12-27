@@ -1,0 +1,60 @@
+# name: test/optimizer/cbo/null_filtered_aggregate.test
+# description: Filtered NULL join keys in aggregate arguments can release the right input
+# group: [cbo]
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE lhs(i INTEGER)
+
+statement ok
+INSERT INTO lhs VALUES (1), (1), (2), (3), (3), (NULL)
+
+statement ok
+CREATE TABLE rhs(j INTEGER, v VARCHAR)
+
+statement ok
+INSERT INTO rhs VALUES (1, NULL), (1, 'one'), (2, NULL), (NULL, 'x'), (NULL, 'y')
+
+query II
+EXPLAIN SELECT count(j) FROM lhs LEFT JOIN rhs ON i=j WHERE j IS NULL
+----
+physical_plan	<REGEX>:(?s).*ANTI.*
+
+query IIII
+SELECT i, count(j), count(j IS NULL), sum(j) FROM lhs LEFT JOIN rhs ON i=j WHERE j IS NULL OR j < 0 GROUP BY i ORDER BY i NULLS LAST
+----
+3	0	2	NULL
+NULL	0	1	NULL
+
+# A nullable payload can also be NULL on matched rows.
+query II
+SELECT count(v),count(*) FROM lhs LEFT JOIN rhs ON i=j WHERE v IS NULL
+----
+0	6
+
+# A null-safe match preserves both rows with a NULL key.
+query II
+SELECT count(j),count(*) FROM lhs LEFT JOIN rhs ON i IS NOT DISTINCT FROM j WHERE j IS NULL
+----
+0	4
+
+statement ok
+INSERT INTO lhs VALUES (-1)
+
+statement ok
+INSERT INTO rhs VALUES (-1, 'negative')
+
+query III
+SELECT count(j),count(j IS NULL),sum(j) FROM lhs LEFT JOIN rhs ON i=j WHERE j IS NULL OR j<0
+----
+1	4	-1
+
+statement ok
+SET disabled_optimizers='constant_propagation'
+
+query II
+EXPLAIN SELECT count(j) FROM lhs LEFT JOIN rhs ON i=j WHERE j IS NULL
+----
+physical_plan	<REGEX>:(?s).*(LEFT|RIGHT).*

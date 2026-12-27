@@ -9,6 +9,9 @@
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/topn_window_elimination.hpp"
 #include "duckdb/optimizer/window_fusion.hpp"
@@ -94,6 +97,89 @@ bool HasCheckedJoinKey(const LogicalComparisonJoin &join, SearchBudget &budget) 
 		       !key.IsVolatile();
 	};
 	return checked(join.conditions.front().GetLHS()) || checked(join.conditions.front().GetRHS());
+}
+
+// A filtered NULL can be the last reference keeping the null-extended side of a join alive.
+void FoldFilteredNullInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget) {
+	reference<LogicalOperator> current = root;
+	while (current.get().children.size() == 1 &&
+	       current.get().type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		budget.RecordMandatoryWork();
+		current = *current.get().children.front();
+	}
+	auto &op = current.get();
+	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.expressions.empty() ||
+	    op.children.size() != 1) {
+		return;
+	}
+	auto &filter = op.children.front();
+	if (filter->type != LogicalOperatorType::LOGICAL_FILTER || filter->expressions.size() != 1 ||
+	    filter->children.size() != 1 || filter->HasProjectionMap()) {
+		return;
+	}
+	auto &input = *filter->children.front();
+	if (input.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return;
+	}
+	auto &original = input.Cast<LogicalComparisonJoin>();
+	if (original.join_type != JoinType::LEFT || original.conditions.size() != 1 ||
+	    !original.conditions.front().IsComparison() ||
+	    original.conditions.front().GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+		return;
+	}
+	auto &right_key = original.conditions.front().GetRHS();
+	if (right_key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+	    right_key.Cast<BoundColumnRefExpression>().Depth()) {
+		return;
+	}
+	auto binding = right_key.Cast<BoundColumnRefExpression>().Binding();
+	auto tests_key = [&](const Expression &expr) {
+		if (expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NULL) {
+			return false;
+		}
+		auto &child = *expr.Cast<BoundOperatorExpression>().GetChildren().front();
+		return child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		       !child.Cast<BoundColumnRefExpression>().Depth() &&
+		       child.Cast<BoundColumnRefExpression>().Binding() == binding;
+	};
+	auto &condition = *filter->expressions.front();
+	if (condition.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+		if (optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) ||
+		    optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+			return;
+		}
+		for (auto &side : input.children) {
+			if (side->type != LogicalOperatorType::LOGICAL_GET || !side->children.empty() || side->HasSideEffects() ||
+			    side->HasVolatileExpressions()) {
+				return;
+			}
+		}
+		bool null_test = false;
+		for (auto &term : condition.Cast<BoundConjunctionExpression>().GetChildren()) {
+			budget.RecordMandatoryWork();
+			null_test |= tests_key(*term);
+		}
+		if (!null_test || ExpressionBarrier::Required(condition) || ExpressionBarrier::Contains(condition)) {
+			return;
+		}
+		StatisticsPropagator stats(optimizer, filter, StatisticsPropagationMode::FILTER_SIMPLIFICATION);
+		stats.PropagateStatistics(filter);
+	}
+	if (filter->type != LogicalOperatorType::LOGICAL_FILTER || filter->expressions.size() != 1 ||
+	    !tests_key(*filter->expressions.front())) {
+		return;
+	}
+	auto &key = *filter->expressions.front()->Cast<BoundOperatorExpression>().GetChildren().front();
+	for (auto &expr : op.expressions) {
+		budget.RecordMandatoryWork();
+		if (ExpressionBarrier::Required(*expr) || ExpressionBarrier::Contains(*expr)) {
+			continue;
+		}
+		expr = ExpressionIterator::PreorderReplace<BoundColumnRefExpression>(
+		    std::move(expr), [&](const BoundColumnRefExpression &ref) -> unique_ptr<Expression> {
+			    return ref.Equals(key) ? make_uniq<BoundConstantExpression>(Value(ref.GetReturnType())) : nullptr;
+		    });
+	}
 }
 
 bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget) {
@@ -730,6 +816,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		resolve_types();
 	}
 	if (has_outer_join && reserve_pass(OptimizerType::OUTER_JOIN_SIMPLIFICATION)) {
+		if (aggregate_count && !copy_owner && !optimizer.OptimizerDisabled(OptimizerType::CONSTANT_PROPAGATION)) {
+			FoldFilteredNullInputs(optimizer, *plan, budget);
+		}
 		JoinSimplification simplify(optimizer.context, JoinSimplificationPhase::AFTER_FILTER_PUSHDOWN);
 		simplify.Optimize(plan);
 		if (simplify.ExposedFilterInput() && reserve_pass(OptimizerType::FILTER_PUSHDOWN)) {
