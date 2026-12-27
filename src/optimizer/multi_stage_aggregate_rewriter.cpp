@@ -203,9 +203,10 @@ static unique_ptr<LogicalOperator> CreateProjection(Optimizer &optimizer, unique
 	return std::move(projection);
 }
 
-static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate &aggr, const DistinctAggregateSet &set,
-                                         unique_ptr<LogicalOperator> input,
-                                         const column_binding_map_t<ColumnBinding> &input_replacements) {
+static unique_ptr<LogicalAggregate>
+CreateDistinctAggregate(Optimizer &optimizer, LogicalAggregate &aggr, const DistinctAggregateSet &set,
+                        unique_ptr<LogicalOperator> input,
+                        const column_binding_map_t<ColumnBinding> &input_replacements) {
 	const idx_t group_count = aggr.groups.size();
 	auto &source_aggregate = aggr.expressions[set.source_index]->Cast<BoundAggregateExpression>();
 
@@ -281,11 +282,7 @@ static BranchResult CreateDistinctBranch(Optimizer &optimizer, LogicalAggregate 
 		final->SetEstimatedCardinality(aggr.estimated_cardinality);
 	}
 
-	BranchResult result;
-	result.aggregate_indices = set.aggregate_indices;
-	result.plan = CreateProjection(optimizer, std::move(final), final_group_index, final_aggregate_index, aggr.groups,
-	                               aggr.expressions, result.aggregate_indices, result.table_index);
-	return result;
+	return final;
 }
 
 static void RebindRewriteExpression(unique_ptr<Expression> &expr,
@@ -922,7 +919,19 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, op
 		column_binding_map_t<ColumnBinding> input_replacements;
 		auto input_filter = filter_extractor.Extract(set.aggregate_indices);
 		auto input = CreateBranchInput(input_replacements, std::move(input_filter));
-		auto branch = CreateDistinctBranch(optimizer, aggr, set, std::move(input), input_replacements);
+		auto final = CreateDistinctAggregate(optimizer, aggr, set, std::move(input), input_replacements);
+		// A single DISTINCT branch already exports the fragment slots in source order.
+		if (progress && !needs_cte && aggr.grouping_functions.empty()) {
+			op = std::move(final);
+			changed = true;
+			return true;
+		}
+		BranchResult branch;
+		branch.aggregate_indices = set.aggregate_indices;
+		auto group_index = final->group_index;
+		auto aggregate_index = final->aggregate_index;
+		branch.plan = CreateProjection(optimizer, std::move(final), group_index, aggregate_index, aggr.groups,
+		                               aggr.expressions, branch.aggregate_indices, branch.table_index);
 		branches.push_back(std::move(branch));
 	}
 	while (branches.size() < distinct_sets.size() + rewrite_sets.size()) {

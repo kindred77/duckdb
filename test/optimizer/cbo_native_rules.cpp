@@ -5530,7 +5530,11 @@ TEST_CASE("DISTINCT staging resumes with single and shared branches and preserve
 	const idx_t slice = GENERATE(1, 2, 7, 63, 64, 65);
 	const bool grouped = GENERATE(false, true);
 	const bool shared = GENERATE(false, true);
-	CAPTURE(slice, grouped, shared);
+	idx_t outputs = 0;
+	if (!shared && grouped) {
+		outputs = GENERATE(0, 1, 2);
+	}
+	CAPTURE(slice, grouped, shared, outputs);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width "
@@ -5539,6 +5543,12 @@ TEST_CASE("DISTINCT staging resumes with single and shared branches and preserve
 	auto sql = AggregateWidthQuery(shared ? 16 : 1);
 	if (shared && grouped) {
 		sql.insert(sql.find(" FROM"), ",count(*),sum(DISTINCT i%10)");
+	}
+	if (outputs) {
+		sql.insert(sql.find(" FROM"), ",sum(DISTINCT i%10)");
+	}
+	if (outputs == 2) {
+		sql.insert(sql.find(" FROM"), ",grouping(i%2)");
 	}
 	if (grouped) {
 		sql += " GROUP BY i%2";
@@ -5591,8 +5601,11 @@ TEST_CASE("DISTINCT staging resumes with single and shared branches and preserve
 	auto candidate = memo.ExtractLogicalPlan(record.insertion.expression, *input.binder, budget);
 	if (shared) {
 		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE);
-	} else {
+	} else if (outputs == 2) {
 		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_PROJECTION);
+		REQUIRE(candidate->expressions.back()->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT);
+	} else {
+		REQUIRE(candidate->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 		REQUIRE(candidate->children.size() == 1);
 		CHECK(candidate->children.front()->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
 	}
