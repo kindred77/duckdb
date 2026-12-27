@@ -595,7 +595,7 @@ private:
 		}
 		// The child already projects every requested slot. Keep its verified input layout across pauses.
 		if (layout.op->type == LogicalOperatorType::LOGICAL_FILTER && layout.op->expressions.empty() &&
-		    !layout.projection.project_none && layout.projection.maps[0].empty()) {
+		    layout.projection.maps[0].empty() && (!layout.projection.project_none || state.types.front().empty())) {
 			layout.built = state.inputs.front();
 			layout.built_types = state.types.front();
 			return;
