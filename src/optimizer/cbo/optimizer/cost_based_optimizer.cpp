@@ -11,7 +11,7 @@
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
-#include "duckdb/storage/storage_info.hpp"
+#include "duckdb/common/vector_size.hpp"
 #include "duckdb/optimizer/optimizer_extension.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
@@ -225,7 +225,7 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	return true;
 }
 
-enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT, FILTERED_JOIN };
+enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT };
 
 enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
@@ -539,12 +539,12 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
 
-static bool IsBinaryScanJoin(const LogicalOperator &join, SearchBudget &budget, bool allow_mark) {
+static bool IsBinaryScanJoin(const LogicalOperator &join, SearchBudget &budget) {
 	if (join.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN || join.children.size() != 2) {
 		return false;
 	}
 	auto type = join.Cast<LogicalComparisonJoin>().join_type;
-	if (type != JoinType::INNER && !(allow_mark && type == JoinType::MARK)) {
+	if (type != JoinType::INNER && type != JoinType::MARK) {
 		return false;
 	}
 	for (auto &child : join.children) {
@@ -577,7 +577,6 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 		current = *current.get().children.front();
 	}
 	const bool limited = current.get().type == LogicalOperatorType::LOGICAL_LIMIT;
-	bool small = false;
 	if (limited) {
 		auto &limit = current.get().Cast<LogicalLimit>();
 		if (limit.children.size() != 1 || limit.limit_val.Type() != LimitNodeType::CONSTANT_VALUE ||
@@ -585,11 +584,6 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 		     limit.offset_val.Type() != LimitNodeType::CONSTANT_VALUE)) {
 			return OrderedScanSearch::DEFAULT;
 		}
-		const auto offset =
-		    limit.offset_val.Type() == LimitNodeType::CONSTANT_VALUE ? limit.offset_val.GetConstantValue() : 0;
-		const auto count = limit.limit_val.GetConstantValue();
-		small = count <= STANDARD_VECTOR_SIZE && offset <= DEFAULT_ROW_GROUP_SIZE &&
-		        count <= DEFAULT_ROW_GROUP_SIZE - offset;
 		current = *limit.children.front();
 	}
 	if (current.get().type != LogicalOperatorType::LOGICAL_ORDER_BY || current.get().children.size() != 1) {
@@ -602,10 +596,6 @@ static OrderedScanSearch ClassifyOrderedScan(const LogicalOperator &plan, Search
 	while (true) {
 		budget.RecordMandatoryWork();
 		auto &op = current.get();
-		if (small && filtered && !grouped && plan.type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE &&
-		    IsBinaryScanJoin(op, budget, false)) {
-			return OrderedScanSearch::FILTERED_JOIN;
-		}
 		// A unary consumer can expose the producer scan after single-use inlining.
 		if (producer && op.type == LogicalOperatorType::LOGICAL_CTE_REF) {
 			auto &ref = op.Cast<LogicalCTERef>();
@@ -683,7 +673,7 @@ static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBu
 				if (scan(child)) {
 					return DistinctInput::SIMPLE;
 				}
-				if (IsBinaryScanJoin(child, budget, true)) {
+				if (IsBinaryScanJoin(child, budget)) {
 					for (auto &expr : op.expressions) {
 						budget.RecordMandatoryWork();
 						if (expr->Cast<BoundAggregateExpression>().IsDistinct()) {
@@ -1092,9 +1082,8 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	const bool grouped_cte = grouped_chain && incumbent && !expanding && !filtered && !range_split && !cte_threshold;
 	const bool conditional_join = !reuse && !expanding && partial && has_conditional_join && grouped_aggregates == 1 &&
 	                              !multi_branch_distinct && !filtered && !range_split && !cte_threshold && case_filter;
-	const bool early_join = pushdown && (ordered_scan == OrderedScanSearch::FILTERED_JOIN ||
-	                                     (simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
-	                                      HasSmallJoinInputs(*incumbent, budget)));
+	const bool early_join = pushdown && simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
+	                        HasSmallJoinInputs(*incumbent, budget);
 	const bool set_join = filtered_set_join && grouped_aggregates == 1 && !has_mark && !multi_branch_distinct &&
 	                      !filtered && !cte_threshold && pushdown && build_side;
 	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||

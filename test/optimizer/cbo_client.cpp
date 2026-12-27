@@ -2262,32 +2262,65 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 	});
 }
 
-TEST_CASE("CBO prices shallow filtered join TopN before broad expansion", "[cbo][cbo_join_topn]") {
+TEST_CASE("CBO prices compressed and uncompressed orders over joins across limit boundaries", "[cbo][cbo_join_topn]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i, i%13 k FROM range(10000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE f AS SELECT i, i%13 k FROM range(10000) t(i)"));
 	auto disabled = GENERATE(false, true);
 	if (disabled) {
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='top_n'"));
 	}
 	con.context->RunFunctionInTransaction([&]() {
-		auto stages = [&](const string &from, const string &limit) {
+		auto check = [&](const string &from, const string &limit, bool binary) {
+			CAPTURE(from, limit, disabled);
 			Parser parser(*con.context);
 			parser.ParseQuery("SELECT a.i,b.i FROM f a JOIN f b ON a.k=b.k " + from + " ORDER BY a.i,b.i LIMIT " +
 			                  limit);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizer optimizer(*planner.binder, *con.context);
-			auto plan = optimizer.Optimize(std::move(planner.plan));
+			CostBasedOptimizerOptions options;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			unordered_set<double> sort_widths, topn_widths;
+			auto inspect = [&](const Memo &, const SearchEngine &engine, const CostContext &best) {
+				CHECK(best.IsExecutable());
+				for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+					for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						if (!record->IsExecutable()) {
+							continue;
+						}
+						auto &input = record->input;
+						if (input.operation == CostOperation::SORT) {
+							sort_widths.insert(input.output.width_bytes);
+						} else if (input.operation == CostOperation::TOP_N) {
+							topn_widths.insert(input.output.width_bytes);
+						}
+					}
+				}
+			};
+			optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan), inspect);
 			const auto &info = optimizer.GetInfo();
+			CHECK(info.had_incumbent);
 			CHECK(info.stages.back().had_plan);
 			CHECK(info.selected_cost <= info.incumbent_cost);
-			return info.stages.size();
+			CHECK(info.optional_work <= options.optional_work_limit);
+			CHECK_FALSE(sort_widths.empty());
+			if (disabled) {
+				CHECK(topn_widths.empty());
+			}
+			if (binary) {
+				CHECK(info.outcome == SearchOutcome::COMPLETED);
+				CHECK(sort_widths.size() >= 2);
+				if (!disabled) {
+					CHECK(topn_widths == sort_widths);
+				}
+			}
 		};
 		string filter = "WHERE a.i<100 AND b.i<100";
-		CHECK(stages(filter, "10") == (disabled ? 2 : 4));
-		CHECK(stages(filter, "10 OFFSET 500000") == 2);
-		CHECK(stages("JOIN f c ON c.i=a.k " + filter, "10") == 2);
+		for (auto limit : {"10", "2047", "2048", "2049", "10 OFFSET 122870", "10 OFFSET 122871", "10 OFFSET 500000"}) {
+			check(filter, limit, true);
+		}
+		check("", "10", true);
+		check("JOIN f c ON c.i=a.k " + filter, "10", false);
 	});
 }
 
