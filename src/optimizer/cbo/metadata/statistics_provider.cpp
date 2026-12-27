@@ -21,7 +21,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/transaction/meta_transaction.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
-#include "duckdb/optimizer/relation_statistics/numeric_range.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -2843,11 +2842,8 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && partition_rows.IsValid()) {
 		relation =
 		    RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], partition_rows);
-	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && !partition &&
-	           memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(groups[0])).GetOperator().type ==
-	               LogicalOperatorType::LOGICAL_GET) {
-		auto rows = EstimateNumericRangeRows(children[0].relation, node->Cast<LogicalFilter>());
-		relation = RelationStatisticsHelper::ExtractFilterStats(node->Cast<LogicalFilter>(), child_stats[0], rows);
+	} else if (shape.type == LogicalOperatorType::LOGICAL_FILTER && !partition) {
+		relation = RelationStatisticsHelper::ExtractRangeFilterStats(node->Cast<LogicalFilter>(), child_stats[0]);
 	} else if (shape.type == LogicalOperatorType::LOGICAL_UNION || shape.type == LogicalOperatorType::LOGICAL_EXCEPT ||
 	           shape.type == LogicalOperatorType::LOGICAL_INTERSECT) {
 		relation = RelationStatisticsHelper::ExtractSetOperationStats(node->Cast<LogicalSetOperation>(), child_stats,
@@ -3005,6 +3001,9 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 				if (!equality_only && column.type.EqualsIncludingCollation(source.type)) {
 					inherited = true;
 					column.statistics = source.statistics;
+					if (!relation_column.value_bounds && relation_column.base_stats) {
+						relation_column.value_bounds = columns[slot.GetIndex()].value_bounds;
+					}
 					if (!equalities.empty()) {
 						auto group = equalities.find(*input_binding);
 						if (group != equalities.end()) {

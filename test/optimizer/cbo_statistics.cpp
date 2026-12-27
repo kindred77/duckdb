@@ -1537,7 +1537,9 @@ TEST_CASE("CBO scan snapshots reuse the acquired source column statistics", "[cb
 	REQUIRE(result.relation.columns[0].base_stats);
 	REQUIRE(result.relation.columns[0].value_bounds);
 	CHECK(NumericStats::Max(*result.relation.columns[0].base_stats) == Value::INTEGER(10));
-	CHECK(NumericStats::Max(*result.relation.columns[0].value_bounds) == Value::INTEGER(10));
+	const auto upper = Value::INTEGER(filtered ? 4 : 10);
+	CHECK(NumericStats::Min(*result.relation.columns[0].value_bounds) == Value::INTEGER(0));
+	CHECK(NumericStats::Max(*result.relation.columns[0].value_bounds) == upper);
 	REQUIRE(result.columns[0].statistics);
 	CHECK(NumericStats::Max(*result.columns[0].statistics) == Value::INTEGER(10));
 	CHECK(*calls == (filtered ? 2 : 1));
@@ -1553,11 +1555,15 @@ TEST_CASE("CBO scan snapshots reuse the acquired source column statistics", "[cb
 	CHECK(input.columns[0].statistics == snapshot->GetColumns()[0].statistics);
 	CHECK(exported.columns[0].statistics != input.columns[0].statistics);
 	REQUIRE(input.relation.columns[0].base_stats);
-	NumericStats::SetMax(*input.relation.columns[0].base_stats, Value::INTEGER(4));
+	NumericStats::SetMax(*input.relation.columns[0].base_stats, Value::INTEGER(2));
+	REQUIRE(input.relation.columns[0].value_bounds);
+	CHECK(NumericStats::Max(*input.relation.columns[0].value_bounds) == upper);
 	input.columns[0].statistics.reset();
 	auto second = snapshot->CopyDerivationInput(budget);
 	REQUIRE(second.relation.columns[0].base_stats);
 	CHECK(NumericStats::Max(*second.relation.columns[0].base_stats) == Value::INTEGER(10));
+	REQUIRE(second.relation.columns[0].value_bounds);
+	CHECK(NumericStats::Max(*second.relation.columns[0].value_bounds) == upper);
 	REQUIRE(second.columns[0].statistics);
 	CHECK(NumericStats::Max(*second.columns[0].statistics) == Value::INTEGER(10));
 	CHECK(*calls == (filtered ? 2 : 1));

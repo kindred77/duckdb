@@ -1,6 +1,5 @@
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
-#include "duckdb/optimizer/relation_statistics/numeric_range.hpp"
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/main/client_context.hpp"
 
@@ -168,6 +167,17 @@ public:
 		return Hugeint::Cast<double>(matching) / Hugeint::Cast<double>(count);
 	}
 
+	void ApplyBounds(RelationColumnStats &column) const {
+		if (!has_bounds || lower > upper || upper - lower + 1 == count) {
+			return;
+		}
+		// Preserve the source domain for join coverage and sibling estimates.
+		auto bounds = make_shared_ptr<BaseStatistics>(statistics.Copy());
+		NumericStats::SetMin(*bounds, Value::Numeric(statistics.GetType(), lower));
+		NumericStats::SetMax(*bounds, Value::Numeric(statistics.GetType(), upper));
+		column.value_bounds = std::move(bounds);
+	}
+
 private:
 	const BaseStatistics &statistics;
 	const bool floating;
@@ -183,9 +193,10 @@ static CardinalityValue RangeCardinality(CardinalityValue rows, double fraction)
 	                     : FilterFraction(rows, MaxValue(RelationStatisticsHelper::DEFAULT_SELECTIVITY, fraction));
 }
 
-optional_idx EstimateNumericRangeRows(const RelationStats &input, const LogicalFilter &filter) {
+optional<RelationStats> RelationStatisticsHelper::ExtractRangeFilterStats(LogicalFilter &filter,
+                                                                          const RelationStats &input) {
 	if (filter.expressions.empty()) {
-		return {};
+		return ExtractFilterStats(filter, input);
 	}
 	RelationColumnStatsLookup columns(input);
 	column_binding_map_t<NumericRangeEstimate> ranges;
@@ -199,24 +210,27 @@ optional_idx EstimateNumericRangeRows(const RelationStats &input, const LogicalF
 		case ExpressionType::COMPARE_GREATERTHANOREQUALTO:
 			break;
 		default:
-			return {};
+			return ExtractFilterStats(filter, input);
 		}
 		auto &args = predicate.Cast<BoundFunctionExpression>().GetChildren();
 		const idx_t key = args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF ? 0 : 1;
 		if (args[key]->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 		    args[1 - key]->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
-			return {};
+			return ExtractFilterStats(filter, input);
 		}
 		auto &ref = args[key]->Cast<BoundColumnRefExpression>();
 		auto column = columns.Find(ref.Binding());
-		if (ref.Depth() || !column || !column->base_stats ||
-		    !column->base_stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
-			return {};
+		if (ref.Depth() || !column || !column->base_stats) {
+			return ExtractFilterStats(filter, input);
 		}
-		auto entry = ranges.try_emplace(ref.Binding(), *column->base_stats, filter.expressions.size() == 1);
+		const auto &bounds = column->value_bounds ? *column->value_bounds : *column->base_stats;
+		if (!bounds.GetType().EqualsIncludingCollation(ref.GetReturnType())) {
+			return ExtractFilterStats(filter, input);
+		}
+		auto entry = ranges.try_emplace(ref.Binding(), bounds, filter.expressions.size() == 1);
 		if (!entry.first->second.AddBound(key ? FlipComparisonExpression(type) : type,
 		                                  args[1 - key]->Cast<BoundConstantExpression>().GetValue())) {
-			return {};
+			return ExtractFilterStats(filter, input);
 		}
 	}
 	// Match scan costing: intersect each column's bounds without assuming independence across columns.
@@ -224,7 +238,16 @@ optional_idx EstimateNumericRangeRows(const RelationStats &input, const LogicalF
 	for (auto &entry : ranges) {
 		rows = MinValue(rows, RangeCardinality(input.cardinality, *entry.second.Fraction()));
 	}
-	return rows.GetIndex();
+	auto result = ExtractFilterStats(filter, input, optional_idx(rows.GetIndex()));
+	if (result) {
+		for (auto &column : result->columns) {
+			auto range = ranges.find(column.binding);
+			if (range != ranges.end()) {
+				range->second.ApplyBounds(column);
+			}
+		}
+	}
+	return result;
 }
 
 static optional_ptr<const RelationColumnStats> FilterColumn(const Expression &expr,
@@ -921,7 +944,7 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInpu
 		vector<ColumnBinding> bindings {ColumnBinding(get.table_index, entry.GetIndex())};
 		D_ASSERT(filter.column_indexes.size() <= 1);
 		auto &statistics = scan_statistics[entry.GetIndex().GetIndex()];
-		NumericRangeEstimate range(statistics, input.estimate_floating_range &&
+		NumericRangeEstimate range(statistics, input.propagate_numeric_ranges &&
 		                                           get.table_filters.ColumnFilterCount() == 1 &&
 		                                           !get.table_filters.HasMultiColumnFilters() &&
 		                                           BoundComparisonExpression::IsComparison(*filter.expr));
@@ -932,6 +955,9 @@ RelationStats RelationStatisticsHelper::ExtractGetStats(const ScanStatisticsInpu
 			// Intersect same-column bounds before applying the default-selectivity floor.
 			auto range_cardinality = RangeCardinality(base_table_cardinality, *fraction);
 			estimate.Combine({range_cardinality, true, *fraction == 0});
+			if (input.propagate_numeric_ranges && !ExpressionFilter::IsOptionalFilter(entry.Filter())) {
+				range.ApplyBounds(result.columns[entry.GetIndex().GetIndex()]);
+			}
 		}
 	}
 	if (get.table_filters.HasFilters()) {

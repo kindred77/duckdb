@@ -1,5 +1,5 @@
 # name: test/optimizer/cbo/scan_range_estimate.test
-# description: A direct range and its pushed scan must agree on numeric bounds
+# description: Numeric bounds survive projections, joins and repeated filters
 # group: [cbo]
 
 require parquet
@@ -31,6 +31,37 @@ EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE 1<k AND
 ----
 physical_plan	<REGEX>:(?s).*Filter.*~60,000 rows.*
 
+query II
+EXPLAIN SELECT i FROM (SELECT k AS j, i FROM read_parquet('{TEST_DIR}/key_range.parquet') LIMIT 90000) t WHERE j>1
+----
+physical_plan	<REGEX>:(?s).*Filter.*~72,000 rows.*
+
+query II
+EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') CROSS JOIN (VALUES (1), (2)) x(v) WHERE 1<k
+----
+physical_plan	<REGEX>:(?s).*Filter.*~160,000 rows.*
+
+# The outer predicate covers six of the eight surviving keys.
+query II
+EXPLAIN SELECT i FROM (SELECT i,k FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 LIMIT 90000) t WHERE k>3
+----
+physical_plan	<REGEX>:(?s).*Filter.*~60,000 rows.*
+
+query II
+EXPLAIN SELECT i FROM (SELECT i,k FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 LIMIT 90000) t WHERE k>1
+----
+physical_plan	<REGEX>:(?s).*Filter.*~80,000 rows.*Limit.*~80,000 rows.*
+
+query II
+EXPLAIN SELECT i FROM (SELECT i,k FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>5 LIMIT 90000) t WHERE k<3
+----
+physical_plan	<REGEX>:(?s).*Filter.*~1 row.*Limit.*~40,000 rows.*
+
+query I
+SELECT count(*) FROM (SELECT i,k FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>5 LIMIT 90000) t WHERE k<3
+----
+0
+
 query I
 SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORDER BY i LIMIT 3 OFFSET 5000
 ----
@@ -40,6 +71,11 @@ SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 ORDER BY i 
 
 statement ok
 RESET disabled_optimizers
+
+query II
+EXPLAIN SELECT i FROM (SELECT i,k FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE k>1 LIMIT 90000) t WHERE k>3
+----
+physical_plan	<REGEX>:(?s).*Filter.*~60,000 rows.*Limit.*~80,000 rows.*
 
 query I
 SELECT i FROM read_parquet('{TEST_DIR}/key_range.parquet') WHERE 1<k ORDER BY i LIMIT 3 OFFSET 5000
@@ -67,6 +103,23 @@ query II
 EXPLAIN SELECT i FROM read_parquet('{TEST_DIR}/real_range.parquet') WHERE 25<x
 ----
 physical_plan	<REGEX>:(?s).*Filter.*~75,000 rows.*
+
+query II
+EXPLAIN SELECT i FROM (SELECT i,x FROM read_parquet('{TEST_DIR}/real_range.parquet') LIMIT 90000) t WHERE x>25
+----
+physical_plan	<REGEX>:(?s).*Filter.*~67,500 rows.*
+
+# Neither endpoint of this interval fits a signed BIGINT.
+statement ok
+COPY (SELECT i, 18446744073709551606::UBIGINT + (i%10)::UBIGINT AS u FROM range(100000) t(i))
+TO '{TEST_DIR}/unsigned_range.parquet' (FORMAT parquet)
+
+query II
+EXPLAIN SELECT i FROM (
+    SELECT i,u FROM read_parquet('{TEST_DIR}/unsigned_range.parquet') WHERE u>18446744073709551607::UBIGINT LIMIT 90000
+) t WHERE u<=18446744073709551613::UBIGINT
+----
+physical_plan	<REGEX>:(?s).*Filter.*~60,000 rows.*Limit.*~80,000 rows.*
 
 query I
 SELECT count(*) FROM read_parquet('{TEST_DIR}/real_range.parquet') WHERE 25<x

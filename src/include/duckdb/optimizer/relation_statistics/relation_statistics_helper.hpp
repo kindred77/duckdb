@@ -61,7 +61,8 @@ struct ScanStatisticsInput {
 	//! The caller owns the binding data used by statistics callbacks.
 	optional_ptr<const FunctionData> bind_data;
 	optional_ptr<TableCatalogEntry> table;
-	bool estimate_floating_range = false;
+	//! Use the same numeric estimates and output bounds as an unpushed range filter.
+	bool propagate_numeric_ranges = false;
 };
 
 class RelationStatisticsHelper {
@@ -109,6 +110,7 @@ public:
 	                                                    const RelationStats &producer,
 	                                                    RelationStatsExtractor &extractor);
 	static optional<RelationStats> ExtractWindowStats(LogicalWindow &window, const RelationStats &child_stats);
+	static optional<RelationStats> ExtractRangeFilterStats(LogicalFilter &filter, const RelationStats &child_stats);
 	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
 	                                                  optional_idx filtered_cardinality = optional_idx());
 	static optional<RelationStats> ExtractFilterStats(LogicalFilter &filter, const RelationStats &child_stats,
