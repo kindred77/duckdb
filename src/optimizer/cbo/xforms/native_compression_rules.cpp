@@ -238,10 +238,10 @@ struct CompressionGeneration {
 };
 } // namespace
 
-void FoldProjectedCaseEncoding(ClientContext &context, LogicalOperator &op) {
+bool FoldProjectedCaseEncoding(ClientContext &context, LogicalOperator &op) {
 	if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.expressions.size() != 1 || op.children.size() != 1 ||
 	    op.children.front()->type != LogicalOperatorType::LOGICAL_PROJECTION) {
-		return;
+		return false;
 	}
 	// Both projections have one output, so no other consumer needs the original string.
 	auto &child = op.children.front()->Cast<LogicalProjection>();
@@ -249,7 +249,9 @@ void FoldProjectedCaseEncoding(ClientContext &context, LogicalOperator &op) {
 	    EncodeCaseConstants(context, op.expressions.front(), child)) {
 		auto input = std::move(child.children.front());
 		op.children.front() = std::move(input);
+		return true;
 	}
+	return false;
 }
 
 void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
@@ -282,5 +284,33 @@ void RegisterNativeCompressionRules(NativeRuleRegistry &registry) {
 		};
 		registry.RegisterBuiltin(std::move(rule));
 	}
+
+	NativeRuleDefinition fold;
+	fold.name = "fold_projected_case_encoding";
+	fold.dependency = NativeRuleDependency::BINDING_LAYOUTS;
+	fold.option = OptimizerType::COMPRESSED_MATERIALIZATION;
+	const auto project = LogicalOperatorType::LOGICAL_PROJECTION;
+	fold.pattern = MemoPattern::CreateOperatorPattern(
+	    project, {MemoPattern::CreateOperatorPattern(project, {MemoPattern::CreateGroupPattern()})});
+	fold.root_predicate = [](const LogicalOperator &op) {
+		return op.expressions.size() == 1 && CMUtils::CompressesInput(*op.expressions.front());
+	};
+	fold.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
+		auto &input = binding.children.front();
+		auto &child = context.memo.GetOperatorSnapshot(input.expression).GetOperator();
+		return child.expressions.size() == 1 &&
+		       child.expressions.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE &&
+		       CompressionBindingIsLegal(input, context);
+	};
+	fold.generate = CreateFrozenFragmentGenerator(
+	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
+		    if (!FoldProjectedCaseEncoding(optimizer.context, *plan)) {
+			    return false;
+		    }
+		    plan->ResolveOperatorTypes();
+		    return true;
+	    },
+	    3, 3);
+	registry.RegisterBuiltin(std::move(fold));
 }
 } // namespace duckdb

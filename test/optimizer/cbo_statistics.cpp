@@ -1179,7 +1179,7 @@ TEST_CASE("CBO rule statistics reject services from another Memo budget or conne
 	CHECK_THROWS_WITH(NativeRuleSearch(optimizer, memo, budget, registry, nullopt, *statistics),
 	                  Catch::Contains("another CBO session"));
 	RegisterNativeCompressionRules(registry);
-	CHECK(registry.GetRuleCount() == 3);
+	CHECK(registry.GetRuleCount() == 4);
 	other.Rollback();
 	con.Rollback();
 }

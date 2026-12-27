@@ -10678,6 +10678,48 @@ TEST_CASE("CBO pre-encodes projected string CASE results only for constant arms"
 	    *result, {{Value("low"), Value::BIGINT(3)}, {Value("3"), Value::BIGINT(1)}, {Value("4"), Value::BIGINT(1)}});
 }
 
+TEST_CASE("CBO folds a Memo string encoder over a projected CASE", "[cbo][cbo_case_encoding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (const string fallback : {"'hi'", "NULL", "i::VARCHAR"}) {
+		CAPTURE(fallback);
+		auto sql = "SELECT bucket,count(*) FROM (SELECT CASE WHEN i%3=0 THEN 'lo' WHEN i%3=1 THEN 'lo' ELSE " +
+		           fallback + " END bucket FROM range(60) t(i)) s GROUP BY bucket";
+		con.BeginTransaction();
+		Parser parser(*con.context);
+		parser.ParseQuery(sql);
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		idx_t folds = 0;
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &memo, const SearchEngine &, const CostContext &) {
+			    for (idx_t i = 0; i < memo.GetExpressionCount(); i++) {
+				    GroupExpressionId id(i);
+				    if (!memo.IsLogicalExpression(id) || !memo.GetExpressionOrigin(id)) {
+					    continue;
+				    }
+				    auto &op = memo.GetOperatorSnapshot(id).GetOperator();
+				    if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || op.expressions.size() != 1 ||
+				        op.expressions.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+					    continue;
+				    }
+				    folds++;
+				    CHECK(op.expressions.front()->GetReturnType().IsIntegral());
+				    CHECK(memo.GetLogicalGroupExpressions(memo.GetExpressionGroup(id)).size() >= 2);
+			    }
+		    });
+		CHECK(folds == (fallback == "i::VARCHAR" ? 0 : 1));
+		con.Rollback();
+		if (fallback == "NULL") {
+			auto result = con.Query(sql + " ORDER BY bucket NULLS LAST");
+			CheckCommonAggregateRows(
+			    *result, {{Value("lo"), Value::BIGINT(40)}, {Value(LogicalType::VARCHAR), Value::BIGINT(20)}});
+		}
+	}
+}
+
 TEST_CASE("CBO compression charges grouping sets through the first missing key",
           "[cbo][cbo_native_rules][cbo_compression_sets]") {
 	DuckDB db(nullptr);
