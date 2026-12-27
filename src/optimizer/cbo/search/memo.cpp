@@ -3644,8 +3644,11 @@ optional<GroupExpressionId> Memo::NextGroupExpression(GroupId group, idx_t &posi
 
 optional<GroupExpressionId> Memo::NextLogicalGroupExpression(GroupId group, idx_t &position, SearchBudget &budget,
                                                              optional<SearchWork> work) const {
-	const auto &members = groups[ResolveGroup(group).index]->expressions;
-	while (position < members.size()) {
+	const auto &owner = *groups[ResolveGroup(group).index];
+	const auto &members = owner.expressions;
+	// Before any logical insertion or merge, only the first member is logical.
+	const auto end = owner.logical_members_version == owner.logical_identity ? 1 : members.size();
+	while (position < end) {
 		auto id = members[position];
 		const auto &expression = *expressions[id.index];
 		if (!work) {

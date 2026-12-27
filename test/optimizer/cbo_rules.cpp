@@ -9702,7 +9702,16 @@ TEST_CASE("CBO logical cursors resume between members separated by retired imple
 			REQUIRE(memo.InsertPhysicalExpression(descriptor, memo.GetChildGroups(source)));
 		}
 	};
+	SearchBudget scan(*con.context, 1000);
+	idx_t position = 0;
+	auto member = memo.NextLogicalGroupExpression(root, position, scan, SearchWork::MATCH);
+	REQUIRE(member);
+	REQUIRE(*member == first);
 	implement(first);
+	const auto scan_work = scan.GetConsumedWork();
+	CHECK(!memo.NextLogicalGroupExpression(root, position, scan, SearchWork::MATCH));
+	CHECK(scan.GetConsumedWork() == scan_work);
+
 	auto other = memo.InsertLogicalPlan(RuleConstant(2, 7));
 	auto second = memo.GetRepresentativeExpressionId(other);
 	memo.MergeGroups(root, other);

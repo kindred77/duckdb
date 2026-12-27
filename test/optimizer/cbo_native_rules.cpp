@@ -13050,7 +13050,7 @@ TEST_CASE("CBO filter properties resume logical member reads across implementati
 		    },
 		    true);
 		CHECK(dependency >= 65);
-		CHECK(read([&]() { return properties.IsRewriteSafe(unsafe); }, false) == 65);
+		CHECK(read([&]() { return properties.IsRewriteSafe(unsafe); }, false) == 0);
 		CHECK(read([&]() { return properties.IsRewriteSafe(alias); }, true) == 0);
 		CHECK(read([&]() { return properties.IsFilterImplied(alias, *weak); }, true) == 0);
 		CHECK(read([&]() { return properties.IsFilterImplied(alias, *strong); }, false) == 65);
