@@ -1351,7 +1351,8 @@ TEST_CASE("CBO optional frontier comparisons consume query work", "[cbo][cbo_sea
 	SearchBudget budget(*con.context, 100000);
 	NativeStatisticsProvider statistics(*con.context, memo, budget);
 	FrameworkProvider provider(memo);
-	for (idx_t i = 0; i < 20; i++) {
+	constexpr idx_t alternatives = 20;
+	for (idx_t i = 0; i < alternatives; i++) {
 		auto candidate = FrameworkLeaf(memo.GetRepresentativeExpressionId(root), i + 1, double(i + 1));
 		candidate.cost.fixed_memory_bytes = double(100 - i);
 		provider.candidates.push_back(std::move(candidate));
@@ -1360,6 +1361,10 @@ TEST_CASE("CBO optional frontier comparisons consume query work", "[cbo][cbo_sea
 	SearchEngine engine(memo, statistics, budget, provider);
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	CHECK(engine.GetOptimizationContext(result.best->context).frontier.size() == alternatives);
+	// Include the seed. Each new price needs at most one visit per prior entry.
+	CHECK(engine.GetFrontierComparisonCount() <= alternatives * (alternatives + 1) / 2);
 	REQUIRE(engine.GetFrontierComparisonCount() > 0);
 	REQUIRE(budget.GetConsumedWork(SearchWork::GENERATE) >= engine.GetFrontierComparisonCount());
 	con.Rollback();
@@ -6840,6 +6845,8 @@ TEST_CASE("CBO frontier resumes across interleaved property groups and represent
 		add(5, 3, 1); // Replaces 1 and 3 while both rescan plans survive.
 		add(6, 4, 7);
 		add(7, 5, 2);
+		add(9, 3, 0);  // Ties 5 on cost. Less memory but a later implementation keeps both.
+		add(11, 3, 0); // Ties 9 on cost and memory and loses the tie-break.
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		SearchResult result;
 		for (idx_t step = 0; step < 10000; step++) {
@@ -6856,12 +6863,12 @@ TEST_CASE("CBO frontier resumes across interleaved property groups and represent
 		REQUIRE(result.best);
 		CHECK(result.best->implementation == ImplementationId(4));
 		const auto &owner = engine.GetOptimizationContext(result.best->context);
-		CHECK(owner.cost_contexts.size() == 7);
+		CHECK(owner.cost_contexts.size() == provider.candidates.size());
 		vector<idx_t> ids;
 		for (auto &entry : owner.frontier) {
 			ids.push_back(entry->implementation.index);
 		}
-		const vector<idx_t> expected {2, 4, 5};
+		const vector<idx_t> expected {2, 4, 5, 9};
 		CHECK(ids == expected);
 		return make_pair(budget.GetConsumedWork(), engine.GetFrontierComparisonCount());
 	};

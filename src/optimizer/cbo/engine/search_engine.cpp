@@ -923,7 +923,6 @@ struct SearchEngine::State {
 		idx_t group = 0;
 		bool matched = false;
 		idx_t compare = 0;
-		idx_t retain = 0;
 		OptimizationContext::PeerGroup retained;
 		OptimizationContext::PeerGroup removed;
 	};
@@ -990,15 +989,9 @@ struct SearchEngine::State {
 		       left.properties == right.properties;
 	}
 
-	bool DominatesCost(const shared_ptr<const CostContext> &left, const shared_ptr<const CostContext> &right,
-	                   optional_ptr<FrontierCursor> cursor) {
-		if (left->cost.total > right->cost.total ||
-		    (left->cost.memory_check_deferred && !right->cost.memory_check_deferred) ||
-		    !DominatesMemory(left->cost, right->cost) ||
-		    (left->cost.memory_is_estimate && !right->cost.memory_is_estimate)) {
-			return false;
-		}
-		return left->cost.total < right->cost.total || !PreferPlan(right, left, cursor);
+	static bool CanDominate(const CostEstimate &left, const CostEstimate &right) {
+		return left.total <= right.total && (!left.memory_check_deferred || right.memory_check_deferred) &&
+		       DominatesMemory(left, right) && (!left.memory_is_estimate || right.memory_is_estimate);
 	}
 
 	bool VisitFrontier(bool mandatory) {
@@ -1335,21 +1328,21 @@ struct SearchEngine::State {
 			if (cursor.compare && !cursor.comparison && !VisitFrontier(is_seed)) {
 				return;
 			}
-			auto &incumbent = *(*peers)[cursor.compare];
-			if (DominatesCost(incumbent, plan, progress) || (!is_seed && budget.IsExhausted())) {
-				return;
+			auto position = (*peers)[cursor.compare];
+			auto &incumbent = *position;
+			bool remove = CanDominate(plan->cost, incumbent->cost);
+			// When both directions are feasible, a single tie-break decides which plan survives.
+			if (CanDominate(incumbent->cost, plan->cost)) {
+				if (incumbent->cost.total < plan->cost.total || !PreferPlan(plan, incumbent, progress)) {
+					return;
+				}
+			} else if (remove && plan->cost.total == incumbent->cost.total) {
+				remove = !PreferPlan(incumbent, plan, progress);
+				if (!is_seed && budget.IsExhausted()) {
+					return;
+				}
 			}
-		}
-		for (; cursor.retain < peers->size(); cursor.retain++) {
-			if (!cursor.comparison && !VisitFrontier(is_seed)) {
-				return;
-			}
-			auto position = (*peers)[cursor.retain];
-			auto dominated = DominatesCost(plan, *position, progress);
-			if (!is_seed && budget.IsExhausted()) {
-				return;
-			}
-			(dominated ? cursor.removed : cursor.retained).push_back(position);
+			(remove ? cursor.removed : cursor.retained).push_back(position);
 		}
 		// Publish only after all resumable comparisons have finished.
 		for (auto position : cursor.removed) {
