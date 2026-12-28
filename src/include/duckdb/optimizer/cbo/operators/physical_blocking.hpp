@@ -29,6 +29,9 @@ public:
 	                  ALGORITHM == CostOperation::UNGROUPED_AGGREGATE || ALGORITHM == CostOperation::LIMITED_DISTINCT,
 	              "Invalid aggregate implementation");
 
+	bool ReusesSeed() const override {
+		return true;
+	}
 	bool RequiresAlternativeSeed() const override {
 		return ALGORITHM == CostOperation::LIMITED_DISTINCT;
 	}

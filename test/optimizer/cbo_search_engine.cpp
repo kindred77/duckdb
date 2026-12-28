@@ -4465,6 +4465,54 @@ TEST_CASE("CBO reuses the prepared comparison join without suppressing other imp
 	con.Rollback();
 }
 
+TEST_CASE("CBO reuses ordinary aggregate preparation and still prices competing grouping methods",
+          "[cbo][cbo_implementation_jobs][cbo_aggregate_seed]") {
+	const bool grouped = GENERATE(false, true);
+	const bool routed = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(grouped, routed, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE items AS SELECT (i%4)::TINYINT k FROM range(1000) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(grouped ? "SELECT k, count(*) FROM items GROUP BY k" : "SELECT count(*) FROM items");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->children.at(0)->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ImplementationEpochProvider provider(*con.context, memo, statistics, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.single_source = routed;
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	auto &context = engine.GetOptimizationContext(result.best->context);
+	REQUIRE(context.seed_plan);
+	auto &seed = *context.seed_plan;
+	CHECK(provider.prepared_physical.count(seed.physical_expression.index) == (routed ? 1 : 0));
+	if (grouped) {
+		bool hash = false;
+		bool perfect = false;
+		for (auto &cost : context.cost_contexts) {
+			if (cost->IsExecutable()) {
+				hash |= cost->input.operation == CostOperation::HASH_AGGREGATE;
+				perfect |= cost->input.operation == CostOperation::PERFECT_HASH_AGGREGATE;
+			}
+		}
+		CHECK(hash);
+		CHECK(perfect);
+	} else {
+		CHECK(seed.input.operation == CostOperation::UNGROUPED_AGGREGATE);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO reuses ordinary scan, filter and projection seeds but prepares source-routed templates independently",
           "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
 	const bool routed = GENERATE(false, true);
