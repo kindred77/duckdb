@@ -49,7 +49,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/common/enums/output_type.hpp"
 #include "duckdb/common/tree_renderer.hpp"
-#include "duckdb/storage/buffer_manager.hpp"
+#include "../metadata/cost_metadata.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/logging/logger.hpp"
 #include "duckdb/logging/log_type.hpp"
@@ -1328,19 +1328,19 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	const bool debug_disabled = Settings::Get<DebugDisableOptimizerSetting>(context);
 	policy.enabled = enabled && !debug_disabled;
 	policy.disabled = DBConfig::GetConfig(context).GetDisabledOptimizers();
-	const auto native_memory_limit = BufferManager::GetBufferManager(context).GetMaxMemory();
+	const cbo::NativeMemoryLimits memory(context);
 	const auto native_threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 	const auto default_collation = Settings::Get<DefaultCollationSetting>(context);
 	const auto perfect_hash_threshold = Settings::Get<PerfectHtThresholdSetting>(context);
 	const auto merge_threshold = Settings::Get<ScalarAggregateMergeThresholdSetting>(context);
 	const auto asof_threshold = Settings::Get<AsofLoopJoinThresholdSetting>(context);
 	const auto asof_ie = Settings::Get<DebugAsofIejoinSetting>(context);
-	validate_configuration = [this, merge_threshold, asof_threshold, asof_ie, enabled, debug_disabled, policy,
-	                          native_memory_limit, native_threads, default_collation, perfect_hash_threshold]() {
+	validate_configuration = [this, merge_threshold, asof_threshold, asof_ie, enabled, debug_disabled, policy, memory,
+	                          native_threads, default_collation, perfect_hash_threshold]() {
+		memory.Validate(context);
 		if (enabled != Settings::Get<EnableOptimizerSetting>(context) ||
 		    debug_disabled != Settings::Get<DebugDisableOptimizerSetting>(context) ||
 		    policy.disabled != DBConfig::GetConfig(context).GetDisabledOptimizers() ||
-		    native_memory_limit != BufferManager::GetBufferManager(context).GetMaxMemory() ||
 		    native_threads != TaskScheduler::GetScheduler(context).NumberOfThreads() ||
 		    default_collation != Settings::Get<DefaultCollationSetting>(context) ||
 		    perfect_hash_threshold != Settings::Get<PerfectHtThresholdSetting>(context) ||
@@ -1418,7 +1418,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	required.columns = provider.GetOutputColumns(root, budget);
 	auto environment = options.environment;
 	environment.resources.memory_limit_bytes =
-	    MinValue(environment.resources.memory_limit_bytes, double(native_memory_limit));
+	    MinValue(environment.resources.memory_limit_bytes, double(memory.global));
 	environment.resources.max_threads = MinValue(environment.resources.max_threads, native_threads);
 	NativeRuleSearch rules(native, memo, budget, registry, policy, statistics,
 	                       collect_details ? NativeRuleHistory::KEEP : NativeRuleHistory::DISCARD);

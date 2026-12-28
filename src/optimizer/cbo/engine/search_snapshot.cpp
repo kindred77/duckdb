@@ -47,6 +47,7 @@ static optional_idx GlobalPolicyVersion(const ClientConfig &client, const DBConf
 }
 
 idx_t SearchSnapshot::GetVersion() const {
+	metadata.memory.Validate(context);
 	if (TaskScheduler::GetScheduler(context).NumberOfThreads() != native_threads ||
 	    ClientConfig::GetConfig(context).verify_parallelism != verify_parallelism) {
 		throw InternalException("Native thread policy changed during planning");

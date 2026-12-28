@@ -2,8 +2,24 @@
 #include "cost_metadata.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/main/client_context.hpp"
+#include "duckdb/storage/buffer_manager.hpp"
+
 namespace duckdb {
 namespace cbo {
+
+NativeMemoryLimits::NativeMemoryLimits(ClientContext &context) {
+	auto &buffers = BufferManager::GetBufferManager(context);
+	global = buffers.GetMaxMemory();
+	per_operator = buffers.GetOperatorMemoryLimit();
+}
+
+void NativeMemoryLimits::Validate(ClientContext &context) const {
+	const NativeMemoryLimits current(context);
+	if (global != current.global || per_operator != current.per_operator) {
+		throw InternalException("CBO memory limits changed during query planning");
+	}
+}
+
 const NativeStatisticsSnapshot &CostMetadata::SelectedFunctionInput(GroupId child, const CostContext &selected) {
 	if (!selected.statistics || !selected.baseline_statistics ||
 	    !(selected.statistics->version == statistics.GetVersion()) ||

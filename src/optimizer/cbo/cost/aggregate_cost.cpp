@@ -305,8 +305,8 @@ struct AggregateEstimator {
 		auto &buffer_manager = BufferManager::GetBufferManager(context);
 		const auto threads = TaskScheduler::GetScheduler(context).NumberOfThreads();
 		const auto block_size = buffer_manager.GetBlockAllocSize();
-		const auto operator_limit = buffer_manager.GetOperatorMemoryLimit();
-		const auto budget = MinValue(environment.resources.memory_limit_bytes, double(buffer_manager.GetMaxMemory()));
+		const auto operator_limit = metadata.memory.per_operator;
+		const auto budget = MinValue(environment.resources.memory_limit_bytes, double(metadata.memory.global));
 		const auto count = MaxValue<idx_t>(1, aggregate.grouping_sets.size());
 		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == count);
 		if (!cursor.cost) {
@@ -1382,15 +1382,11 @@ public:
 		const bool reusable = inputs.work.mandatory || !inputs.work.budget.HasLocalLimit();
 		auto &requests = inputs.metadata.aggregate_requests;
 		const auto key = make_pair(expression.index, operation);
-		auto &buffers = BufferManager::GetBufferManager(inputs.context);
-		const auto memory_limit = buffers.GetMaxMemory();
-		const auto operator_limit = buffers.GetOperatorMemoryLimit();
 		if (reusable) {
 			auto found = requests.find(key);
 			if (found != requests.end()) {
 				const auto &prior = found->second;
 				if (prior.input == inputs.representative_input && prior.environment == inputs.environment &&
-				    prior.memory_limit == memory_limit && prior.operator_limit == operator_limit &&
 				    prior.statistics == inputs.statistics.GetVersion()) {
 					inputs.work.Step();
 					cost = prior.cost;
@@ -1408,8 +1404,7 @@ public:
 			cost.memory_check_deferred = true;
 		} else if (reusable) {
 			requests.insert_or_assign(key, AggregateRequestEstimate {inputs.statistics.GetVersion(), inputs.environment,
-			                                                         inputs.representative_input, memory_limit,
-			                                                         operator_limit, cost, parameters});
+			                                                         inputs.representative_input, cost, parameters});
 		}
 		return true;
 	}

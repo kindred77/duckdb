@@ -54,12 +54,18 @@ struct FunctionMetadataProgress {
 
 optional_ptr<const CTEPlanInput> ResolveCTEInput(const Memo &memo, NativeStatisticsProvider &statistics,
                                                  const CostContext &consumer, idx_t version);
+struct NativeMemoryLimits {
+	explicit NativeMemoryLimits(ClientContext &context);
+	void Validate(ClientContext &context) const;
+
+	idx_t global;
+	idx_t per_operator;
+};
+
 struct AggregateRequestEstimate {
 	StatisticsVersion statistics;
 	SearchEnvironment environment;
 	shared_ptr<const NativeStatisticsSnapshot> input;
-	idx_t memory_limit;
-	idx_t operator_limit;
 	CostInput cost;
 	shared_ptr<const FamilyParameters> parameters;
 };
@@ -77,6 +83,7 @@ struct CostMetadata {
 	vector<vector<idx_t>> UniqueSets(GroupId group, NativeCandidateWork &work);
 	optional_ptr<const CTEPlanInput> CTEBinding(const CostContext &consumer) const;
 	std::function<idx_t()> GetVersion;
+	const NativeMemoryLimits memory {context};
 
 	const NativeStatisticsSnapshot &SelectedFunctionInput(GroupId child, const CostContext &selected);
 

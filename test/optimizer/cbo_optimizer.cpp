@@ -544,6 +544,67 @@ TEST_CASE("CBO unified query rejects configuration changes from native metadata 
 	con.Rollback();
 }
 
+TEST_CASE("CBO search validates effective memory limits before reusing a selection",
+          "[cbo][cbo_optimizer][cbo_memory_policy]") {
+	const bool global = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'; SET operator_memory_limit='400MB'"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	Memo memo;
+	auto root =
+	    memo.InsertLogicalPlan(BindOptimizerQuery(con, "SELECT i, count(*) FROM range(1000) r(i) GROUP BY i", binder));
+	SearchBudget budget(*con.context, 300000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	auto version = provider.GetVersion();
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto selected = engine.Optimize(root, required);
+	REQUIRE(selected.best);
+	REQUIRE_NO_FAIL(con.Query("SET operator_memory_limit='300MB'"));
+	REQUIRE(provider.GetVersion() == version);
+	REQUIRE(engine.Optimize(root, required).best == selected.best);
+	REQUIRE_NO_FAIL(con.Query(global ? "SET memory_limit='192MB'" : "SET operator_memory_limit='4MB'"));
+	CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("memory"));
+	CHECK_THROWS_WITH(engine.Optimize(root, required), Catch::Contains("memory"));
+	CHECK_THROWS_WITH(provider.GetParameters(*selected.best), Catch::Contains("memory"));
+	PhysicalSearchSession fresh(*con.context, memo, statistics);
+	REQUIRE(fresh.GetVersion() != version);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'; RESET operator_memory_limit"));
+	REQUIRE(provider.GetVersion() == version);
+	con.Rollback();
+}
+
+TEST_CASE("CBO rejects changes to the operator memory limit during planning",
+          "[cbo][cbo_optimizer][cbo_memory_policy]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET memory_limit='256MB'"));
+	con.BeginTransaction();
+	shared_ptr<Binder> binder;
+	auto logical = BindOptimizerQuery(con, "SELECT i, count(*) FROM range(1000) r(i) GROUP BY i", binder);
+	CostBasedOptimizer optimizer(*binder, *con.context);
+	SECTION("metadata") {
+		OptimizerInputGet(*logical).function.cardinality = [](ClientContext &context, const FunctionData *) {
+			OperatorMemoryLimitSetting::SetLocal(context, Value("4MB"));
+			return make_uniq<NodeStatistics>(1000);
+		};
+		REQUIRE_THROWS_WITH(optimizer.Optimize(std::move(logical)), Catch::Contains("memory"));
+	}
+	SECTION("extraction") {
+		auto inspect = [&](const Memo &, const SearchEngine &, const CostContext &) {
+			OperatorMemoryLimitSetting::SetLocal(*con.context, Value("4MB"));
+		};
+		REQUIRE_THROWS_WITH(optimizer.OptimizePhysicalSelectionForTesting(std::move(logical), inspect),
+		                    Catch::Contains("memory"));
+	}
+	REQUIRE_FALSE(optimizer.GetInfo().physical_built);
+	con.Rollback();
+}
+
 TEST_CASE("CBO frozen rule policy is independent of subsequent global disable changes", "[cbo][cbo_optimizer]") {
 	DuckDB db(nullptr);
 	Connection con(db);
