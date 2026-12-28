@@ -169,6 +169,59 @@ TEST_CASE("CBO scheduler completes dependencies before their parent", "[cbo][cbo
 	REQUIRE(order.size() == 3);
 }
 
+TEST_CASE("CBO skips unobserved progress and honors later subscriptions", "[cbo][cbo_scheduler][cbo_late_observer]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	SearchBudget budget(*con.context, 100);
+	SearchScheduler scheduler(budget);
+	SearchTaskId child, observer;
+	idx_t notifications = 0;
+	idx_t updates = 0;
+	bool finished = false;
+	bool completed = false;
+	child = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 1, 0, 0}, [&]() {
+		idx_t next = 0;
+		if (!notifications) {
+			auto before = budget.GetConsumedWork(SearchWork::DEPENDENCY);
+			REQUIRE(scheduler.NotifyProgress(child, next));
+			CHECK(next == 0);
+			CHECK(budget.GetConsumedWork(SearchWork::DEPENDENCY) == before);
+		} else if (notifications <= 2) {
+			{
+				SearchBudget::WorkScope limit(budget, idx_t(1), SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+				if (!scheduler.NotifyProgress(child, next)) {
+					CHECK(limit.IsSearchStopped());
+				}
+			}
+			REQUIRE(scheduler.NotifyProgress(child, next));
+		} else {
+			finished = true;
+			return true;
+		}
+		notifications++;
+		return false;
+	});
+	auto ordinary = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 2, 0, 0}, [&]() {
+		CHECK(finished);
+		completed = true;
+		return true;
+	});
+	REQUIRE(scheduler.AddDependency(ordinary, child));
+	observer = ScheduleTaskForTest(scheduler, {SearchTaskType::OPTIMIZE, 3, 0, 0}, [&]() {
+		if (finished) {
+			return true;
+		}
+		if (notifications > 1) {
+			updates++;
+		}
+		REQUIRE(scheduler.AddDependency(observer, child, true));
+		return false;
+	});
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(completed);
+	CHECK(updates == 2);
+}
+
 TEST_CASE("CBO scheduler coalesces work and revisits new revisions", "[cbo][cbo_scheduler]") {
 	DuckDB db(nullptr);
 	Connection con(db);

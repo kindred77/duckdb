@@ -200,6 +200,7 @@ struct SearchScheduler::Task {
 	bool resume_dispatch = false;
 	bool running = false;
 	bool observing = false;
+	bool has_observers = false;
 };
 
 struct SearchScheduler::ChildBatch {
@@ -358,20 +359,28 @@ void SearchScheduler::ScheduleChildren(SearchTaskId parent_id, idx_t count, Chil
 	batch->create = std::move(create);
 }
 
-bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id) {
+bool SearchScheduler::AddDependency(SearchTaskId parent_id, SearchTaskId dependency_id, bool observe_progress) {
 	budget.CheckInterrupt();
 	auto &parent = GetTask(parent_id);
-	if (parent.HasDependency(dependency_id)) {
-		return true;
+	if (!parent.HasDependency(dependency_id)) {
+		auto check = CheckDependencyCycle(dependency_id, parent_id);
+		if (check == DependencyCheck::BUDGET_EXHAUSTED) {
+			return false;
+		}
+		if (check == DependencyCheck::CYCLE) {
+			throw InvalidInputException("CBO task dependency would create a cycle");
+		}
+		LinkDependency(parent_id, dependency_id);
 	}
-	auto check = CheckDependencyCycle(dependency_id, parent_id);
-	if (check == DependencyCheck::BUDGET_EXHAUSTED) {
-		return false;
+	if (observe_progress) {
+		auto &dependency = GetTask(dependency_id);
+		if (!parent.running || parent.pending != 1 || dependency.complete) {
+			throw InternalException("CBO progress requires one outstanding dependency");
+		}
+		dependency.has_observers = true;
+		parent.observing = true;
+		parent.waiting = true;
 	}
-	if (check == DependencyCheck::CYCLE) {
-		throw InvalidInputException("CBO task dependency would create a cycle");
-	}
-	LinkDependency(parent_id, dependency_id);
 	return true;
 }
 
@@ -392,17 +401,12 @@ void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId depend
 	}
 }
 
-void SearchScheduler::AwaitProgress(SearchTaskId parent) {
-	auto &task = GetTask(parent);
-	if (!task.running || task.pending != 1) {
-		throw InternalException("CBO progress requires one outstanding dependency");
-	}
-	task.observing = true;
-	task.waiting = true;
-}
-
 bool SearchScheduler::NotifyProgress(SearchTaskId dependency, idx_t &next) {
-	auto &waiters = GetTask(dependency).waiters;
+	auto &task = GetTask(dependency);
+	if (!task.has_observers) {
+		return true;
+	}
+	auto &waiters = task.waiters;
 	for (; next < waiters.size(); next++) {
 		if (!budget.TryConsumeWork(SearchWork::DEPENDENCY)) {
 			return false;

@@ -1628,13 +1628,10 @@ struct SearchEngine::State {
 							}
 						}
 						auto task = search.EnsureContextTask(choice.context);
-						if (!search.scheduler->AddDependency(GetTaskId(), task)) {
+						if (!search.scheduler->AddDependency(GetTaskId(), task, last)) {
 							return SearchJobResult::YIELD;
 						}
-						if (last) {
-							search.scheduler->AwaitProgress(GetTaskId());
-							choice.observing = true;
-						}
+						choice.observing = last;
 						child_visit = false;
 						return SearchJobResult::YIELD;
 					}

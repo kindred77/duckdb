@@ -192,9 +192,8 @@ public:
 	//! Stop sharing a pending job when its original dependencies change.
 	void ReleasePendingJob(SearchTaskId task);
 	//! False means dependency validation exhausted the budget without registering the edge.
-	bool AddDependency(SearchTaskId parent, SearchTaskId dependency);
-	//! Suspend until the sole outstanding dependency improves or finishes. The edge stays live until completion.
-	void AwaitProgress(SearchTaskId parent);
+	//! A running parent can also wait for improvements from its sole outstanding dependency.
+	bool AddDependency(SearchTaskId parent, SearchTaskId dependency, bool observe_progress = false);
 	//! Resume interested waiters, charging each visit once across budget stops.
 	bool NotifyProgress(SearchTaskId dependency, idx_t &next);
 	SchedulerResult ExecuteTasks();
