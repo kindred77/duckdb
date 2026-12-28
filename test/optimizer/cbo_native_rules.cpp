@@ -13515,6 +13515,82 @@ TEST_CASE("CBO filter rewrite comparison borrows unchanged scalar bindings", "[c
 	con.Rollback();
 }
 
+TEST_CASE("CBO filter pushdown skips a rebuilt filter on the same input", "[cbo][cbo_filter_locality]") {
+	const bool join = GENERATE(false, true);
+	CAPTURE(join);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(string("SELECT k FROM range(10) r(k) ") + (join ? "LEFT JOIN range(10) s(i) ON i=k " : "") +
+	                  "WHERE k IS NOT NULL");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->children.at(0)->type == LogicalOperatorType::LOGICAL_FILTER);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto head = memo.GetRepresentativeExpressionId(root);
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	auto version = memo.GetVersion();
+	REQUIRE(rules.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(rules.GetRuleTriggers().size() == 1);
+	CHECK(memo.GetVersion() == version);
+	CHECK(rules.GetCandidateRecords().empty());
+	con.Rollback();
+}
+
+TEST_CASE("CBO filter comparison distinguishes partition estimates on nested projections",
+          "[cbo][cbo_filter_locality][cbo_partition_cover]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT k,count(*) FROM (SELECT k FROM range(10) r(k)) q GROUP BY k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto first_child = [&](GroupExpressionId id) {
+		return memo.GetRepresentativeExpressionId(memo.GetChildGroups(id).at(0));
+	};
+	auto aggregate = first_child(memo.GetRepresentativeExpressionId(root));
+	auto plan = NativeCandidatePlan::CreatePartitionedAggregate(
+	    memo, aggregate, {Value::BIGINT(6)}, planner.binder->GenerateTableIndex(), 0, {}, {6, 4}, {0, 0});
+	auto cover = memo.InsertEquivalentPlan(memo.GetExpressionGroup(aggregate), std::move(plan));
+	REQUIRE(cover);
+	auto branch = first_child(cover->expression);
+	auto filter = first_child(branch);
+	REQUIRE(memo.GetPartitionEstimate(filter));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	REQUIRE(rules.ApplyRule(filter, RuleId(0)) == NativeRuleResult::COMPLETED);
+	REQUIRE_FALSE(rules.GetCandidateRecords().empty());
+	auto projection = rules.GetCandidateRecords().front().insertion.expression;
+	REQUIRE(memo.GetOperatorSnapshot(projection).GetOperator().type == LogicalOperatorType::LOGICAL_PROJECTION);
+	REQUIRE(memo.GetPartitionEstimate(projection));
+	REQUIRE(rules.ApplyRule(branch, RuleId(0)) == NativeRuleResult::COMPLETED);
+	bool found = false;
+	for (auto &record : rules.GetCandidateRecords()) {
+		if (record.source != branch) {
+			continue;
+		}
+		auto input = first_child(record.insertion.expression);
+		if (memo.GetOperatorSnapshot(input).MatchesParameters(memo.GetOperatorSnapshot(projection)) &&
+		    memo.GetChildGroups(input) == memo.GetChildGroups(projection) && !memo.GetPartitionEstimate(input)) {
+			found = true;
+		}
+	}
+	CHECK(found);
+	con.Rollback();
+}
+
 TEST_CASE("CBO filter rewrite comparison retains remapped scalar coordinates", "[cbo][cbo_filter_locality]") {
 	const bool callback = GENERATE(false, true);
 	CAPTURE(callback);

@@ -19,6 +19,7 @@
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/expression_barrier.hpp"
+#include "duckdb/planner/expression/shared_expression_equality.hpp"
 #include "duckdb/planner/filter/expression_filter.hpp"
 #include "duckdb/optimizer/filter_pullup.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -935,6 +936,21 @@ struct RelationFilterGeneration {
 		optional<JoinType> join_type;
 		bool frozen_expressions = false;
 		bool seen = false;
+		bool can_match_filter = false;
+
+		bool MatchesFilter(const LogicalOperator &op) const {
+			const auto count = frozen_expressions ? source->expressions.size() : expressions.size();
+			if (!can_match_filter || op.expressions.size() != count) {
+				return false;
+			}
+			for (idx_t i = 0; i < op.expressions.size(); i++) {
+				const auto &before = frozen_expressions ? *source->expressions[i] : expressions[i].get();
+				if (!SharedExpressionEquality {nullptr}(before, *op.expressions[i])) {
+					return false;
+				}
+			}
+			return true;
+		}
 	};
 	// Like fragment boundaries, these identities are local to this rewrite.
 	unordered_map<uintptr_t, OriginalNode> original_nodes;
@@ -953,6 +969,7 @@ struct RelationFilterGeneration {
 	idx_t missing_leaves = 0;
 	idx_t remaining_cross_products = 0;
 	idx_t remaining_nodes = 0;
+	bool nested_estimate = false;
 	bool removed_implied = false;
 	bool changed = false;
 	bool changed_scan = false;
@@ -1081,6 +1098,12 @@ struct RelationFilterGeneration {
 			auto observe_copy = [&](const MemoBinding &input, const LogicalOperator &copy, bool unchanged_inputs) {
 				auto &original = original_nodes[reinterpret_cast<uintptr_t>(&copy)];
 				original.source = context.memo.GetOperatorSnapshot(input.expression).GetOperator();
+				original.can_match_filter =
+				    copy.type == LogicalOperatorType::LOGICAL_FILTER && !copy.HasProjectionMap();
+				// Capture restores the root estimate and reuses unchanged leaves, but rebuilds internal nodes.
+				if (!nested_estimate && input.expression != binding.expression && !input.children.empty()) {
+					nested_estimate = bool(context.memo.GetPartitionEstimate(input.expression));
+				}
 				// These operators copy their entire scalar list verbatim unless the fragment rebinds inputs.
 				original.frozen_expressions =
 				    unchanged_inputs && (copy.type == LogicalOperatorType::LOGICAL_PROJECTION ||
@@ -1124,6 +1147,7 @@ struct RelationFilterGeneration {
 			}
 
 			predicate_index = 0;
+			rewritten.push_back({fragment->GetPlan(), reinterpret_cast<uintptr_t>(fragment->GetPlan().get())});
 			pending.emplace_back(fragment->GetPlan());
 			phase = Phase::INPUTS;
 		}
@@ -1241,7 +1265,6 @@ struct RelationFilterGeneration {
 			inputs.clear();
 			demand = FilterDemand();
 			changed = removed_implied;
-			rewritten.push_back({fragment->GetPlan(), 0});
 			phase = Phase::COMPARE;
 		}
 		if (phase == Phase::COMPARE) {
@@ -1294,15 +1317,21 @@ struct RelationFilterGeneration {
 					ExpressionHeuristics(context.optimizer).ReorderLocal(op);
 				}
 				const auto id = reinterpret_cast<uintptr_t>(&op);
-				changed = changed || (entry.expected && entry.expected != id);
+				// Pushdown can rebuild an unchanged filter at a different address.
+				const bool compare_filter =
+				    !changed && op.type == LogicalOperatorType::LOGICAL_FILTER && !op.HasProjectionMap();
 				remaining_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 				remaining_nodes++;
-				auto found = original_nodes.find(id);
+				auto found = original_nodes.find(compare_filter ? entry.expected : id);
 				optional_ptr<OriginalNode> original;
 				if (found != original_nodes.end()) {
 					original = found->second;
 				}
 				if (!original || original->type != op.type || original->children.size() != op.children.size()) {
+					changed = true;
+				} else if (compare_filter) {
+					changed = nested_estimate || !original->MatchesFilter(op);
+				} else if (entry.expected != id) {
 					changed = true;
 				} else if (original->frozen_expressions) {
 					changed = changed || !Expression::ListEquals(original->source->expressions, op.expressions);
