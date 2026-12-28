@@ -1991,6 +1991,43 @@ TEST_CASE("CBO generates partial aggregates through safe projection chains",
 	con.Rollback();
 }
 
+TEST_CASE("CBO domain rules reject unusable keys before binding either input",
+          "[cbo][cbo_native_rules][cbo_rule_promise][cbo_domain_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	NativeAggregateTables(con);
+	con.BeginTransaction();
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	RegisterNativeFilteringJoinRules(registry);
+	auto check = [&](const string &condition, bool eligible) {
+		CAPTURE(condition);
+		auto input = BindNativeAggregate(con, "sum(f.v)", condition);
+		auto &join = *input.plan->children.at(0);
+		REQUIRE(join.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+		idx_t checked = 0;
+		for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+			auto &rule = registry.GetExplorationRule(RuleId(i));
+			if (!rule.option || *rule.option != OptimizerType::DUPLICATE_ELIMINATED_DOMAIN) {
+				continue;
+			}
+			CAPTURE(rule.name);
+			REQUIRE(rule.root_predicate != nullptr);
+			CHECK(rule.root_predicate(join) == eligible);
+			checked++;
+		}
+		CHECK(checked > 0);
+	};
+	check("f.k=d.k", true);
+	check("f.k IS NOT DISTINCT FROM d.k", true);
+	check("f.k IS DISTINCT FROM d.k", false);
+	check("f.k>=d.k", false);
+	check("f.k%7=d.k", false);
+	check("f.k=d.k%7", false);
+	check("f.k=d.k::BIGINT", false);
+	con.Rollback();
+}
+
 TEST_CASE("CBO aggregate promise rejects ordered input and DISTINCT before enumerating bindings",
           "[cbo][cbo_native_rules][cbo_rule_promise]") {
 	DuckDB db(nullptr);

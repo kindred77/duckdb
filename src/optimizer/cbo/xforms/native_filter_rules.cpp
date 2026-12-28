@@ -166,10 +166,7 @@ static NativeRuleDefinition CreateDomainRule() {
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_COMPARISON_JOIN,
 	                                                  {demand_left ? demand : grouped, demand_left ? grouped : demand});
 	rule.root_predicate = [](const LogicalOperator &op) {
-		auto &join = op.Cast<LogicalComparisonJoin>();
-		return (join.join_type == JoinType::INNER || (demand_left && join.join_type == JoinType::LEFT)) &&
-		       join.conditions.size() == 1 && join.conditions[0].IsComparison() && join.expressions.empty() &&
-		       join.duplicate_eliminated_columns.empty();
+		return MatchesAggregateDomain(op, demand_left);
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		auto group = binding.children[demand_left ? 1 : 0].children[0].expression;

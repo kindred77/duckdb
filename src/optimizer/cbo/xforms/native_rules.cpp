@@ -2551,6 +2551,19 @@ static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side)
 	return true;
 }
 
+bool MatchesAggregateDomain(const LogicalOperator &op, bool demand_left) {
+	auto &join = op.Cast<LogicalComparisonJoin>();
+	if ((join.join_type != JoinType::INNER && (!demand_left || join.join_type != JoinType::LEFT)) ||
+	    join.conditions.size() != 1 || !join.expressions.empty() || !join.duplicate_eliminated_columns.empty()) {
+		return false;
+	}
+	auto &key = join.conditions.front();
+	idx_t range_count = 0;
+	return join.HasEquality(range_count) && DomainExpression::DirectColumn(key.GetLHS()) &&
+	       DomainExpression::DirectColumn(key.GetRHS()) &&
+	       key.GetLHS().GetReturnType().EqualsIncludingCollation(key.GetRHS().GetReturnType());
+}
+
 void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "single_side_aggregate_pushdown";
@@ -2812,10 +2825,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	         {MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_DUMMY_SCAN)})),
 	     project(aggregate(restricted))});
 	removal.root_predicate = [](const LogicalOperator &op) {
-		auto &consumer = op.Cast<LogicalComparisonJoin>();
-		return (consumer.join_type == JoinType::LEFT || consumer.join_type == JoinType::INNER) &&
-		       consumer.conditions.size() == 1 && consumer.conditions.front().IsComparison() &&
-		       consumer.duplicate_eliminated_columns.empty() && consumer.expressions.empty();
+		return MatchesAggregateDomain(op, true);
 	};
 	removal.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		auto &group = binding.children[1].children[0];
