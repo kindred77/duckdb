@@ -11863,6 +11863,61 @@ TEST_CASE("Relation filter matching factors independent grandchild alternatives 
 	con.Rollback();
 }
 
+TEST_CASE("CBO join range filters follow projected scan bindings", "[cbo][cbo_filter_scan_binding]") {
+	const auto project_left = GENERATE(false, true);
+	const auto project_right = GENERATE(false, true);
+	const auto disabled = GENERATE(false, true);
+	CAPTURE(project_left, project_right, disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE l AS SELECT i k, 42 v, 24 h FROM range(10) t(i); "
+	                          "CREATE TABLE r AS SELECT i*15 k, 43 v, 34 h FROM range(2) t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT l.k, r.k FROM l JOIN r ON l.k=r.k");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto plan = std::move(planner.plan->children[0]);
+	REQUIRE(plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	for (idx_t i = 0; i < 2; i++) {
+		auto &scan = plan->children[i]->Cast<LogicalGet>();
+		REQUIRE(scan.GetColumnIds().size() == 1);
+		scan.AddColumnId(1);
+		if (i ? project_right : project_left) {
+			scan.AddColumnId(2);
+			scan.projection_ids = {ProjectionIndex(1), ProjectionIndex(0)};
+		}
+	}
+	plan->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleRegistry registry;
+	RegisterNativeFilterRules(registry);
+	NativeRulePolicy policy;
+	if (disabled) {
+		policy.disabled.insert(OptimizerType::STATISTICS_PROPAGATION);
+	}
+	NativeRuleSearch rules(optimizer, memo, budget, registry, policy);
+	REQUIRE(rules.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	bool filtered = false;
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	for (auto &candidate : rules.GetCandidateRecords()) {
+		auto join = memo.ExtractLogicalPlan(candidate.insertion.expression, *planner.binder, budget);
+		REQUIRE(join->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+		filtered |= join->children[1]->Cast<LogicalGet>().table_filters.HasFilters();
+		auto rows = con.Query(make_uniq<LogicalPlanStatement>(std::move(join)));
+		REQUIRE_NO_FAIL(*rows);
+		REQUIRE(CHECK_COLUMN(rows, project_left ? 1 : 0, {0}));
+		REQUIRE(CHECK_COLUMN(rows, project_right ? 3 : 2, {0}));
+		REQUIRE(CHECK_COLUMN(rows, project_left ? 0 : 1, {42}));
+		REQUIRE(CHECK_COLUMN(rows, project_right ? 2 : 3, {43}));
+	}
+	CHECK(filtered == !disabled);
+	con.Rollback();
+}
+
 TEST_CASE(
     "Memo filter properties track equivalent alternatives and raw output mappings without publishing partial facts",
     "[cbo][cbo_filter_locality]") {

@@ -867,7 +867,17 @@ private:
 	}
 };
 
-bool HasSparseJoinKey(const MemoBinding &binding, NativeRuleContext &context, const LogicalOperator &op) {
+struct InputConstraints {
+	struct Column {
+		idx_t slot;
+		vector<unique_ptr<Expression>> filters;
+	};
+	column_binding_map_t<Column> columns;
+	idx_t position = 0;
+};
+
+optional<bool> HasSparseJoinKey(const MemoBinding &binding, NativeRuleContext &context, const LogicalOperator &op,
+                                unordered_map<uintptr_t, InputConstraints> &inputs) {
 	if (op.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN ||
 	    context.memo.GetExpressionOrigin(binding.expression) ||
 	    context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION)) {
@@ -885,6 +895,7 @@ bool HasSparseJoinKey(const MemoBinding &binding, NativeRuleContext &context, co
 	    !key.GetLHS().GetReturnType().IsIntegral() || key.GetLHS().GetReturnType() != key.GetRHS().GetReturnType()) {
 		return false;
 	}
+	idx_t slots[2];
 	for (idx_t side = 0; side < 2; side++) {
 		auto &child = binding.children[side];
 		auto &scan = *op.children[side];
@@ -893,19 +904,34 @@ bool HasSparseJoinKey(const MemoBinding &binding, NativeRuleContext &context, co
 		    scan.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
 			return false;
 		}
+		auto &column = (side ? key.GetRHS() : key.GetLHS()).Cast<BoundColumnRefExpression>();
+		const auto &bindings = context.memo.GetOriginalOutputBindings(child.group);
+		const auto direct = column.Binding().column_index.GetIndex();
+		if (direct < bindings.size() && bindings[direct] == column.Binding()) {
+			slots[side] = direct;
+			continue;
+		}
+		// A projected scan can emit its key in a different output slot.
+		if (bindings.size() >= scan.Cast<LogicalGet>().GetColumnIds().size()) {
+			return false;
+		}
+		auto &slot = inputs[reinterpret_cast<uintptr_t>(&scan)].position;
+		while (slot < bindings.size() && bindings[slot] != column.Binding()) {
+			if (!context.budget.TryConsumeWork(SearchWork::GENERATE)) {
+				return nullopt;
+			}
+			slot++;
+		}
+		if (slot == bindings.size()) {
+			return false;
+		}
+		slots[side] = slot;
 	}
 	shared_ptr<const BaseStatistics> keys[2];
 	idx_t rows[2];
 	for (idx_t side = 0; side < 2; side++) {
-		auto group = binding.children[side].group;
-		auto &column = (side ? key.GetRHS() : key.GetLHS()).Cast<BoundColumnRefExpression>();
-		auto slot = column.Binding().column_index.GetIndex();
-		auto &bindings = context.memo.GetOriginalOutputBindings(group);
-		if (slot >= bindings.size() || bindings[slot] != column.Binding()) {
-			return false;
-		}
-		auto view = context.GetStatistics().GetGroupColumns(group);
-		keys[side] = view.GetColumn(slot).statistics;
+		auto view = context.GetStatistics().GetGroupColumns(binding.children[side].group);
+		keys[side] = view.GetColumn(slots[side]).statistics;
 		rows[side] = view.estimated_rows;
 		if (!keys[side] || keys[side]->CanHaveNull() || !NumericStats::HasMinMax(*keys[side])) {
 			return false;
@@ -1030,14 +1056,6 @@ struct RelationFilterGeneration {
 		}
 	};
 	FilterDemand demand;
-	struct InputConstraints {
-		struct Column {
-			idx_t slot;
-			vector<unique_ptr<Expression>> filters;
-		};
-		column_binding_map_t<Column> columns;
-		idx_t position = 0;
-	};
 	unordered_map<uintptr_t, InputConstraints> inputs;
 	enum class Phase : uint8_t { COPY, ROOT, INPUTS, COMPARE, CAPTURE, EMIT };
 	Phase phase = Phase::COPY;
@@ -1212,8 +1230,8 @@ struct RelationFilterGeneration {
 				}
 			}
 			auto &plan = fragment->GetPlan();
-			const bool derive_ranges = HasSparseJoinKey(binding, context, *plan);
-			if (derive_ranges && !Charge(context.budget)) {
+			const auto derive_ranges = HasSparseJoinKey(binding, context, *plan, inputs);
+			if (!derive_ranges || (*derive_ranges && !Charge(context.budget))) {
 				return;
 			}
 			paid = false;
@@ -1257,7 +1275,7 @@ struct RelationFilterGeneration {
 				    return false;
 			    });
 			// Use the scan statistics to prove the bounds independently of the cost estimate and compression.
-			if (derive_ranges && plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			if (*derive_ranges && plan->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				StatisticsPropagator stats(context.optimizer, plan, StatisticsPropagationMode::JOIN_FILTERS);
 				stats.PropagateStatistics(plan);
 			}
