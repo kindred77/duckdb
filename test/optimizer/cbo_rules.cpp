@@ -1255,6 +1255,48 @@ TEST_CASE("Resumed CSE stores one path link per visible node across nested roots
 	FAIL("CSE did not finish nested paths within the stage bound");
 }
 
+TEST_CASE("CBO resolves repeated CASE results without rescanning all sibling arms",
+          "[cbo][cbo_cse_analysis][cbo_cse_case_paths]") {
+	const bool operand = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto analyze = [&](idx_t width) {
+		CAPTURE(operand, width);
+		string sql = operand ? "SELECT CASE random()" : "SELECT CASE";
+		for (idx_t i = 0; i < width; i++) {
+			sql += string(operand ? " WHEN " : " WHEN i=") + to_string(i) + " THEN sign(i)";
+		}
+		Parser parser(*con.context);
+		parser.ParseQuery(sql + " ELSE sign(j) END, sign(i), sign(j) FROM (SELECT i,-i j FROM range(3) t(i)) s");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		auto &op = *planner.plan;
+		idx_t work = 0;
+		auto analysis =
+		    CommonSubExpressionOptimizer::Analyze(op, op.children.at(0)->GetColumnBindings(), 64, [&]() { work++; });
+		REQUIRE(analysis);
+		REQUIRE(analysis->expressions.size() == 2);
+		auto &then_expr = analysis->expressions[0];
+		auto &else_expr = analysis->expressions[1];
+		auto arms = OccurrencePaths(*analysis, then_expr);
+		REQUIRE(arms.size() == width + 1);
+		CHECK(arms.front() == vector<idx_t> {1});
+		CHECK(then_expr.conditional_occurrences.size() == width);
+		std::sort(arms.begin() + 1, arms.end());
+		for (idx_t i = 0; i < width; i++) {
+			CHECK(arms[i + 1] == vector<idx_t> {0, operand + 2 * i + 1});
+		}
+		CHECK(OccurrencePaths(*analysis, else_expr) == vector<vector<idx_t>> {{2}, {0, operand + 2 * width}});
+		CHECK(else_expr.conditional_occurrences == vector<idx_t> {1});
+		return work;
+	};
+	const auto narrow = analyze(32);
+	const auto wide = analyze(64);
+	CHECK(wide <= 2 * narrow);
+	con.Rollback();
+}
+
 TEST_CASE("Resumed CSE preserves conditional evaluation and late depth rejection",
           "[cbo][cbo_cse_analysis][cbo_cse_deep]") {
 	const bool over_depth = GENERATE(false, true);

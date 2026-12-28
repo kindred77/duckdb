@@ -91,15 +91,30 @@ static const Expression &CSERoot(const LogicalOperator &op, idx_t index) {
 	return index < groups ? *op.Cast<LogicalAggregate>().groups.at(index) : *op.expressions.at(index - groups);
 }
 
-//! Only use direct indexing when the vector is the complete ExpressionIterator child sequence.
-static optional_ptr<const vector<unique_ptr<Expression>>> IndexedCSEChildren(const Expression &expr) {
+//! Use the same child positions as ExpressionIterator.
+static optional_ptr<const Expression> IndexedCSEChild(const Expression &expr, idx_t slot) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION:
-		return expr.Cast<BoundFunctionExpression>().GetChildren();
+		return *expr.Cast<BoundFunctionExpression>().GetChildren().at(slot);
 	case ExpressionClass::BOUND_CONJUNCTION:
-		return expr.Cast<BoundConjunctionExpression>().GetChildren();
+		return *expr.Cast<BoundConjunctionExpression>().GetChildren().at(slot);
 	case ExpressionClass::BOUND_OPERATOR:
-		return expr.Cast<BoundOperatorExpression>().GetChildren();
+		return *expr.Cast<BoundOperatorExpression>().GetChildren().at(slot);
+	case ExpressionClass::BOUND_CASE: {
+		auto &branch = expr.Cast<BoundCaseExpression>();
+		if (branch.Operand()) {
+			if (!slot) {
+				return *branch.Operand();
+			}
+			slot--;
+		}
+		auto &checks = branch.CaseChecks();
+		if (slot == 2 * checks.size()) {
+			return branch.Else();
+		}
+		auto &check = checks.at(slot / 2);
+		return slot % 2 ? *check.then_expr : *check.when_expr;
+	}
 	default:
 		return nullptr;
 	}
@@ -141,8 +156,8 @@ struct CSEOperatorCounts {
 		const auto &path = lookup_path;
 		optional_ptr<const Expression> current = CSERoot(op, path.front());
 		for (idx_t level = 1; level < path.size(); level++) {
-			if (auto children = IndexedCSEChildren(*current)) {
-				current = *children->at(path[level]);
+			if (auto child = IndexedCSEChild(*current, path[level])) {
+				current = child;
 				continue;
 			}
 			idx_t index = 0;
@@ -600,7 +615,7 @@ bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx
 	});
 	if (visible) {
 		work.nodes = NumericCast<uint32_t>(next - index);
-		if (work.child_lookup_work > 1 && IndexedCSEChildren(expr)) {
+		if (work.child_lookup_work > 1 && IndexedCSEChild(expr, 0)) {
 			work.child_lookup_work = 1;
 		}
 		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
