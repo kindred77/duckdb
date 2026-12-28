@@ -1033,6 +1033,18 @@ TEST_CASE("CBO representative unary operators reuse only the canonical child pop
 	                    Catch::Contains("stale CBO statistics"));
 }
 
+static unique_ptr<LogicalGet> CompressibleStatisticsScan(const shared_ptr<idx_t> &calls, idx_t table) {
+	auto input = StatisticsScan(calls, true);
+	input->function.statistics = [](ClientContext &, const FunctionData *, column_t) {
+		auto stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
+		NumericStats::SetMin(stats, Value::INTEGER(1));
+		NumericStats::SetMax(stats, Value::INTEGER(10));
+		return make_uniq<BaseStatistics>(std::move(stats));
+	};
+	input->table_index = TableIndex(table);
+	return input;
+}
+
 TEST_CASE("CBO aggregate compression and range splits require grouping keys",
           "[cbo][cbo_statistics][cbo_compression_root]") {
 	const bool grouped = GENERATE(false, true);
@@ -1044,13 +1056,7 @@ TEST_CASE("CBO aggregate compression and range splits require grouping keys",
 	auto binder = Binder::CreateBinder(*con.context);
 	Optimizer optimizer(*binder, *con.context);
 	auto calls = make_shared_ptr<idx_t>(0);
-	auto input = StatisticsScan(calls, true);
-	input->function.statistics = [](ClientContext &, const FunctionData *, column_t) {
-		auto stats = NumericStats::CreateUnknown(LogicalType::INTEGER);
-		NumericStats::SetMin(stats, Value::INTEGER(1));
-		NumericStats::SetMax(stats, Value::INTEGER(10));
-		return make_uniq<BaseStatistics>(std::move(stats));
-	};
+	auto input = CompressibleStatisticsScan(calls, 1);
 	auto bound = BindStatisticsQuery(con, "SELECT count(*)");
 	optional_ptr<LogicalOperator> source = *bound;
 	while (source->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
@@ -1084,6 +1090,45 @@ TEST_CASE("CBO aggregate compression and range splits require grouping keys",
 	CHECK(*calls == (grouped ? 1 : 0));
 	CHECK(search.GetRuleTriggers().size() == (grouped ? 1 : 0));
 	CHECK(search.GetCandidateRecords().empty() == (partition || !grouped));
+	con.Rollback();
+}
+
+TEST_CASE("CBO skips MARK compression before reading statistics and retains filtering join alternatives",
+          "[cbo][cbo_statistics][cbo_compression_root]") {
+	const auto type = GENERATE(JoinType::MARK, JoinType::SEMI, JoinType::ANTI, JoinType::INNER);
+	CAPTURE(type);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	auto calls = make_shared_ptr<idx_t>(0);
+	auto join = make_uniq<LogicalComparisonJoin>(type);
+	if (type == JoinType::MARK) {
+		join->mark_index = TableIndex(3);
+	}
+	for (idx_t i = 1; i <= 2; i++) {
+		join->AddChild(CompressibleStatisticsScan(calls, i));
+	}
+	join->conditions.emplace_back(
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(1), ProjectionIndex(0))),
+	    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, ColumnBinding(TableIndex(2), ProjectionIndex(0))),
+	    ExpressionType::COMPARE_EQUAL);
+	join->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(join));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	RegisterNativeCompressionRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(*calls == 0);
+	for (idx_t rule = 0; rule < registry.GetRuleCount(); rule++) {
+		REQUIRE(search.ApplyRule(expression, RuleId(rule)) == NativeRuleResult::COMPLETED);
+	}
+	CHECK((*calls == 0) == (type == JoinType::MARK));
+	CHECK(search.GetRuleTriggers().empty() == (type == JoinType::MARK));
+	CHECK(search.GetCandidateRecords().empty() == (type == JoinType::MARK));
 	con.Rollback();
 }
 

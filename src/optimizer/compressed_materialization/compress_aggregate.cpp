@@ -23,8 +23,7 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 	}
 	auto &group_stats = aggregate.group_stats;
 
-	// No need to compress if there are no groups/stats
-	if (groups.empty() || group_stats.empty()) {
+	if (group_stats.empty()) {
 		return nullptr;
 	}
 	D_ASSERT(groups.size() == group_stats.size());

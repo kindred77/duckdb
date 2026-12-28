@@ -11,7 +11,6 @@
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/optimizer/column_binding_replacer.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
-#include "duckdb/optimizer/topn_optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -19,6 +18,7 @@
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 #include "duckdb/storage/statistics/geometry_stats.hpp"
 #include "duckdb/storage/statistics/variant_stats.hpp"
@@ -441,6 +441,18 @@ void CompressedMaterialization::UpdateBindingInfo(CompressedMaterializationInfo 
 	}
 }
 
+bool CompressedMaterialization::SupportsOperator(const LogicalOperator &op) {
+	switch (op.type) {
+	case LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY:
+		return !op.Cast<LogicalAggregate>().groups.empty();
+	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN:
+		// A MARK join produces a new boolean binding instead of forwarding its right input.
+		return op.Cast<LogicalComparisonJoin>().join_type != JoinType::MARK;
+	default:
+		return op.type == LogicalOperatorType::LOGICAL_ORDER_BY;
+	}
+}
+
 void CompressedMaterialization::Compress(unique_ptr<LogicalOperator> &op) {
 	Progress progress;
 	Resume(op, progress, {});
@@ -450,7 +462,7 @@ bool CompressedMaterialization::Resume(unique_ptr<LogicalOperator> &op, Progress
                                        const std::function<bool()> &consume) {
 	const auto type = op->type;
 	if (!progress.info) {
-		if (TopN::CanOptimize(*op)) {
+		if (!SupportsOperator(*op)) {
 			return true;
 		}
 		switch (type) {

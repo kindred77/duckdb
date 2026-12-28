@@ -103,11 +103,6 @@ bool CompressedMaterialization::TryCompressVariantComparisonJoinKey(JoinConditio
 unique_ptr<CompressedMaterializationInfo>
 CompressedMaterialization::PrepareComparisonJoin(unique_ptr<LogicalOperator> &op) {
 	auto &join = op->Cast<LogicalComparisonJoin>();
-	if (join.join_type == JoinType::MARK) {
-		// Tricky to get bindings right. RHS binding stays the same even though it changes type. Skip for now
-		return nullptr;
-	}
-
 	auto &left_child = *join.children[0];
 	auto &right_child = *join.children[1];
 
