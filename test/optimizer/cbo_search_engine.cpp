@@ -2654,6 +2654,8 @@ TEST_CASE("CBO root bounds do not hide a more expensive low-memory input from an
 TEST_CASE("CBO prices a current child improvement before its group finishes and still visits the full frontier",
           "[cbo][cbo_stage_sequence][cbo_child_progress]") {
 	const bool prune = GENERATE(false, true);
+	const bool improves = GENERATE(false, true);
+	CAPTURE(prune, improves);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
@@ -2666,11 +2668,11 @@ TEST_CASE("CBO prices a current child improvement before its group finishes and 
 		SearchBudget budget(*con.context, 10000);
 		NativeStatisticsProvider statistics(*con.context, memo, budget);
 		FrameworkProvider provider(memo);
-		provider.candidates = {FrameworkLeaf(scan, 1, 10), FrameworkLeaf(scan, 2, 1, true),
+		provider.candidates = {FrameworkLeaf(scan, 1, 10), FrameworkLeaf(scan, 2, improves ? 1 : 20, true),
 		                       FrameworkParent(expression, 3, {child}), FrameworkParent(expression, 4, {child})};
 		provider.SetLevel(1, OptimizationLevel::HIGH);
 		provider.SetLevel(2, OptimizationLevel::LOW);
-		SearchEngine engine(memo, statistics, budget, provider, prune);
+		SearchEngine engine(memo, statistics, budget, provider, prune, 100000, nullptr, true);
 		bool early = false;
 		for (;;) {
 			auto before = budget.GetConsumedWork();
@@ -2679,7 +2681,7 @@ TEST_CASE("CBO prices a current child improvement before its group finishes and 
 			REQUIRE(budget.GetConsumedWork() - before <= slice);
 			if (result.outcome == SearchOutcome::COMPLETED) {
 				REQUIRE(result.best);
-				CHECK(result.best->children.at(0)->implementation == ImplementationId(2));
+				CHECK(result.best->children.at(0)->implementation == ImplementationId(improves ? 2 : 1));
 				auto &parent = engine.GetOptimizationContext(result.best->context);
 				vector<pair<idx_t, idx_t>> prices;
 				for (auto &plan : parent.cost_contexts) {
@@ -2688,6 +2690,32 @@ TEST_CASE("CBO prices a current child improvement before its group finishes and 
 				std::sort(prices.begin(), prices.end());
 				const vector<pair<idx_t, idx_t>> expected {{3, 1}, {3, 2}, {4, 1}, {4, 2}};
 				CHECK(prices == expected);
+				if (slice > 1) {
+					// Price a live improvement in the same turn, then rotate between stable frontier entries.
+					bool prepared = false;
+					bool immediate = false;
+					bool deferred = false;
+					for (auto &event : engine.GetJobEvents()) {
+						if (event.key.type != SearchTaskType::OPTIMIZE_EXPRESSION ||
+						    event.key.object != result.best->context.index) {
+							continue;
+						}
+						if (event.type == SearchEventType::STARTED) {
+							prepared = false;
+						} else if (event.type == SearchEventType::STATE) {
+							auto phase = static_cast<ExpressionOptimizationState>(event.state);
+							if (phase == ExpressionOptimizationState::SELF_OPTIMIZED) {
+								immediate |= prepared;
+								deferred |= !prepared;
+							}
+							prepared = phase == ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED;
+						}
+					}
+					CHECK(immediate);
+					if (!improves) {
+						CHECK(deferred);
+					}
+				}
 				return make_pair(budget.GetConsumedWork(), early);
 			}
 			REQUIRE_FALSE(budget.IsExhausted());
@@ -6971,6 +6999,7 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 			candidate.pricing = cbo::MakeFixturePrice([&, i](const CostContext &context, SearchBudget &, bool) {
 				owner = context.context;
 				finalized++;
+				REQUIRE(finalized == i);
 				FinalizedCandidate result;
 				result.implementation = context.implementation;
 				static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
@@ -6985,7 +7014,7 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 		}
 		SearchEngine engine(memo, statistics, budget, provider, prune);
 		SearchResult result;
-		idx_t pending = 0;
+		vector<idx_t> pending(alternatives, 0);
 		for (idx_t step = 0; step < 10000; step++) {
 			const auto start = budget.GetConsumedWork();
 			result = engine.OptimizeStages(root, FrameworkRequest(), {{SearchStageId(9), nullopt, slice}});
@@ -6995,21 +7024,26 @@ TEST_CASE("CBO pricing resumes across selected child costs and the pruning front
 			}
 			REQUIRE(result.outcome ==
 			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
-			if (finalized == alternatives && engine.GetOptimizationContext(owner).cost_contexts.empty()) {
-				pending++;
+			if (slice == 1 && finalized) {
+				// Each candidate can start collecting child costs before the next one is finalized.
+				auto published = engine.GetOptimizationContext(owner).cost_contexts.size();
+				REQUIRE(published <= finalized);
+				for (idx_t i = published; i < finalized; i++) {
+					pending[i]++;
+				}
 			}
 		}
 		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
 		REQUIRE(result.best);
 		CHECK(result.best->implementation == ImplementationId(width + 1));
 		CHECK(finalized == alternatives);
-		if (slice == 1) {
-			CHECK(pending >= width);
-		}
 		const auto &context = engine.GetOptimizationContext(owner);
 		REQUIRE(context.cost_contexts.size() == alternatives);
 		CHECK(context.frontier.size() == alternatives - 1);
 		for (idx_t i = 0; i < alternatives; i++) {
+			if (slice == 1) {
+				CHECK(pending[i] >= width);
+			}
 			auto &record = *context.cost_contexts[i];
 			CHECK(record.implementation == ImplementationId(width + i + 1));
 			CHECK(record.cost.child_cost == double(width));

@@ -1723,7 +1723,11 @@ struct SearchEngine::State {
 					return NextCombination();
 				}
 				SetPhase(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
-				return SearchJobResult::YIELD;
+				// Propagate a live child improvement before rotating through completed frontiers.
+				if (choices.empty() || choices.back().position) {
+					return SearchJobResult::YIELD;
+				}
+				search.CheckStable();
 			}
 			if (phase == ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED) {
 				if (!priced) {
