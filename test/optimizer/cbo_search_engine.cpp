@@ -3005,6 +3005,68 @@ TEST_CASE("CBO correlated projection derives selected and baseline outer statist
 	con.Rollback();
 }
 
+TEST_CASE("CBO matches CTE plans and statistics by producer and validates duplicates in one pass",
+          "[cbo][cbo_input_contexts][cbo_cte_input_walk]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = {FrameworkLeaf(memo.GetRepresentativeExpressionId(root), 1, 2)};
+	provider.seeds = {1};
+	SearchEngine engine(memo, statistics, budget, provider);
+	auto producer = engine.CreateIncumbent(root, FrameworkRequest());
+	REQUIRE(producer);
+	REQUIRE(producer->statistics);
+	OptimizationInputs inputs;
+	for (idx_t id : {9, 3, 5}) {
+		inputs.cte_statistics.push_back({TableIndex(id), producer->statistics, producer->baseline_statistics});
+	}
+	for (idx_t id : {9, 3, 3}) {
+		inputs.cte_plans.push_back({TableIndex(id), producer});
+	}
+	auto bind = [&]() {
+		return engine.CreateIncumbent(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	};
+	auto first = bind();
+	REQUIRE(first);
+	auto &key = first->key->inputs;
+	REQUIRE(key.cte_statistics.size() == 3);
+	REQUIRE(key.cte_plans.size() == 2);
+	CHECK(key.cte_statistics[1].cte == TableIndex(5));
+	CHECK(key.cte_plans[0].cte == TableIndex(3));
+	CHECK(key.cte_plans[1].cte == TableIndex(9));
+
+	auto before = budget.GetMandatoryWorkCount();
+	REQUIRE(bind() == first);
+	const auto lookup = budget.GetMandatoryWorkCount() - before;
+	before = budget.GetMandatoryWorkCount();
+	producer->statistics->ValidateLayout(memo, budget);
+	const auto separate = producer->baseline_statistics && producer->baseline_statistics != producer->statistics;
+	if (separate) {
+		producer->baseline_statistics->ValidateLayout(memo, budget);
+	}
+	const auto layout = budget.GetMandatoryWorkCount() - before;
+	inputs.cte_statistics.push_back(inputs.cte_statistics.front());
+	before = budget.GetMandatoryWorkCount();
+	REQUIRE(bind() == first);
+	// One visit for the duplicate and one version check per snapshot.
+	CHECK(budget.GetMandatoryWorkCount() - before == lookup + layout + 2 + separate);
+
+	auto bind_invalid = [&]() {
+		SearchEngine isolated(memo, statistics, budget, provider);
+		return isolated.CreateIncumbent(root, FrameworkRequest(), {}, SearchStageId(0), inputs);
+	};
+	inputs.cte_plans[1].execution_policy = CTEExecutionPolicy::MATERIALIZE;
+	REQUIRE_THROWS_WITH(bind_invalid(), Catch::Contains("ambiguous producers"));
+	inputs.cte_plans[1].cte = TableIndex(7);
+	REQUIRE_THROWS_WITH(bind_invalid(), Catch::Contains("statistics pair"));
+	con.Rollback();
+}
+
 TEST_CASE("CBO input contexts reject foreign stale and ambiguous CTE snapshots", "[cbo][cbo_input_contexts]") {
 	DuckDB db(nullptr);
 	Connection con(db);

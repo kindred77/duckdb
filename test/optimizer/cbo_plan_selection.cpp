@@ -6085,16 +6085,21 @@ TEST_CASE("CBO CTE physical input contexts distinguish equal populations with di
 	auto batch = consumer->key->required;
 	batch.source_batch_index = true;
 	CHECK_FALSE(engine.Optimize(consumer->key->group, batch, {}, SearchStageId(0), missing).best);
+	auto check_invalid = [&](const OptimizationInputs &invalid, SearchStageId stage, const string &reason) {
+		SearchEngine isolated(memo, statistics, budget, provider);
+		REQUIRE_THROWS_WITH(isolated.Optimize(consumer->key->group, consumer->key->required, {}, stage, invalid),
+		                    Catch::Contains(reason));
+	};
 	auto invalid = inputs;
 	invalid.cte_plans[0].producer.reset();
-	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
+	check_invalid(invalid, SearchStageId(0), "current selected producer");
 	invalid = inputs;
 	invalid.cte_statistics.clear();
-	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
+	check_invalid(invalid, SearchStageId(0), "statistics pair");
 	invalid = inputs;
 	invalid.cte_plans.push_back(consumer->key->inputs.cte_plans[0]);
-	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(0), invalid));
-	REQUIRE_THROWS(engine.Optimize(consumer->key->group, consumer->key->required, {}, SearchStageId(1), inputs));
+	check_invalid(invalid, SearchStageId(0), "ambiguous producers");
+	check_invalid(inputs, SearchStageId(1), "current selected producer");
 	con.Rollback();
 }
 

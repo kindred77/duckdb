@@ -673,54 +673,54 @@ struct SearchEngine::State {
 			}
 			ValidateStatisticsPair(input.selected, input.baseline);
 		}
-		for (auto &input : inputs.cte_statistics) {
-			budget.RecordMandatoryWork();
+		auto normalize = [&](auto &entries, auto validate, const auto &conflict) {
+			std::sort(entries.begin(), entries.end(), [](const auto &a, const auto &b) { return a.cte < b.cte; });
+			idx_t count = 0;
+			for (idx_t i = 0; i < entries.size(); i++) {
+				budget.RecordMandatoryWork();
+				auto &entry = entries[i];
+				validate(entry);
+				if (count && entries[count - 1].cte == entry.cte) {
+					if (!(entries[count - 1] == entry)) {
+						throw InvalidInputException(conflict);
+					}
+					continue;
+				}
+				if (i != count) {
+					entries[count] = std::move(entry);
+				}
+				count++;
+			}
+			entries.resize(count);
+		};
+		auto validate_statistics = [&](const CTEStatisticsInput &input) {
 			if (!input.cte.IsValid()) {
 				throw InvalidInputException("CBO CTE statistics have an invalid producer identity");
 			}
 			ValidateStatisticsPair(input.selected, input.baseline);
-		}
-		std::sort(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
-		          [](const CTEStatisticsInput &left, const CTEStatisticsInput &right) { return left.cte < right.cte; });
-		vector<CTEStatisticsInput> ctes;
-		for (auto &input : inputs.cte_statistics) {
-			budget.RecordMandatoryWork();
-			if (!ctes.empty() && ctes.back().cte == input.cte) {
-				if (!(ctes.back() == input)) {
-					throw InvalidInputException("CBO CTE statistics have ambiguous producer inputs");
-				}
-			} else {
-				ctes.push_back(std::move(input));
-			}
-		}
-		inputs.cte_statistics = std::move(ctes);
-		std::sort(inputs.cte_plans.begin(), inputs.cte_plans.end(),
-		          [](const CTEPlanInput &left, const CTEPlanInput &right) { return left.cte < right.cte; });
-		vector<CTEPlanInput> plans;
-		for (auto &input : inputs.cte_plans) {
-			budget.RecordMandatoryWork();
+		};
+		normalize(inputs.cte_statistics, validate_statistics, "CBO CTE statistics have ambiguous producer inputs");
+
+		// Both inputs are ordered by producer, but a statistics entry need not have a selected plan.
+		auto population = inputs.cte_statistics.begin();
+		auto validate_plan = [&](const CTEPlanInput &input) {
 			auto &producer = input.producer;
 			if (!input.cte.IsValid() || !producer || !producer->id.IsValid() || !producer->IsExecutable() ||
 			    producer->key->stage != stage || producer->key->implementations != implementation_version ||
 			    !(producer->key->statistics == *statistics_version)) {
 				throw InvalidInputException("CBO CTE physical input requires a current selected producer");
 			}
-			auto population = std::find_if(inputs.cte_statistics.begin(), inputs.cte_statistics.end(),
-			                               [&](const CTEStatisticsInput &entry) { return entry.cte == input.cte; });
-			if (population == inputs.cte_statistics.end() ||
+			while (population != inputs.cte_statistics.end() && population->cte < input.cte) {
+				budget.RecordMandatoryWork();
+				++population;
+			}
+			if (population == inputs.cte_statistics.end() || population->cte != input.cte ||
 			    !SameStatisticsPair(population->selected, population->baseline, producer->statistics,
 			                        producer->baseline_statistics)) {
 				throw InvalidInputException("CBO CTE physical input changes its selected producer statistics pair");
 			}
-			if (!plans.empty() && plans.back().cte == input.cte) {
-				if (!(plans.back() == input)) {
-					throw InvalidInputException("CBO CTE physical inputs have ambiguous producers");
-				}
-			} else {
-				plans.push_back(std::move(input));
-			}
-		}
-		inputs.cte_plans = std::move(plans);
+		};
+		normalize(inputs.cte_plans, validate_plan, "CBO CTE physical inputs have ambiguous producers");
 		if (!inputs.outer_statistics.empty()) {
 			for (auto &column : memo.GetCorrelatedColumns(group)) {
 				budget.RecordMandatoryWork();
