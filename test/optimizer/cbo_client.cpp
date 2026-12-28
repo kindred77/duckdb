@@ -2263,17 +2263,17 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 TEST_CASE("CBO prices both join orientations after simplifying filtered outer aggregates", "[cbo][cbo_small_outer]") {
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE small_input AS SELECT i FROM range(1000) t(i)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i FROM range(10000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE small_input AS SELECT i, i%3 j FROM range(1000) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE large_input AS SELECT i, i%3 j FROM range(10000) t(i)"));
 	const auto bound = GENERATE(0, 5);
 	con.context->RunFunctionInTransaction([&]() {
 		auto check = [&](const string &table, const string &group, const string &predicate, bool inner,
-		                 bool distinct = false) {
-			CAPTURE(bound, table, group, predicate, distinct);
+		                 bool distinct = false, const string &condition = "a.i=b.i") {
+			CAPTURE(bound, table, group, predicate, distinct, condition);
 			Parser parser(*con.context);
 			const string argument = distinct ? "DISTINCT b.i" : "b.i";
-			parser.ParseQuery("SELECT count(" + argument + ") FROM small_input a LEFT JOIN " + table +
-			                  " b ON a.i=b.i WHERE " + predicate + " " + group);
+			parser.ParseQuery("SELECT count(" + argument + ") FROM small_input a LEFT JOIN " + table + " b ON " +
+			                  condition + " WHERE " + predicate + " " + group);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
@@ -2311,6 +2311,9 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 		check("large_input", "", predicate, bound > 0);
 		if (bound) {
 			check("small_input", "", predicate, true, true);
+			check("small_input", "", predicate, true, false, "a.i=b.i AND a.j=b.j");
+			check("large_input", "", predicate, true, true, "b.j=a.j AND b.i=a.i");
+			check("large_input", "GROUP BY a.i", predicate, false, false, "a.i=b.i AND a.j=b.j");
 			check("large_input", "", "coalesce(b.i, 0)<5", true, true);
 			check("large_input", "GROUP BY a.i", predicate, false, true);
 			check("large_input", "", "b.i<5 OR b.i IS NOT DISTINCT FROM NULL", true);

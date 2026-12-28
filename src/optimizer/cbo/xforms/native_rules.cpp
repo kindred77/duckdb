@@ -2474,15 +2474,17 @@ struct JoinLayoutCheck {
 				auto &join = op.Cast<LogicalComparisonJoin>();
 				const bool allowed = scalar ? join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT
 				                            : join.join_type == JoinType::INNER;
-				if (!allowed || join.HasProjectionMap() || join.HasArbitraryConditions() ||
-				    join.conditions.size() != 1 || !join.expressions.empty()) {
+				if (!allowed || join.HasProjectionMap() || !join.expressions.empty() ||
+				    (scalar ? join.conditions.empty() : join.conditions.size() != 1)) {
 					return false;
 				}
-				auto &key = join.conditions.front();
-				if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-				    key.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-				    key.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-					return false;
+				for (auto &key : join.conditions) {
+					context.budget.CheckInterrupt();
+					if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+					    !DomainExpression::DirectColumn(key.GetLHS()) ||
+					    !DomainExpression::DirectColumn(key.GetRHS())) {
+						return false;
+					}
 				}
 			}
 			pending.pop_back();

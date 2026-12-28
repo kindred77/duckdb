@@ -8624,13 +8624,14 @@ void RegisterAggregateOutputContextRules(NativeRuleRegistry &registry) {
 }
 } // namespace
 
-TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled passes",
+TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabled passes",
           "[cbo][cbo_native_rules][cbo_grouped_join_layout]") {
 	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"),
 	                               string("filter_pushdown"));
-	const auto filtered = GENERATE(false, true);
+	enum class Input : uint8_t { GROUPED, FILTERED, OUTER };
+	const auto input = GENERATE(Input::GROUPED, Input::FILTERED, Input::OUTER);
 	auto run = [&](idx_t allowance) {
-		CAPTURE(disabled, filtered, allowance);
+		CAPTURE(disabled, input, allowance);
 		DuckDB db(nullptr);
 		Connection con(db);
 		REQUIRE_NO_FAIL(con.Query("CREATE TABLE f AS SELECT i%5 k, i%3 j, i::DOUBLE v FROM range(30) t(i);"
@@ -8639,9 +8640,14 @@ TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
 		con.BeginTransaction();
 		Parser parser(*con.context);
-		parser.ParseQuery(
-		    filtered ? "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g"
-		             : "SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
+		if (input == Input::OUTER) {
+			parser.ParseQuery("SELECT count(v) FROM d LEFT JOIN f ON d.k=f.k AND d.g=f.j WHERE v IS NULL OR v<10");
+		} else if (input == Input::FILTERED) {
+			parser.ParseQuery(
+			    "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g");
+		} else {
+			parser.ParseQuery("SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
+		}
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		planner.plan->ResolveOperatorTypes();
@@ -8687,13 +8693,18 @@ TEST_CASE("CBO grouped join layouts retain scan occurrences and respect disabled
 			REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
 			auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
 			REQUIRE_NO_FAIL(*result);
-			REQUIRE(result->RowCount() == 2);
-			for (idx_t row = 0; row < 2; row++) {
-				auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
-				if (filtered) {
-					CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
-				} else {
-					CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+			if (input == Input::OUTER) {
+				REQUIRE(result->RowCount() == 1);
+				CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(3));
+			} else {
+				REQUIRE(result->RowCount() == 2);
+				for (idx_t row = 0; row < 2; row++) {
+					auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
+					if (input == Input::FILTERED) {
+						CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
+					} else {
+						CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));
+					}
 				}
 			}
 		} else {
