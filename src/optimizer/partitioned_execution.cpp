@@ -322,13 +322,16 @@ static void PartitionedExecutionAddStatsNodes(const BaseStatistics &stats, const
 struct PartitionStatsProgress {
 	vector<vector<PartitionedExecutionStatsNode>> columns;
 	vector<PartitionedExecutionStatsNode> nodes;
-	idx_t partition = 0;
+	idx_t last_start = 0;
+	idx_t first_end = 1;
+	bool overlap = true;
 
 	void Collect(const LogicalOperator &op, vector<PartitionedExecutionColumn> &keys,
 	             const vector<PartitionStatistics> &stats, const std::function<void()> &checkpoint) {
 		while (columns.size() < keys.size() && columns.size() < PartitionedExecutionConfig::MAXIMUM_COLUMNS) {
 			auto it = keys.begin() + columns.size();
 			nodes.reserve(stats.size() * 2);
+			auto partition = nodes.size() / 2;
 			for (; partition < stats.size(); partition++) {
 				if (checkpoint) {
 					checkpoint();
@@ -342,14 +345,30 @@ struct PartitionStatsProgress {
 					break;
 				}
 				PartitionedExecutionAddStatsNodes(*column_stats, ps.count, nodes);
+				if (checkpoint && overlap && partition) {
+					if (nodes[last_start].val < nodes[2 * partition].val) {
+						last_start = 2 * partition;
+					}
+					if (nodes[2 * partition + 1].val < nodes[first_end].val) {
+						first_end = 2 * partition + 1;
+					}
+					overlap = nodes[last_start].val <= nodes[first_end].val;
+				}
 			}
 			if (partition == stats.size()) {
-				columns.emplace_back(std::move(nodes));
+				// With every start before every end, Grow can only produce one range.
+				if (checkpoint && overlap) {
+					columns.emplace_back();
+				} else {
+					columns.emplace_back(std::move(nodes));
+				}
 			} else {
 				PartitionedExecutionHandleColumnRemoval(op.type, keys, it);
 			}
 			nodes.clear();
-			partition = 0;
+			last_start = 0;
+			first_end = 1;
+			overlap = true;
 		}
 		while (keys.size() > columns.size()) {
 			keys.pop_back();
@@ -362,8 +381,6 @@ struct PartitionStatsProgress {
 struct PartitionSortProgress {
 	idx_t next = 1;
 	bool separate = false;
-	idx_t last_start = 0;
-	idx_t first_end = 0;
 	vector<idx_t> ends;
 	idx_t run = 0;
 	idx_t left = 0;
@@ -390,21 +407,9 @@ struct PartitionSortProgress {
 		if (next < count) {
 			for (; next < count; next++) {
 				checkpoint();
-				if (separate) {
-					if (next < count / 2 && at(last_start).val < at(next).val) {
-						last_start = next;
-					} else if (next == count / 2 || (next > count / 2 && at(next).val < at(first_end).val)) {
-						first_end = next;
-					}
-				}
 				if (at(next) < at(next - 1)) {
 					ends.push_back(next);
 				}
-			}
-			// With every start before every end, Grow can only produce one range.
-			if (separate && at(last_start).val <= at(first_end).val) {
-				nodes.clear();
-				return;
 			}
 			if (ends.empty()) {
 				return;

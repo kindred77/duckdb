@@ -13,6 +13,7 @@
 #include "test_helpers.hpp"
 #include "test_exception_matcher.hpp"
 #include "duckdb/optimizer/partitioned_execution.hpp"
+#include "duckdb/storage/storage_info.hpp"
 #include "duckdb/optimizer/cbo/optimizer/cost_based_optimizer.hpp"
 #include "duckdb/optimizer/compressed_materialization.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
@@ -2206,12 +2207,15 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query(
 	    "SET threads=1; CREATE TABLE pt_keys AS SELECT i::INTEGER k, (i%10)::INTEGER v, (i//2000000)::INTEGER d,"
+	    " (i%10 + IF(i<5000000,0,9))::INTEGER touching, (i%10 + IF(i<5000000,0,10))::INTEGER separated,"
 	    " CASE WHEN i=0 THEN 4900000 ELSE i END AS j, "
 	    "CASE WHEN i=0 THEN 9000000 ELSE i END AS w, "
 	    "CASE WHEN i IN (0,2000000) THEN i+500000 ELSE i END AS u FROM range(10000000) t(i)"));
 	con.BeginTransaction();
+	const auto touching = "SELECT touching FROM pt_keys ORDER BY touching";
 	for (const string sql :
-	     {"SELECT d FROM pt_keys ORDER BY d", "SELECT u FROM pt_keys ORDER BY u", "SELECT w FROM pt_keys ORDER BY w",
+	     {touching, "SELECT separated FROM pt_keys ORDER BY separated", "SELECT d FROM pt_keys ORDER BY d",
+	      "SELECT u FROM pt_keys ORDER BY u", "SELECT w FROM pt_keys ORDER BY w",
 	      "SELECT j FROM pt_keys ORDER BY j DESC", "SELECT k FROM pt_keys ORDER BY k",
 	      "SELECT sum(k) OVER (PARTITION BY v,k) FROM pt_keys"}) {
 		CAPTURE(sql);
@@ -2226,7 +2230,7 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 			current = *current.get().children.at(0);
 		}
 		auto expected = partition.GetRangePartitions(current.get());
-		REQUIRE_FALSE(expected.boundaries.empty());
+		REQUIRE(expected.boundaries.empty() == (sql == touching));
 		if (sql == "SELECT w FROM pt_keys ORDER BY w") {
 			REQUIRE_FALSE(expected.overlaps.empty());
 			CHECK(expected.overlaps.front() > 0);
@@ -2245,7 +2249,8 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 		struct Stop {};
 		shared_ptr<PartitionedExecution::RangeProgress> progress;
 		optional<OrderPartitionInfo> result;
-		for (idx_t i = 0; i < 10000 && !result; i++) {
+		idx_t steps = 0;
+		for (; steps < 10000 && !result; steps++) {
 			bool paid = false;
 			try {
 				result = PartitionedExecution::GetRangePartitions(
@@ -2262,6 +2267,11 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 			}
 		}
 		REQUIRE(result);
+		if (sql == touching) {
+			// Fetch and collect each row group without a third pass over the endpoints.
+			const auto groups = (10000000 + DEFAULT_ROW_GROUP_SIZE - 1) / DEFAULT_ROW_GROUP_SIZE;
+			CHECK(steps < 3 * groups);
+		}
 		REQUIRE_FALSE(progress);
 		CHECK(result->key_index == expected.key_index);
 		CHECK(result->boundaries == expected.boundaries);
