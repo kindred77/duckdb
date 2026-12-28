@@ -1342,6 +1342,38 @@ TEST_CASE("CBO context identity includes complete request and planning environme
 	con.Rollback();
 }
 
+TEST_CASE("CBO compares a tied alternative to the current winner only once",
+          "[cbo][cbo_search_engine][cbo_frontier_tie]") {
+	const auto pruning = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	auto run = [&](bool ordered) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
+		auto source = memo.GetRepresentativeExpressionId(root);
+		SearchBudget budget(*con.context, 10000);
+		NativeStatisticsProvider statistics(*con.context, memo, budget);
+		FrameworkProvider provider(memo);
+		provider.candidates = {FrameworkLeaf(source, 1, 1), FrameworkLeaf(source, 2, 1, ordered)};
+		provider.SetLevel(1, OptimizationLevel::HIGH);
+		provider.SetLevel(2, OptimizationLevel::LOW);
+		SearchEngine engine(memo, statistics, budget, provider, pruning);
+		auto result = engine.Optimize(root, FrameworkRequest());
+		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		REQUIRE(result.best);
+		CHECK(result.best->implementation == ImplementationId(1));
+		auto &context = engine.GetOptimizationContext(result.best->context);
+		CHECK(context.cost_contexts.size() == 2);
+		CHECK(context.frontier.size() == (ordered ? 2 : 1));
+		return budget.GetConsumedWork(SearchWork::GENERATE) - engine.GetFrontierComparisonCount();
+	};
+	// Apart from peer lookup, eliminating the loser needs no second tie-break.
+	const auto distinct = run(true);
+	CHECK(run(false) <= distinct);
+	con.Rollback();
+}
+
 TEST_CASE("CBO optional frontier comparisons consume query work", "[cbo][cbo_search_engine]") {
 	DuckDB db(nullptr);
 	Connection con(db);

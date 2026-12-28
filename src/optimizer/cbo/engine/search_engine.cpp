@@ -1343,7 +1343,9 @@ struct SearchEngine::State {
 			bool remove = CanDominate(plan->cost, incumbent->cost);
 			// When both directions are feasible, a single tie-break decides which plan survives.
 			if (CanDominate(incumbent->cost, plan->cost)) {
-				if (incumbent->cost.total < plan->cost.total || !PreferPlan(plan, incumbent, progress)) {
+				// A surviving best already won this comparison before the peer lookup.
+				if (incumbent == context.best || incumbent->cost.total < plan->cost.total ||
+				    !PreferPlan(plan, incumbent, progress)) {
 					return;
 				}
 			} else if (remove && plan->cost.total == incumbent->cost.total) {
