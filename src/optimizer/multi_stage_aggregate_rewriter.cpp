@@ -701,8 +701,6 @@ bool MultiStageAggregateRewriter::ShouldRewrite(const BoundAggregateExpression &
 }
 
 struct MultiStageAggregateRewriter::Progress {
-	bool entered = false;
-	bool visited = false;
 	idx_t group = 0;
 	bool has_rewrite = false;
 	vector<bool> candidates;
@@ -741,16 +739,10 @@ bool MultiStageAggregateRewriter::RewriteFragment(unique_ptr<LogicalOperator> &o
 		if (op->children.size() != 1 || !op->children[0]->children.empty()) {
 			throw InternalException("Aggregate staging requires one frozen input");
 		}
+		Checkpoint();
 		progress = make_shared_ptr<Progress>();
 	}
-	if (!progress->entered) {
-		Checkpoint();
-		progress->entered = true;
-	}
-	if (!progress->visited) {
-		LogicalOperatorVisitor::VisitOperator(op);
-		progress->visited = true;
-	}
+	// The frozen input needs no traversal or parent binding replacements.
 	return TryRewrite(op, *progress, distinct_bindings);
 }
 
@@ -898,13 +890,13 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, op
 	auto &input_bindings = state.input_bindings;
 	auto &cte_index = state.cte_index;
 	if (needs_cte && !cte_index.IsValid()) {
-		op->children[0]->ResolveOperatorTypes();
-		input_types = op->children[0]->types;
-		input_names = AggregateRewriteHelper::GenerateColumnNames("__aggregate_input", input_types.size());
-		input_bindings = op->children[0]->GetColumnBindings();
 		cte_index = optimizer.binder.GenerateTableIndex();
-		op->children[0] =
+		auto producer =
 		    LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(op->children[0]));
+		input_types = producer->children[0]->types;
+		input_names = AggregateRewriteHelper::GenerateColumnNames("__aggregate_input", input_types.size());
+		input_bindings = producer->children[0]->GetColumnBindings();
+		op->children[0] = std::move(producer);
 	}
 
 	auto &branches = state.branches;
@@ -1005,28 +997,31 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, op
 		state.projection = optimizer.binder.GenerateTableIndex();
 	}
 	const auto final_projection_index = state.projection;
+	auto add_output = [&](TableIndex table, idx_t column, unique_ptr<Expression> expression) {
+		if (!progress) {
+			replacement_map[ColumnBinding(table, ProjectionIndex(column))] =
+			    ColumnBinding(final_projection_index, ProjectionIndex(projection_expressions.size()));
+		}
+		projection_expressions.push_back(std::move(expression));
+	};
 	for (idx_t group_idx = projection_expressions.size(); group_idx < aggr.groups.size(); group_idx++) {
 		Checkpoint();
-		projection_expressions.push_back(
+		add_output(
+		    aggr.group_index, group_idx,
 		    make_uniq<BoundColumnRefExpression>(aggr.groups[group_idx]->GetReturnType(),
 		                                        ColumnBinding(branches[0].table_index, ProjectionIndex(group_idx))));
-		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
-		    ColumnBinding(final_projection_index, ProjectionIndex(group_idx));
 	}
 	for (idx_t aggregate_idx = projection_expressions.size() - aggr.groups.size();
 	     aggregate_idx < aggr.expressions.size(); aggregate_idx++) {
 		Checkpoint();
-		projection_expressions.push_back(make_uniq<BoundColumnRefExpression>(
-		    aggr.expressions[aggregate_idx]->GetReturnType(), aggregate_bindings[aggregate_idx]));
-		replacement_map[ColumnBinding(aggr.aggregate_index, ProjectionIndex(aggregate_idx))] =
-		    ColumnBinding(final_projection_index, ProjectionIndex(aggr.groups.size() + aggregate_idx));
+		add_output(aggr.aggregate_index, aggregate_idx,
+		           make_uniq<BoundColumnRefExpression>(aggr.expressions[aggregate_idx]->GetReturnType(),
+		                                               aggregate_bindings[aggregate_idx]));
 	}
 	for (idx_t grouping_idx = projection_expressions.size() - aggr.groups.size() - aggr.expressions.size();
 	     grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
 		Checkpoint();
-		projection_expressions.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
-		replacement_map[ColumnBinding(aggr.groupings_index, ProjectionIndex(grouping_idx))] = ColumnBinding(
-		    final_projection_index, ProjectionIndex(aggr.groups.size() + aggr.expressions.size() + grouping_idx));
+		add_output(aggr.groupings_index, grouping_idx, make_uniq<BoundConstantExpression>(Value::BIGINT(0)));
 	}
 
 	unique_ptr<LogicalOperator> result =

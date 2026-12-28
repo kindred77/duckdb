@@ -5562,19 +5562,25 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	                                       "i<2),count(DISTINCT i%3),sum(i) FROM stage_input");
 	Optimizer optimizer(*input.binder, *con.context);
 	auto control = input.plan->Copy(*con.context);
+	struct FragmentRewriter final : MultiStageAggregateRewriter {
+		using MultiStageAggregateRewriter::MultiStageAggregateRewriter;
+		void VisitOperator(unique_ptr<LogicalOperator> &) override {
+			FAIL("Staging a fragment must not visit the frozen input");
+		}
+	};
 	idx_t work = 0;
-	MultiStageAggregateRewriter serial(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr,
-	                                   [&]() { work++; });
-	serial.VisitOperator(control);
-	REQUIRE(serial.WasChanged());
+	FragmentRewriter serial(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr, [&]() { work++; });
 	unordered_map<TableIndex, TableIndex> distinct_bindings;
 	shared_ptr<MultiStageAggregateRewriter::Progress> progress;
+	REQUIRE(serial.RewriteFragment(control, progress, distinct_bindings));
+	progress.reset();
+	control->ResolveOperatorTypes();
 	struct Yield {};
 	bool complete = false;
 	idx_t consumed = 0;
 	for (idx_t i = 0; i < work && !complete; i++) {
 		bool available = true;
-		MultiStageAggregateRewriter step(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr, [&]() {
+		FragmentRewriter step(optimizer, AggregateRewritePolicy::UNCONDITIONAL, true, nullptr, [&]() {
 			if (!available) {
 				throw Yield();
 			}
@@ -5603,6 +5609,43 @@ TEST_CASE("DISTINCT staging preserves filtered branches at every generation chec
 	for (idx_t col = 0; col < expected.size(); col++) {
 		REQUIRE(actual->Collection().GetValue(col, 0).GetValue<int64_t>() == expected[col]);
 	}
+	con.Rollback();
+}
+
+TEST_CASE("Shared DISTINCT input preserves same-type columns used by filters and aggregate ordering",
+          "[cbo][cbo_native_rules][cbo_distinct_resume]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE l(k INTEGER, v INTEGER, pos INTEGER); "
+	                          "CREATE TABLE r(k INTEGER, v INTEGER, flag INTEGER); "
+	                          "INSERT INTO l VALUES (1,7,3),(2,8,1),(3,NULL,2),(4,7,4); "
+	                          "INSERT INTO r VALUES (1,20,1),(1,20,1),(2,30,0),(3,40,1),(4,NULL,NULL)"));
+	con.BeginTransaction();
+	auto input = BindAggregateContext(con, "SELECT count(DISTINCT l.v) FILTER (WHERE r.flag=1),"
+	                                       "sum(DISTINCT r.v),first(l.v ORDER BY l.pos) FROM l JOIN r USING(k)");
+	Optimizer optimizer(*input.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input.plan));
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 30000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.Explore(root) == SchedulerResult::COMPLETED);
+	REQUIRE_NO_FAIL(con.Query("SET enable_optimizer=false"));
+	bool found = false;
+	for (auto id : memo.GetLogicalGroupExpressions(root)) {
+		if (memo.GetOperatorSnapshot(id).GetOperator().type != LogicalOperatorType::LOGICAL_MATERIALIZED_CTE) {
+			continue;
+		}
+		found = true;
+		auto plan = memo.ExtractLogicalPlan(id, *input.binder, budget);
+		auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(plan)));
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(CHECK_COLUMN(result, 0, {1}));
+		REQUIRE(CHECK_COLUMN(result, 1, {90}));
+		REQUIRE(CHECK_COLUMN(result, 2, {8}));
+	}
+	REQUIRE(found);
 	con.Rollback();
 }
 
