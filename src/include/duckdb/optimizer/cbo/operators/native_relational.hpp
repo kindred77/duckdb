@@ -47,7 +47,7 @@ public:
 		return LOGICAL::TYPE == LogicalProjection::TYPE;
 	}
 	bool ReusesSeed() const override {
-		return LOGICAL::TYPE != LogicalGet::TYPE;
+		return true;
 	}
 	shared_ptr<const CostProgram> PrepareCost(const NativeScalarProperties &scalar) const override {
 		if constexpr (LOGICAL::TYPE == LogicalGet::TYPE) {

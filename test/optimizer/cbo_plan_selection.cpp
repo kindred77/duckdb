@@ -4193,7 +4193,8 @@ TEST_CASE("CBO prices ordinary, staged and lookup scans and binds only the froze
 				for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
 					if (candidate->IsExecutable()) {
 						const auto kind = provider.GetParameters(*candidate).implementation;
-						priced.insert(kind);
+						const auto inserted = priced.insert(kind).second;
+						CHECK(inserted);
 						const auto gets = kind == Scan::TABLE_SCAN          ? profile.ordinary
 						                  : kind == Scan::STAGED_TABLE_SCAN ? profile.staged
 						                                                    : profile.lookup;

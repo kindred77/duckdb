@@ -4465,7 +4465,7 @@ TEST_CASE("CBO reuses the prepared comparison join without suppressing other imp
 	con.Rollback();
 }
 
-TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates independently",
+TEST_CASE("CBO reuses ordinary scan, filter and projection seeds but prepares source-routed templates independently",
           "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
 	const bool routed = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
@@ -4491,7 +4491,8 @@ TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates
 	REQUIRE(result.best);
 	auto group = root;
 	auto selected = result.best;
-	for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER}) {
+	for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER,
+	                  LogicalOperatorType::LOGICAL_GET}) {
 		auto expression = memo.GetRepresentativeExpressionId(group);
 		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == type);
 		CAPTURE(type);
@@ -4508,6 +4509,10 @@ TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates
 				}
 			}
 			CHECK(prices == 1);
+		}
+		if (type == LogicalOperatorType::LOGICAL_GET) {
+			CHECK(selected->children.empty());
+			break;
 		}
 		selected = selected->children.at(0);
 		group = memo.GetChildGroups(expression).at(0);
