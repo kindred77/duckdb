@@ -734,9 +734,7 @@ static const CostContext &CTEConsumer(const CostContext &root, vector<reference<
 	return current.get();
 }
 
-static optional<double> CTEBuildThreshold(const CostContext &root, const Memo &memo, SearchBudget &budget,
-                                          vector<reference<const CostContext>> &pending) {
-	double savings = 0;
+static bool HasLargerCTEBuild(const Memo &memo, SearchBudget &budget, vector<reference<const CostContext>> &pending) {
 	while (!pending.empty()) {
 		auto &node = pending.back().get();
 		pending.pop_back();
@@ -763,18 +761,14 @@ static optional<double> CTEBuildThreshold(const CostContext &root, const Memo &m
 		    op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
 		    memo.GetOperatorSnapshot(node.children[1]->expression).GetOperator().type ==
 		        LogicalOperatorType::LOGICAL_GET) {
-			// Require the whole plan to save one pass over the excess build rows.
-			savings += (node.cost.build_rows - node.cost.probe_rows) / node.cost.threads;
+			return true;
 		}
 	}
-	if (savings >= root.cost.total || root.cost.total - savings >= root.cost.total) {
-		return nullopt;
-	}
-	return root.cost.total - savings;
+	return false;
 }
 
-static optional<double> DominantConditionalProducer(const CostContext &root, const Memo &memo, SearchBudget &budget,
-                                                    const vector<reference<const CostContext>> &producers) {
+static bool DominantConditionalProducer(const CostContext &root, const Memo &memo, SearchBudget &budget,
+                                        const vector<reference<const CostContext>> &producers) {
 	for (auto &producer : producers) {
 		reference<const CostContext> current = producer;
 		while (current.get().children.size() == 1) {
@@ -787,7 +781,7 @@ static optional<double> DominantConditionalProducer(const CostContext &root, con
 				continue;
 			}
 			if (child.input.operation != CostOperation::HASH_JOIN ||
-			    node.cost.total - node.cost.child_cost <= root.cost.total / 2 || child.cost.total <= 0) {
+			    node.cost.total - node.cost.child_cost <= root.cost.total / 2) {
 				break;
 			}
 			const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
@@ -795,17 +789,13 @@ static optional<double> DominantConditionalProducer(const CostContext &root, con
 				budget.RecordMandatoryWork();
 				const auto &args = expr->Cast<BoundAggregateExpression>().GetChildren();
 				if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-					// Require a saving at least as large as the entire join feeding this aggregate.
-					const auto target = root.cost.total - child.cost.total;
-					if (target >= 0 && target < root.cost.total) {
-						return target;
-					}
+					return true;
 				}
 			}
 			break;
 		}
 	}
-	return nullopt;
+	return false;
 }
 
 static bool DominantConsumerSort(const CostContext &root, const CostContext &consumer) {
@@ -1025,7 +1015,6 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	const bool filtered = filtered_aggregate_join && pushdown;
 	const bool range_split = ordered_scan == OrderedScanSearch::STAGED;
 	optional<OptimizerType> cte_option;
-	optional<double> threshold;
 	if (incumbent && !reuse && !expanding && !range_split && incumbent->input.operation == CostOperation::CTE) {
 		vector<reference<const CostContext>> producers;
 		auto &consumer = CTEConsumer(*incumbent, producers, budget);
@@ -1034,21 +1023,17 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 			cte_option = OptimizerType::TOP_N;
 		}
 		if (!cte_option && !distinct_split && !statistics.HasRecursiveCTE()) {
-			optional<double> conditional_target;
-			if (producers.size() >= 2 && !filtered && !multi_branch_distinct && partial && case_filter) {
-				conditional_target = DominantConditionalProducer(*incumbent, memo, budget, producers);
-			}
+			const bool conditional = producers.size() >= 2 && !filtered && !multi_branch_distinct && partial &&
+			                         case_filter && DominantConditionalProducer(*incumbent, memo, budget, producers);
 			if ((producers.size() >= 2 || grouped_graph) && build_side) {
 				if (producers.size() == 1) {
 					producers.emplace_back(consumer);
 				}
-				threshold = CTEBuildThreshold(*incumbent, memo, budget, producers);
-				if (threshold) {
+				if (HasLargerCTEBuild(memo, budget, producers)) {
 					cte_option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
 				}
 			}
-			if (!cte_option && conditional_target) {
-				threshold = conditional_target;
+			if (!cte_option && conditional) {
 				cte_option = OptimizerType::CASE_TO_FILTER_AGGREGATE;
 			}
 		}
@@ -1128,7 +1113,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 			}
 		}
 		stages[1] = {SearchStageId(1), std::move(early_rules),
-		             cte_option == OptimizerType::BUILD_SIDE_PROBE_SIDE ? remaining / 2 : remaining / 8, threshold};
+		             cte_option == OptimizerType::BUILD_SIDE_PROBE_SIDE ? remaining / 2 : remaining / 8};
 		const auto expansion_budget = reuse ? remaining / 2 : remaining / 8;
 		stages.push_back({SearchStageId(2), nullopt,
 		                  bounded_expansion ? MinValue<idx_t>(4096, expansion_budget) : expansion_budget});

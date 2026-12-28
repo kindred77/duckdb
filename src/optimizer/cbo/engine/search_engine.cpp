@@ -517,6 +517,8 @@ struct SearchEngine::State {
 	enum class Status : uint8_t { IDLE, RUNNING, FAILED };
 	Status status = Status::IDLE;
 	vector<SearchStageResult> stage_results;
+	// A stale price can motivate earlier progress, but cannot bound the new search.
+	optional<double> invalidated_cost;
 	unordered_map<idx_t, vector<bool>> frozen_stage_rules;
 	optional<StatisticsVersion> statistics_version;
 	idx_t implementation_version = 0;
@@ -1532,6 +1534,11 @@ struct SearchEngine::State {
 		return true;
 	}
 
+	bool NeedsIncumbentRecovery() const {
+		const auto &best = contexts[root_context.index]->best;
+		return invalidated_cost && (!best || best->cost.total > *invalidated_cost);
+	}
+
 	class ExpressionOptimizationJob final : public SearchJob {
 	public:
 		ExpressionOptimizationJob(State &search, OptimizationContextId context, SearchCandidate candidate,
@@ -1617,8 +1624,10 @@ struct SearchEngine::State {
 					}
 					if (child.state != OptimizationContextState::OPTIMIZED) {
 						// The other inputs are fixed. Keep the selected plan, never an iterator into a live frontier.
-						const bool last = depth + 1 == order.size() && !refinement;
-						if (last && choice.observing && child.best && child.best != child.seed_plan) {
+						// Early refinement can launch another input search. Reserve it for lost plans.
+						const bool observe = depth + 1 == order.size() &&
+						                     (!refinement || choice.observing || search.NeedsIncumbentRecovery());
+						if (choice.observing && child.best && child.best != child.seed_plan) {
 							if (!visited) {
 								visited = make_uniq<unordered_set<idx_t>>();
 							}
@@ -1628,10 +1637,10 @@ struct SearchEngine::State {
 							}
 						}
 						auto task = search.EnsureContextTask(choice.context);
-						if (!search.scheduler->AddDependency(GetTaskId(), task, last)) {
+						if (!search.scheduler->AddDependency(GetTaskId(), task, observe)) {
 							return SearchJobResult::YIELD;
 						}
-						choice.observing = last;
+						choice.observing = observe;
 						child_visit = false;
 						return SearchJobResult::YIELD;
 					}
@@ -2175,6 +2184,9 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	state->root_context = id;
 	if (!resume) {
 		state->optimization_started = false;
+		if (state->stage_results.empty()) {
+			state->invalidated_cost.reset();
+		}
 	}
 	if (resume || state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
 	    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
@@ -2242,7 +2254,10 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 				return plan && plan->IsExecutable() && plan->key->statistics == statistics_version &&
 				       plan->key->implementations == implementation_version;
 			};
-			if (!current(best)) {
+			if (best && !current(best)) {
+				if (!state->invalidated_cost || best->cost.total < *state->invalidated_cost) {
+					state->invalidated_cost = best->cost.total;
+				}
 				best.reset();
 			}
 			if (result.best) {

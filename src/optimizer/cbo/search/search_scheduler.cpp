@@ -396,6 +396,8 @@ void SearchScheduler::LinkDependency(SearchTaskId parent_id, SearchTaskId depend
 	if (!dependency.complete) {
 		dependency.waiters.push_back(parent_id);
 		parent.pending++;
+		// Progress from the first child cannot satisfy another dependency.
+		parent.observing = false;
 		parent.waiting = true;
 		RecordEvent(SearchEventType::WAITING, parent_id, dependency_id);
 	}

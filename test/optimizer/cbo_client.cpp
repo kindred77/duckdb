@@ -2038,11 +2038,13 @@ TEST_CASE("CBO prices grouped CTE producers before expanding consumer alternativ
 	});
 }
 
-TEST_CASE("CBO prices dominant conditional CTE producers against their join input", "[cbo][cbo_cte_case]") {
+TEST_CASE("CBO continues to price grouped inputs after rewriting a conditional CTE", "[cbo][cbo_cte_case]") {
 	const auto disabled = GENERATE(false, true);
+	const auto pruning = GENERATE(false, true);
 	const auto keep_keys = GENERATE(false, true);
 	const auto dominant = GENERATE(false, true);
-	CAPTURE(disabled, dominant, keep_keys);
+	const auto mixed = GENERATE(false, true);
+	CAPTURE(disabled, dominant, keep_keys, pruning, mixed);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, i%4 g FROM range(100) t(i); "
@@ -2053,30 +2055,49 @@ TEST_CASE("CBO prices dominant conditional CTE producers against their join inpu
 		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='column_lifetime'"));
 	}
 	const string other = dominant ? "100" : "50000000";
+	const string extra = mixed ? "sum(v) t, " : "";
 	const string sql = "WITH a AS MATERIALIZED (SELECT i%4 g, sum(i) s FROM range(" + other +
 	                   ") t(i) GROUP BY 1), "
-	                   "b AS MATERIALIZED (SELECT g, sum(CASE WHEN v>10 THEN 1 ELSE 0 END) n "
+	                   "b AS MATERIALIZED (SELECT g, " +
+	                   extra +
+	                   "sum(CASE WHEN v>10 THEN 1 ELSE 0 END) n "
 	                   "FROM f JOIN d ON k=i GROUP BY g) SELECT * FROM a JOIN b USING(g)";
 	con.context->RunFunctionInTransaction([&]() {
 		Parser parser(*con.context);
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
-		CostBasedOptimizer optimizer(*planner.binder, *con.context);
+		CostBasedOptimizerOptions options;
+		options.enable_pruning = pruning;
+		if (mixed) {
+			options.optional_work_limit = keep_keys ? 37500 : 51304;
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		auto plan = optimizer.Optimize(std::move(planner.plan));
 		const auto &info = optimizer.GetInfo();
-		CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == (dominant && !disabled));
+		CHECK(info.optional_work <= options.optional_work_limit);
+		CHECK(info.outcome != SearchOutcome::COST_THRESHOLD_WITH_PLAN);
 		if (dominant && !disabled) {
 			CHECK(info.selected_cost < info.incumbent_cost);
-			CHECK(info.stages.size() == 2);
+			for (const auto &stage : info.stages) {
+				if (stage.had_plan) {
+					CHECK(info.selected_cost <= stage.best_cost);
+				}
+			}
 			vector<reference<const PhysicalOperator>> pending {plan->Root()};
 			idx_t producers = 0;
 			while (!pending.empty()) {
 				auto &node = pending.back().get();
 				pending.pop_back();
 				if (node.type == PhysicalOperatorType::HASH_JOIN && node.children.size() == 2 &&
-				    node.children[0].get().type == PhysicalOperatorType::TABLE_SCAN) {
-					CHECK(node.types.size() == (keep_keys ? 4 : 2));
+				    (node.children[0].get().type == PhysicalOperatorType::TABLE_SCAN ||
+				     node.children[1].get().type == PhysicalOperatorType::TABLE_SCAN)) {
+					if (!mixed) {
+						CHECK(node.types.size() == (keep_keys ? 4 : 2));
+					}
+					auto partial = ClientPhysicalCount(node, PhysicalOperatorType::HASH_GROUP_BY) +
+					               ClientPhysicalCount(node, PhysicalOperatorType::PERFECT_HASH_GROUP_BY);
+					CHECK(partial == 1);
 					producers++;
 				}
 				for (auto &child : node.children) {
@@ -2088,8 +2109,10 @@ TEST_CASE("CBO prices dominant conditional CTE producers against their join inpu
 	});
 }
 
-TEST_CASE("CBO prices CTE hash builds before expanding CTE alternatives", "[cbo][cbo_cte_build]") {
+TEST_CASE("CBO keeps cheaper CTE hash builds through further exploration", "[cbo][cbo_cte_build]") {
 	const auto shape = GENERATE(0, 1, 2);
+	const auto pruning = GENERATE(false, true);
+	CAPTURE(shape, pruning);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
@@ -2109,13 +2132,15 @@ TEST_CASE("CBO prices CTE hash builds before expanding CTE alternatives", "[cbo]
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
+			options.enable_pruning = pruning;
 			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 			auto plan = optimizer.Optimize(std::move(planner.plan));
 			auto &info = optimizer.GetInfo();
 			CHECK(info.optional_work <= options.optional_work_limit);
-			CHECK((info.outcome == SearchOutcome::COST_THRESHOLD_WITH_PLAN) == !disabled);
+			CHECK(info.outcome != SearchOutcome::COST_THRESHOLD_WITH_PLAN);
 			if (!disabled) {
 				CHECK(info.selected_cost < info.incumbent_cost);
+				CHECK(info.selected_join_alternatives > 0);
 			}
 		});
 	}

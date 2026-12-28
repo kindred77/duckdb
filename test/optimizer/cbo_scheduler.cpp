@@ -170,6 +170,8 @@ TEST_CASE("CBO scheduler completes dependencies before their parent", "[cbo][cbo
 }
 
 TEST_CASE("CBO skips unobserved progress and honors later subscriptions", "[cbo][cbo_scheduler][cbo_late_observer]") {
+	const bool refine = GENERATE(false, true);
+	CAPTURE(refine);
 	DuckDB db(nullptr);
 	Connection con(db);
 	SearchBudget budget(*con.context, 100);
@@ -213,13 +215,19 @@ TEST_CASE("CBO skips unobserved progress and honors later subscriptions", "[cbo]
 		}
 		if (notifications > 1) {
 			updates++;
+			if (refine && updates == 1) {
+				auto other =
+				    ScheduleTaskForTest(scheduler, {SearchTaskType::REFINE_INPUT, 4, 0, 0}, [&]() { return finished; });
+				REQUIRE(scheduler.AddDependency(observer, other));
+				return false;
+			}
 		}
 		REQUIRE(scheduler.AddDependency(observer, child, true));
 		return false;
 	});
 	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 	CHECK(completed);
-	CHECK(updates == 2);
+	CHECK(updates == (refine ? 1 : 2));
 }
 
 TEST_CASE("CBO scheduler coalesces work and revisits new revisions", "[cbo][cbo_scheduler]") {
