@@ -2440,6 +2440,11 @@ public:
 					    auto result = finalize.Evaluate(owner, budget, initial);
 					    finalization_copies += copies - before;
 					    finalization_work += budget.GetMandatoryWorkCount() - before_work;
+					    auto first = budget.GetMandatoryWorkCount();
+					    auto repeated = finalize.Evaluate(owner, budget, initial);
+					    REQUIRE(repeated);
+					    CHECK(repeated->cost.operation == CostOperation::PASS_THROUGH);
+					    repeat_work += budget.GetMandatoryWorkCount() - first;
 					    finalizations++;
 					    return result;
 				    });
@@ -2451,6 +2456,7 @@ public:
 	idx_t finalizations = 0;
 	idx_t finalization_copies = 0;
 	idx_t finalization_work = 0;
+	idx_t repeat_work = 0;
 
 private:
 	GroupId target;
@@ -2493,6 +2499,7 @@ TEST_CASE("CBO selected projection layout does not copy child scalar state", "[c
 	REQUIRE(provider.finalizations > 0);
 	CHECK(provider.finalization_copies == 0);
 	CHECK(provider.finalization_work <= provider.finalizations * (2 * columns + 16));
+	CHECK(provider.repeat_work <= provider.finalizations * (columns + 16));
 	con.Rollback();
 }
 

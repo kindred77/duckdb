@@ -19,6 +19,32 @@ struct ProjectionCostInputs {
 	vector<idx_t> scans;
 	vector<idx_t> materializations;
 
+	struct InputIndex {
+		explicit InputIndex(GroupExpressionId expression) : expression(expression) {
+		}
+		GroupExpressionId expression;
+		column_binding_map_t<idx_t> slots;
+		vector<pair<idx_t, idx_t>> duplicates;
+	};
+
+	// Only the snapshot bindings are common to all child choices for this request.
+	const InputIndex &GetInputIndex(GroupExpressionId expression, const vector<ColumnBinding> &bindings,
+	                                NativeCandidateWork &work) const {
+		if (!index) {
+			index = make_uniq<InputIndex>(expression);
+		} else if (index->expression != expression) {
+			throw InternalException("Native projection input index belongs to another expression");
+		}
+		for (auto i = index->slots.size() + index->duplicates.size(); i < bindings.size(); i++) {
+			work.Step();
+			auto inserted = index->slots.emplace(bindings[i], i);
+			if (!inserted.second) {
+				index->duplicates.emplace_back(inserted.first->second, i);
+			}
+		}
+		return *index;
+	}
+
 	void AddExpression(const Expression &expression) {
 		column_references_only =
 		    column_references_only && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
@@ -33,6 +59,9 @@ struct ProjectionCostInputs {
 			integer_finalize = integer_finalize || properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY);
 		}
 	}
+
+private:
+	mutable unique_ptr<InputIndex> index;
 };
 
 struct ProjectionCostProgress {
@@ -277,14 +306,13 @@ struct LayoutReader {
 
 	struct ProjectionLayoutProgress {
 		unique_ptr<SelectedLayoutProgress> child;
-		column_binding_map_t<idx_t> slots;
-		idx_t binding = 0;
+		idx_t duplicate = 0;
 		idx_t column = 0;
 		optional<bool> omitted;
 	};
 
-	bool OmitsSelectedProjection(const CostContext &owner, NativeCandidateWork &work,
-	                             ProjectionLayoutProgress &cursor) {
+	bool OmitsSelectedProjection(const CostContext &owner, const ProjectionCostInputs &inputs,
+	                             NativeCandidateWork &work, ProjectionLayoutProgress &cursor) {
 		if (cursor.omitted) {
 			return *cursor.omitted;
 		}
@@ -296,11 +324,11 @@ struct LayoutReader {
 			return false;
 		}
 		auto &layout = GetSelectedChildLayout(owner, 0, work, 0, cursor.child);
-		auto &slots = cursor.slots;
-		for (auto &i = cursor.binding; i < bindings.size(); i++) {
+		const auto &index = inputs.GetInputIndex(owner.expression, bindings, work);
+		for (auto &i = cursor.duplicate; i < index.duplicates.size(); i++) {
 			work.Step();
-			auto inserted = slots.emplace(bindings[i], i);
-			if (!inserted.second && layout.GetPosition(inserted.first->second) != layout.GetPosition(i)) {
+			const auto &duplicate = index.duplicates[i];
+			if (layout.GetPosition(duplicate.first) != layout.GetPosition(duplicate.second)) {
 				throw InternalException("Ambiguous native projection input binding");
 			}
 		}
@@ -309,8 +337,9 @@ struct LayoutReader {
 		    [&](idx_t i) -> optional_ptr<const LogicalType> {
 			    work.Step();
 			    auto &reference = projection.expressions[i]->Cast<BoundColumnRefExpression>();
-			    auto found = slots.find(reference.Binding());
-			    if (reference.Depth() || found == slots.end() || reference.GetReturnType() != types[found->second]) {
+			    auto found = index.slots.find(reference.Binding());
+			    if (reference.Depth() || found == index.slots.end() ||
+			        reference.GetReturnType() != types[found->second]) {
 				    throw InternalException("Invalid native projection input binding");
 			    }
 			    return layout.GetPosition(found->second) == i ? optional_ptr<const LogicalType>(types[found->second])
@@ -336,7 +365,7 @@ public:
 			}
 			if (projection->column_references_only) {
 				LayoutReader reader {inputs.memo, inputs.layouts};
-				if (reader.OmitsSelectedProjection(inputs.owner, inputs.work, layout)) {
+				if (reader.OmitsSelectedProjection(inputs.owner, *projection, inputs.work, layout)) {
 					cost.operation = CostOperation::PASS_THROUGH;
 					cost.extra_cpu_work = 0;
 					cost.projection_memory_bytes.reset();
