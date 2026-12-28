@@ -4232,10 +4232,12 @@ public:
 	                                      const SearchEnvironment &environment, SearchBudget &budget,
 	                                      optional_ptr<RequestCursor> cursor = nullptr) override {
 		prepared[memo.GetPhysicalExpression(physical).origin.index]++;
+		prepared_physical.insert(physical.index);
 		return PhysicalSearchSession::PrepareCandidate(physical, required, environment, budget, cursor);
 	}
 
 	unordered_map<idx_t, idx_t> prepared;
+	unordered_set<idx_t> prepared_physical;
 	unordered_map<idx_t, vector<idx_t>> seed_versions;
 
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
@@ -4253,6 +4255,47 @@ private:
 	bool exhaust;
 };
 } // namespace
+
+TEST_CASE("CBO reuses the prepared comparison join without suppressing other implementations",
+          "[cbo][cbo_implementation_jobs][cbo_comparison_seed]") {
+	const bool equality = GENERATE(false, true);
+	const bool routed = GENERATE(false, true);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(equality, routed, pruning);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	const string comparison = equality ? "=" : "<>";
+	parser.ParseQuery("SELECT * FROM range(32) a(i) JOIN range(7) b(j) ON i " + comparison + " j");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->children.at(0)->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	ImplementationEpochProvider provider(*con.context, memo, statistics, false);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	required.single_source = routed;
+	SearchEngine engine(memo, statistics, budget, provider, pruning);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(result.best);
+	auto &context = engine.GetOptimizationContext(result.best->context);
+	REQUIRE(context.seed_plan);
+	auto &seed = *context.seed_plan;
+	auto hash = equality && !routed;
+	CHECK(seed.input.operation == (hash ? CostOperation::HASH_JOIN : CostOperation::NESTED_LOOP_JOIN));
+	CHECK(provider.prepared_physical.count(seed.physical_expression.index) == (routed ? 1 : 0));
+	bool loop = false;
+	for (auto &cost : context.cost_contexts) {
+		loop |= cost->input.operation == CostOperation::NESTED_LOOP_JOIN && cost->optimization_request == 0;
+	}
+	CHECK(loop);
+	con.Rollback();
+}
 
 TEST_CASE("CBO reuses ordinary filter seeds but prepares source-routed templates independently",
           "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
