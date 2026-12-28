@@ -24,11 +24,7 @@ bool CompressionBindingIsLegal(const MemoBinding &binding, NativeRuleContext &co
 		const auto &snapshot = ctx.memo.GetOperatorSnapshot(expression);
 		return snapshot.IsLocalRewriteSafe([&]() { return ctx.budget.TryConsumeWork(SearchWork::GENERATE); });
 	};
-	const bool legal = check(context);
-	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-		*context.resume_legal = std::move(check);
-	}
-	return legal;
+	return CheckNativeBinding(context, std::move(check));
 }
 
 // A single outer encoder defines the representation for all branches, including NULL.

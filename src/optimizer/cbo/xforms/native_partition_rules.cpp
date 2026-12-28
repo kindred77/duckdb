@@ -192,11 +192,7 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 				return true;
 			};
 
-			const auto legal = check(context);
-			if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-				*context.resume_legal = std::move(check);
-			}
-			return legal;
+			return CheckNativeBinding(context, std::move(check));
 		};
 		rule.generate = NativeCandidatePlan::GeneratePartition;
 		registry.RegisterBuiltin(std::move(rule));

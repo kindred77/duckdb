@@ -130,11 +130,7 @@ bool AggregateMatchPreservesEvaluation(const MemoBinding &binding, NativeRuleCon
 		}
 		return true;
 	};
-	const bool legal = check(context);
-	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-		*context.resume_legal = std::move(check);
-	}
-	return legal;
+	return CheckNativeBinding(context, std::move(check));
 }
 
 struct AggregateProofProgress {
@@ -2522,12 +2518,7 @@ static bool CanGenerateJoinLayout(const MemoBinding &binding, NativeRuleContext 
 	if (scalar && context.OptimizerDisabled(OptimizerType::OUTER_JOIN_SIMPLIFICATION)) {
 		return false;
 	}
-	JoinLayoutCheck check {scalar, {binding}};
-	const bool legal = check(context);
-	if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-		*context.resume_legal = std::move(check);
-	}
-	return legal;
+	return CheckNativeBinding(context, JoinLayoutCheck {scalar, {binding}});
 }
 
 static bool MatchesPartialAggregate(const LogicalOperator &op, bool single_side) {

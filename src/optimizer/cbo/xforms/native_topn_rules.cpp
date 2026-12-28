@@ -118,11 +118,7 @@ bool CanBoundTopN(const MemoBinding &binding, NativeRuleContext &context) {
 				}
 				return true;
 			};
-			auto ready = pay(context);
-			if (context.resume_legal) {
-				*context.resume_legal = std::move(pay);
-			}
-			return ready;
+			return CheckNativeBinding(context, std::move(pay));
 		}
 		if (current.get().children.size() != 1 || snapshot.RequiresSeparateEvaluation()) {
 			return false;
@@ -407,11 +403,7 @@ void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 			}
 			return true;
 		};
-		const bool legal = check(context);
-		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-			*context.resume_legal = std::move(check);
-		}
-		return legal;
+		return CheckNativeBinding(context, std::move(check));
 	};
 	rule.generate = CreateFrozenFragmentGenerator(
 	    [](Optimizer &, unique_ptr<LogicalOperator> &plan) {

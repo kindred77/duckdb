@@ -576,12 +576,7 @@ NativeRuleDefinition CreateNativeJoinRule() {
 	};
 	rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
 		// The application owns the binding until this check and its generator dispatch finish.
-		JoinRegionCheck check {{binding}};
-		const bool legal = check(context);
-		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-			*context.resume_legal = std::move(check);
-		}
-		return legal;
+		return CheckNativeBinding(context, JoinRegionCheck {{binding}});
 	};
 	rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 		NativeJoinEnumeration::Generate(binding, context, emit);
@@ -660,11 +655,7 @@ static NativeRuleDefinition CreateDeliminatorRule() {
 			}
 			return has_scan;
 		};
-		const bool legal = check(context);
-		if (context.resume_legal && (legal || context.budget.IsExhausted())) {
-			*context.resume_legal = std::move(check);
-		}
-		return legal;
+		return CheckNativeBinding(context, std::move(check));
 	};
 	rule.generate = CreateFrozenFragmentGenerator(
 	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {

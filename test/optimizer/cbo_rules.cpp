@@ -3495,6 +3495,49 @@ TEST_CASE("CBO staged history survives interleaved normalization after its candi
 	CHECK(budget.GetConsumedWork(SearchWork::INSERT) == 1);
 }
 
+TEST_CASE("CBO retains native binding check state only when the check suspends",
+          "[cbo][cbo_exploration_jobs][cbo_binding_check]") {
+	const bool pause = GENERATE(false, true);
+	const bool allowed = GENERATE(false, true);
+	CAPTURE(pause, allowed);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	NativeRuleRegistry registry;
+	SearchBudget budget(*con.context, 100);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	NativeRuleContext context(optimizer, memo, budget, search);
+	NativeRuleContext::LegalityCheck resume;
+	context.resume_legal = resume;
+	auto state = make_shared_ptr<idx_t>(0);
+	{
+		SearchBudget::WorkScope stage(budget, pause ? 1 : 2, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		auto legal = CheckNativeBinding(context, [state, allowed](NativeRuleContext &ctx) {
+			while (*state < 2) {
+				if (!ctx.budget.TryConsumeWork(SearchWork::MATCH)) {
+					return false;
+				}
+				++*state;
+			}
+			return allowed;
+		});
+		CHECK(legal == (!pause && allowed));
+		CHECK(stage.IsSearchStopped() == pause);
+	}
+	CHECK(*state == (pause ? 1 : 2));
+	CHECK(state.use_count() == (pause ? 2 : 1));
+	if (pause || allowed) {
+		REQUIRE(resume);
+		CHECK(resume(context) == allowed);
+	} else {
+		CHECK_FALSE(resume);
+	}
+	CHECK(*state == 2);
+	CHECK(budget.GetConsumedWork(SearchWork::MATCH) == 2);
+}
+
 TEST_CASE("CBO rule publication resumes a multi-node candidate", "[cbo][cbo_exploration_jobs][cbo_rule_publish]") {
 	const bool late = GENERATE(false, true);
 	const auto change = GENERATE(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12);

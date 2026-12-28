@@ -85,7 +85,7 @@ struct FilterRegionCheck {
 	idx_t position = 0;
 	bool paid = false;
 
-	bool Run(NativeRuleContext &context) {
+	bool operator()(NativeRuleContext &context) {
 		while (!pending.empty()) {
 			if (!paid) {
 				if (!context.budget.TryConsumeWork(SearchWork::GENERATE) || ++nodes > 64) {
@@ -137,15 +137,7 @@ struct FilterRegionCheck {
 };
 
 bool IsRegionLegal(const MemoBinding &binding, NativeRuleContext &context, bool require_filter_rewrite = false) {
-	FilterRegionCheck check(binding, require_filter_rewrite);
-	auto result = check.Run(context);
-	if (context.resume_legal && (result || context.budget.IsExhausted())) {
-		auto saved = make_shared_ptr<FilterRegionCheck>(std::move(check));
-		*context.resume_legal = [saved](NativeRuleContext &ctx) {
-			return saved->Run(ctx);
-		};
-	}
-	return result;
+	return CheckNativeBinding(context, FilterRegionCheck(binding, require_filter_rewrite));
 }
 
 template <bool demand_left, bool runtime>

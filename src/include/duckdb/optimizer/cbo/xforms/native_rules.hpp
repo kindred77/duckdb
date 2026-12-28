@@ -4,6 +4,23 @@
 
 namespace duckdb {
 
+//! Only for checks whose result stays valid until the suspended binding is released.
+template <class CHECK>
+bool CheckNativeBinding(NativeRuleContext &context, CHECK check) {
+	const bool legal = check(context);
+	if (context.resume_legal) {
+		if (legal) {
+			// Dispatch can still yield after the last check.
+			*context.resume_legal = [](NativeRuleContext &) {
+				return true;
+			};
+		} else if (context.budget.IsExhausted()) {
+			*context.resume_legal = std::move(check);
+		}
+	}
+	return legal;
+}
+
 //! One synchronous rewrite between resumable copy and capture of frozen inputs.
 using FrozenFragmentRewrite = bool (*)(Optimizer &, unique_ptr<LogicalOperator> &);
 NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRewrite rewrite, idx_t maximum_nodes,
