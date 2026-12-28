@@ -2,6 +2,7 @@
 #include "duckdb/optimizer/cbo/search/physical_insertion.hpp"
 #include "duckdb/optimizer/cbo/xforms/rule_registry.hpp"
 #include "duckdb/optimizer/cbo/engine/search_engine.hpp"
+#include "duckdb/optimizer/cbo/operators/physical_operator.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/common/unordered_set.hpp"
 
@@ -903,8 +904,9 @@ struct MemoSearch::State {
 	private:
 		bool ScheduleChildren(GroupExpressionId source) {
 			const auto &children = search.memo.GetChildGroups(source);
-			// A leaf template has no child visit to account for the implementation walk.
-			if (source != expression && children.empty()) {
+			// Original input slots have already been implemented by the logical child pass.
+			if (source != expression &&
+			    (children.empty() || search.memo.GetPhysicalExpression(source).op->RequiresOriginalInputs())) {
 				return search.budget.TryConsumeWork(SearchWork::CONTEXT);
 			}
 			for (; child_cursor.next < children.size(); child_cursor.Advance()) {

@@ -4317,6 +4317,51 @@ private:
 };
 } // namespace
 
+TEST_CASE("CBO implementation walks a template once when its original input slots are guaranteed",
+          "[cbo][cbo_implementation_jobs][cbo_template_walk][cbo_original_inputs]") {
+	const bool original = GENERATE(true, false);
+	CAPTURE(original);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT * FROM range(32) a(i) JOIN range(7) b(j) ON i = j");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children.at(0)));
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession factory(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = factory.GetOutputColumns(root, budget);
+	FrameworkProvider provider(memo);
+	provider.candidates = factory.GetSeedCandidates(root, required, {}, budget);
+	REQUIRE(provider.candidates.size() == 1);
+	auto &candidate = provider.candidates.front();
+	REQUIRE(candidate.children.size() == 2);
+	REQUIRE(candidate.op->RequiresOriginalInputs());
+	if (!original) {
+		candidate.op = make_shared_ptr<TestPhysicalOperator>(candidate.physical_operator);
+		std::swap(candidate.children[0], candidate.children[1]);
+	}
+	idx_t before = 0;
+	provider.on_templates = [&]() {
+		before = budget.GetConsumedWork(SearchWork::CONTEXT);
+	};
+	MemoSearch jobs(memo, budget, nullptr, &provider);
+	jobs.Prepare();
+	SearchScheduler scheduler(budget);
+	jobs.ScheduleImplementation(scheduler, root);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(jobs.GetState(root) == MemoState::IMPLEMENTED);
+	auto physical = memo.NextImplementation(candidate.expression, {});
+	REQUIRE(physical);
+	CHECK(memo.GetChildGroups(*physical) == candidate.children);
+	CHECK(budget.GetConsumedWork(SearchWork::CONTEXT) - before == (original ? 1 : candidate.children.size()));
+	con.Rollback();
+}
+
 TEST_CASE("CBO reuses the prepared comparison join without suppressing other implementations",
           "[cbo][cbo_implementation_jobs][cbo_comparison_seed]") {
 	const bool equality = GENERATE(false, true);
