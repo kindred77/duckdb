@@ -3574,6 +3574,39 @@ static GroupId InsertImplementationUnion(Memo &memo, idx_t width) {
 	return root;
 }
 
+TEST_CASE("CBO exploration without a rule registry rechecks children after a Memo revision",
+          "[cbo][cbo_exploration_jobs][cbo_empty_exploration]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(source).at(0);
+	SearchBudget budget(*con.context, 10000);
+	MemoSearch jobs(memo, budget);
+	jobs.Prepare();
+	vector<SearchEvent> events;
+	SearchScheduler scheduler(budget, 10000, &events);
+	jobs.ScheduleExploration(scheduler, root);
+	bool waiting = false;
+	for (idx_t i = 0; i < 100 && !waiting; i++) {
+		SearchBudget::WorkScope stage(budget, 1, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::BUDGET_EXHAUSTED);
+		for (auto &event : events) {
+			waiting |= event.type == SearchEventType::YIELDED && event.key.type == SearchTaskType::EXPLORE_EXPRESSION &&
+			           event.key.object == source.index;
+		}
+	}
+	REQUIRE(waiting);
+	REQUIRE(jobs.GetState(child) < MemoState::EXPLORED);
+	auto version = memo.GetVersion();
+	memo.InsertLogicalPlan(FrameworkProjection(3, 99));
+	REQUIRE(memo.GetVersion() != version);
+	REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+	CHECK(jobs.GetState(child) == MemoState::EXPLORED);
+	CHECK(jobs.GetState(root) == MemoState::EXPLORED);
+}
+
 TEST_CASE("CBO implementation revalidates partially scheduled dependencies after a Memo revision",
           "[cbo][cbo_implementation_jobs][cbo_impl_revision]") {
 	enum class Change { MEMBER, UNRELATED, MERGE };
@@ -5991,7 +6024,19 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 	bool early_transform = false;
 	bool late_transform = false;
 	bool early_implementation = false;
+	unordered_set<idx_t> resumed;
+	bool completed_after_wait = false;
 	for (auto &event : engine.GetJobEvents()) {
+		// With no active rules, a parent can finish exploration as soon as its children are ready.
+		if ((event.stage == 10 || disabled) && event.key.type == SearchTaskType::EXPLORE_EXPRESSION) {
+			if (event.type == SearchEventType::RESUMED) {
+				resumed.insert(event.task.index);
+			} else if (event.type == SearchEventType::YIELDED) {
+				CHECK_FALSE(resumed.count(event.task.index));
+			} else if (event.type == SearchEventType::COMPLETED) {
+				completed_after_wait |= resumed.erase(event.task.index) != 0;
+			}
+		}
 		if (event.type != SearchEventType::CREATED) {
 			continue;
 		}
@@ -6000,6 +6045,8 @@ TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retain
 		early_implementation |= event.stage == 10 && event.key.type == SearchTaskType::IMPLEMENT_EXPRESSION;
 	}
 	CHECK_FALSE(early_transform);
+	CHECK(completed_after_wait);
+	CHECK(resumed.empty());
 	CHECK(late_transform == !disabled);
 	CHECK(early_implementation);
 	CHECK(rules.GetCandidateRecords().empty() == disabled);

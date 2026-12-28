@@ -459,7 +459,7 @@ struct MemoSearch::State {
 				phase = Phase::TRANSFORMS;
 				return SearchJobResult::YIELD;
 			}
-			if (phase == Phase::TRANSFORMS) {
+			if (phase == Phase::TRANSFORMS && search.has_exploration_rules) {
 				// Rule applications belong to the owner seen at dispatch, after the children have drained.
 				properties = search.memo.GetLogicalPropertiesVersion(search.memo.GetExpressionGroup(expression));
 				auto schedule = [&](RuleId rule) {
