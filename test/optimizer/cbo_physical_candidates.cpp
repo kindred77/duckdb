@@ -2492,7 +2492,7 @@ TEST_CASE("CBO selected projection layout does not copy child scalar state", "[c
 	CHECK(chosen->input.operation == CostOperation::PASS_THROUGH);
 	REQUIRE(provider.finalizations > 0);
 	CHECK(provider.finalization_copies == 0);
-	CHECK(provider.finalization_work <= provider.finalizations * (3 * columns + 16));
+	CHECK(provider.finalization_work <= provider.finalizations * (2 * columns + 16));
 	con.Rollback();
 }
 

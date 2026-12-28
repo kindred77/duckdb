@@ -98,7 +98,7 @@ struct LayoutReader {
 	const Memo &memo;
 	SelectedLayouts &layouts;
 	struct SelectedInputLayout {
-		const vector<idx_t> &positions;
+		optional_ptr<const vector<idx_t>> positions;
 		MemoSlotMapping mapping;
 
 		idx_t GetColumnCount() const {
@@ -109,7 +109,8 @@ struct LayoutReader {
 			if (slot >= GetColumnCount()) {
 				throw InternalException("Selected native input slot is outside its layout");
 			}
-			return positions.at(mapping.GetTarget(slot));
+			const auto target = mapping.GetTarget(slot);
+			return positions ? positions->at(target) : target;
 		}
 	};
 
@@ -151,22 +152,24 @@ struct LayoutReader {
 			progress->depth = depth + 1;
 		}
 		if (!progress->result) {
-			auto &layout = GetSelectedLayout(*progress, work);
+			auto positions = GetDerivedPositions(*progress, work);
 			auto group = memo.GetChildGroups(owner.expression)[child_index];
-			auto mapping =
-			    memo.GetSlotMapping(group, progress->owner->key->group, [&]() { work.Step(); }, progress->walk);
-			if (layout.size() != mapping.GetColumnCount()) {
+			// Declared outputs already use the expression's original coordinates.
+			auto target =
+			    positions ? progress->owner->key->group : memo.GetExpressionGroup(progress->owner->expression);
+			auto mapping = memo.GetSlotMapping(
+			    group, target, [&]() { work.Step(); }, progress->walk);
+			const auto count = positions ? positions->size() : memo.GetOriginalOutputBindings(target).size();
+			if (count != mapping.GetColumnCount()) {
 				throw InternalException("Selected native child layout arity changed");
 			}
-			progress->result.emplace(SelectedInputLayout {layout, std::move(mapping)});
+			progress->result.emplace(SelectedInputLayout {positions, std::move(mapping)});
 		}
 		return *progress->result;
 	}
 
-	void MapSelectedOutputPositions(const CostContext &owner, vector<idx_t> &positions, NativeCandidateWork &work,
-	                                SelectedLayoutProgress &cursor) {
-		const auto &definition = memo.GetPhysicalExpression(owner.physical_expression).op;
-		const auto output = definition->Layout();
+	void MapSelectedOutputPositions(const CostContext &owner, const OutputLayout &output, vector<idx_t> &positions,
+	                                NativeCandidateWork &work, SelectedLayoutProgress &cursor) {
 		switch (output.kind) {
 		case OutputLayout::Kind::PREFIX:
 		case OutputLayout::Kind::CONCATENATE: {
@@ -226,10 +229,10 @@ struct LayoutReader {
 			break;
 		}
 		case OutputLayout::Kind::DECLARED:
-			break;
+			throw InternalException("Declared output positions do not depend on selected children");
 		}
 	}
-	const vector<idx_t> &GetSelectedLayout(SelectedLayoutProgress &cursor, NativeCandidateWork &work) {
+	optional_ptr<const vector<idx_t>> GetDerivedPositions(SelectedLayoutProgress &cursor, NativeCandidateWork &work) {
 		auto &owner = cursor.owner;
 		while (!cursor.entered) {
 			work.Step();
@@ -247,6 +250,10 @@ struct LayoutReader {
 			owner = owner->children[0];
 			cursor.depth++;
 		}
+		const auto output = memo.GetPhysicalExpression(owner->physical_expression).op->Layout();
+		if (output.kind == OutputLayout::Kind::DECLARED) {
+			return nullptr;
+		}
 		auto found = layouts.values.find(*owner);
 		if (found != layouts.values.end()) {
 			return found->second->positions;
@@ -263,7 +270,7 @@ struct LayoutReader {
 			work.Step();
 			positions.push_back(cursor.mapping->GetTarget(positions.size()));
 		}
-		MapSelectedOutputPositions(*owner, positions, work, cursor);
+		MapSelectedOutputPositions(*owner, output, positions, work, cursor);
 		auto inserted = layouts.values.emplace(*owner, std::move(cursor.pending));
 		return inserted.first->second->positions;
 	}
