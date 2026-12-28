@@ -704,6 +704,47 @@ TEST_CASE("CBO resumes empty join proofs without losing preserved rows", "[cbo][
 	con.Rollback();
 }
 
+TEST_CASE("CBO reuses completed join exchanges across search stages", "[cbo][cbo_join_rules][cbo_exchange_history]") {
+	const auto join = GENERATE(string("LEFT"), string("SEMI"), string("ANTI"), string("INNER"));
+	const auto sliced = GENERATE(false, true);
+	CAPTURE(join, sliced);
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	const string left = join == "INNER" ? "(SELECT k FROM cbo_ja GROUP BY k)" : "cbo_ja";
+	auto input = JoinRuleInput(planner, con, "SELECT a.k FROM " + left + " a " + join + " JOIN cbo_jb b ON a.k=b.k");
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	NativeRuleRegistry registry;
+	auto exchange = registry.RegisterRule(CreateJoinOrientationRule());
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto status = SchedulerResult::BUDGET_EXHAUSTED;
+	for (idx_t i = 0; i < 512 && status != SchedulerResult::COMPLETED; i++) {
+		SearchBudget::WorkScope scope(budget, sliced ? 1 : 10000, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		status = search.Explore(root);
+	}
+	REQUIRE(status == SchedulerResult::COMPLETED);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	auto triggers = search.GetRuleTriggers().size();
+	search.GetMemoSearch().Prepare(1);
+	REQUIRE(search.ApplyRule(source, exchange) == NativeRuleResult::COMPLETED);
+	CHECK(search.GetRuleTriggers().size() == triggers);
+	REQUIRE(search.GetCandidateRecords().size() == 1);
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == 2);
+	auto other = search.GetCandidateRecords().front().insertion.expression;
+	auto &children = memo.GetChildGroups(source);
+	auto &flipped = memo.GetChildGroups(other);
+	REQUIRE(flipped.size() == 2);
+	CHECK(flipped[0] == children[1]);
+	CHECK(flipped[1] == children[0]);
+	con.Rollback();
+}
+
 TEST_CASE("CBO orients an inner join without crossing a derived input", "[cbo][cbo_join_rules][cbo_derived_build]") {
 	const bool disabled = GENERATE(false, true);
 	DuckDB db(nullptr);

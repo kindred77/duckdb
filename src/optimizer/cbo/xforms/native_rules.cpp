@@ -1736,6 +1736,7 @@ static bool HasOpaqueJoinInput(const Memo &memo, GroupExpressionId expression, b
 NativeRuleDefinition CreateJoinOrientationRule() {
 	NativeRuleDefinition rule;
 	rule.name = "comparison_join_build_side";
+	rule.stage_independent = true;
 	rule.option = OptimizerType::BUILD_SIDE_PROBE_SIDE;
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	auto input = MemoPattern::CreateGroupPattern();
