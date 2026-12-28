@@ -44,7 +44,7 @@ private:
 	bool FindInputFilter(GroupId group, const Expression &filter, bool hint);
 	optional<bool> ResumeInputFilter(FilterSearch &search, const Expression &filter);
 	optional<bool> BuildRewriteSafety(SafetyBuild &build);
-	bool Collect(GuaranteeBuild &build);
+	bool Collect(GuaranteeBuild &build, const BoundColumnRefExpression &root_column);
 
 private:
 	Optimizer &optimizer;

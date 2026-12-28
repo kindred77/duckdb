@@ -1,5 +1,5 @@
 #include "duckdb/common/types/hash.hpp"
-#include "duckdb/common/deque.hpp"
+#include "duckdb/common/list.hpp"
 #include "duckdb/optimizer/cbo/base/native_filter_properties.hpp"
 #include "duckdb/optimizer/cbo/xforms/native_rule_adapter.hpp"
 #include "duckdb/optimizer/filter_pushdown.hpp"
@@ -105,14 +105,22 @@ struct NativeFilterProperties::GuaranteeBuild {
 		idx_t compared = 0;
 		Filters inferred;
 	};
+	explicit GuaranteeBuild(GroupId group) : root(group, nullptr) {
+	}
+
+	Frame root;
 	// Native callbacks borrow their parent's frame while collecting a new input.
-	deque<Frame> pending;
+	list<Frame> pending;
 	Memo::SlotMappingProgress mapping;
+
+	Frame &Current() {
+		return pending.empty() ? root : pending.back();
+	}
 
 	void FinishInput() {
 		auto filters = std::move(pending.back().inferred);
 		pending.pop_back();
-		pending.back().inputs.push_back(std::move(filters));
+		Current().inputs.push_back(std::move(filters));
 	}
 };
 
@@ -689,7 +697,7 @@ bool NativeFilterProperties::CollectGuaranteedFilters(GroupId group, const Bound
 	if (requests != guarantee_builds.end()) {
 		auto found = requests->second.find(column.Binding());
 		if (found != requests->second.end() &&
-		    SharedExpressionEquality {nullptr}(*found->second->pending.front().column, column)) {
+		    SharedExpressionEquality {nullptr}(*found->second->root.column, column)) {
 			saved = std::move(found->second);
 			requests->second.erase(found);
 			if (requests->second.empty()) {
@@ -697,49 +705,53 @@ bool NativeFilterProperties::CollectGuaranteedFilters(GroupId group, const Bound
 			}
 		}
 	}
-	if (!saved) {
-		saved = make_uniq<GuaranteeBuild>();
-		saved->pending.emplace_back(group, column.Copy());
-	} else {
+	GuaranteeBuild local(group);
+	auto &build = saved ? *saved : local;
+	if (saved) {
 		budget.CheckInterrupt();
 	}
 	auto suspend = [&]() {
+		if (!saved) {
+			// Only a suspended request outlives the caller's column.
+			local.root.column = column.Copy();
+			saved = make_uniq<GuaranteeBuild>(std::move(local));
+		}
 		guarantee_builds[group.index][column.Binding()] = std::move(saved);
 	};
 	try {
 		// Finish the interrupted input before re-entering the native collector on its parent.
 		while (true) {
-			if (!Collect(*saved)) {
+			if (!Collect(build, column)) {
 				if (budget.IsExhausted() && budget.HasLocalLimit()) {
 					suspend();
 				}
 				return false;
 			}
-			if (saved->pending.size() == 1) {
+			if (build.pending.empty()) {
 				break;
 			}
-			saved->FinishInput();
+			build.FinishInput();
 		}
 	} catch (const SearchBudget::WorkLimitReached &) {
 		suspend();
 		throw;
 	}
-	for (auto &filter : saved->pending.front().inferred) {
+	for (auto &filter : build.root.inferred) {
 		result.push_back(std::move(filter));
 	}
 	return true;
 }
 
-bool NativeFilterProperties::Collect(GuaranteeBuild &build) {
-	auto &frame = build.pending.back();
+bool NativeFilterProperties::Collect(GuaranteeBuild &build, const BoundColumnRefExpression &root_column) {
+	auto &frame = build.Current();
 	auto group = frame.group;
-	const auto &column = frame.column->Cast<BoundColumnRefExpression>();
+	const auto &column = frame.column ? frame.column->Cast<BoundColumnRefExpression>() : root_column;
 	auto step = [&]() {
 		return budget.TryConsumeWork(SearchWork::GENERATE);
 	};
 	if (!frame.slot.IsValid()) {
 		if (!frame.charged) {
-			if (!step() || build.pending.size() > memo.GetMaximumDepth()) {
+			if (!step() || build.pending.size() >= memo.GetMaximumDepth()) {
 				return false;
 			}
 			frame.charged = true;
@@ -821,7 +833,7 @@ bool NativeFilterProperties::Collect(GuaranteeBuild &build) {
 				    // Frozen operators issue input requests in the same order on retry.
 				    if (input_index == frame.inputs.size()) {
 					    build.pending.emplace_back(handle->GetChildGroup(child), input->Copy());
-					    if (!Collect(build)) {
+					    if (!Collect(build, root_column)) {
 						    complete = false;
 						    return;
 					    }

@@ -13007,6 +13007,16 @@ TEST_CASE("Memo logical property lifetime retains unrelated facts and refreshes 
 }
 
 namespace {
+struct FilterRequestColumn : public BoundColumnRefExpression {
+	explicit FilterRequestColumn(ColumnBinding binding) : BoundColumnRefExpression(LogicalType::INTEGER, binding) {
+	}
+	unique_ptr<Expression> Copy() const override {
+		copies++;
+		return BoundColumnRefExpression::Copy();
+	}
+	mutable idx_t copies = 0;
+};
+
 struct PropertyReadCopyObserver : public FunctionData {
 	explicit PropertyReadCopyObserver(idx_t &copies_p) : copies(copies_p) {
 	}
@@ -13076,7 +13086,9 @@ TEST_CASE("CBO guaranteed filters resume nested collection and deduplication wit
 		for (; pauses < 1024; pauses++) {
 			SearchBudget::WorkScope scope(budget, 1, mode);
 			try {
-				if (sliced.CollectGuaranteedFilters(root, key, filters)) {
+				// Each call owns its request only until it returns.
+				BoundColumnRefExpression request(LogicalType::INTEGER, key.Binding());
+				if (sliced.CollectGuaranteedFilters(root, request, filters)) {
 					break;
 				}
 				REQUIRE(scope.IsSearchStopped());
@@ -13097,6 +13109,13 @@ TEST_CASE("CBO guaranteed filters resume nested collection and deduplication wit
 			}
 		}
 		filters.resize(1);
+	}
+	FilterRequestColumn warm(key.Binding());
+	REQUIRE(continuous.CollectGuaranteedFilters(root, warm, filters));
+	CHECK(warm.copies == 0);
+	REQUIRE(filters.size() == expected.size() + 1);
+	for (idx_t i = 0; i < expected.size(); i++) {
+		CHECK(filters[i + 1]->Equals(*expected[i]));
 	}
 	con.Rollback();
 }
