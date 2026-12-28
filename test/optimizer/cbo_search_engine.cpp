@@ -2586,6 +2586,50 @@ SearchCandidate FrameworkParent(GroupExpressionId expression, idx_t id, vector<G
 }
 } // namespace
 
+TEST_CASE("CBO preserves admitted and cheaper deferred children with the same expression buffers",
+          "[cbo][cbo_search_engine][cbo_frontier_admission]") {
+	const bool prune = GENERATE(false, true);
+	const bool reverse = GENERATE(false, true);
+	const bool pressured = GENERATE(false, true);
+	CAPTURE(prune, reverse, pressured);
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(2, 42));
+	auto projection = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(projection)[0];
+	SearchBudget budget(*con.context, 10000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	FrameworkProvider provider(memo);
+	auto fast = FrameworkLeaf(memo.GetRepresentativeExpressionId(child), reverse ? 2 : 1, 1);
+	auto admitted = FrameworkLeaf(fast.expression, reverse ? 1 : 2, 10);
+	fast.cost.memory_check_deferred = true;
+	fast.cost.projection_memory_bytes = 16;
+	admitted.cost.projection_memory_bytes = 16;
+	auto parent = FrameworkParent(projection, 3, {child});
+	parent.cost.fixed_memory_bytes = pressured ? 85 : 84;
+	provider.candidates = {fast, admitted, parent};
+	provider.seeds = {1, 3};
+	SearchEnvironment environment;
+	environment.resources.memory_limit_bytes = 100;
+	SearchEngine engine(memo, statistics, budget, provider, prune);
+	auto first = engine.Optimize(child, FrameworkRequest(), environment);
+	REQUIRE(first.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(first.best);
+	REQUIRE(first.best->cost.memory_check_deferred);
+	REQUIRE_FALSE(first.best->cost.deferred_admission);
+	REQUIRE(first.best->implementation == admitted.implementation);
+	auto &frontier = engine.GetOptimizationContext(first.best->context).frontier;
+	CHECK(frontier.size() == 2);
+	auto second = engine.Optimize(root, FrameworkRequest(), environment);
+	REQUIRE(second.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(second.best);
+	CHECK(second.best->cost.deferred_admission == pressured);
+	CHECK(second.best->children.at(0)->implementation == (pressured ? fast.implementation : admitted.implementation));
+	con.Rollback();
+}
+
 TEST_CASE("CBO root bounds do not hide a more expensive low-memory input from another root",
           "[cbo][cbo_search_engine][cbo_root_bound]") {
 	class Provider final : public FrameworkProvider {

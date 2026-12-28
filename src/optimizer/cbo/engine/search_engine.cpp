@@ -1001,8 +1001,10 @@ struct SearchEngine::State {
 	}
 
 	static bool CanDominate(const CostEstimate &left, const CostEstimate &right) {
-		return left.total <= right.total && (!left.memory_check_deferred || right.memory_check_deferred) &&
-		       DominatesMemory(left, right) && (!left.memory_is_estimate || right.memory_is_estimate);
+		// A conditional buffer can fit even when both plans defer the memory check.
+		return left.total <= right.total && (!left.deferred_admission || right.deferred_admission) &&
+		       (!left.memory_check_deferred || right.memory_check_deferred) && DominatesMemory(left, right) &&
+		       (!left.memory_is_estimate || right.memory_is_estimate);
 	}
 
 	bool VisitFrontier(bool mandatory) {
