@@ -5877,18 +5877,26 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	auto root = memo.InsertLogicalPlan(RuleConstant(1, 1));
 	NativeRuleRegistry registry;
 	idx_t calls = 0;
+	idx_t matches = 0;
 	NativeRuleDefinition matching;
 	matching.name = "root_dispatch_projection";
+	matching.compatible = [&](optional<cbo::TransformId>) {
+		matches++;
+		return true;
+	};
 	matching.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	matching.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
 	                                                      {MemoPattern::CreateGroupPattern()});
 	matching.legal = [&](const MemoBinding &, NativeRuleContext &) {
+		if (!calls) {
+			CHECK(matches == 1);
+		}
 		calls++;
 		return false;
 	};
 	matching.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
 	};
-	registry.RegisterRule(std::move(matching));
+	auto rule = registry.RegisterRule(std::move(matching));
 	for (idx_t i = 0; i < 64; i++) {
 		NativeRuleDefinition other;
 		other.name = "root_dispatch_filter_" + to_string(i);
@@ -5945,6 +5953,12 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	jobs.ScheduleExploration(reenabled, fifth);
 	REQUIRE(reenabled.ExecuteTasks() == SchedulerResult::COMPLETED);
 	CHECK(calls == 4);
+	// A direct application has no dispatch match to reuse.
+	auto before = matches;
+	auto direct = memo.InsertLogicalPlan(RuleConstant(6, 6));
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(direct), rule) == NativeRuleResult::COMPLETED);
+	CHECK(matches == before + 1);
+	CHECK(calls == 5);
 }
 
 TEST_CASE("CBO dispatch keeps shared aggregate eligibility local to each join",

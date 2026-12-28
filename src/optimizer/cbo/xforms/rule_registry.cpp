@@ -1203,6 +1203,13 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (!rule.AllowsStage(stage) || !IsRuleEnabled(rule)) {
 		return NativeRuleResult::COMPLETED;
 	}
+	// MemoSearch supplies a continuation slot only after matching the immutable root.
+	if (!continuation && (!RuleMatchesShape(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                                        memo.GetChildGroups(expression).size(), rule_id) ||
+	                      !RootEligible(expression, rule_id))) {
+		budget.CheckInterrupt();
+		return NativeRuleResult::COMPLETED;
+	}
 	NativeRuleContext context(optimizer, memo, budget, *this);
 	if (rule.dependency == NativeRuleDependency::BINDING_FILTER_PROPERTIES) {
 		if (!filter_properties) {
@@ -1212,12 +1219,6 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	}
 	if (policy) {
 		context.policy = *policy;
-	}
-	if (!RuleMatchesShape(memo.GetOperatorSnapshot(expression).GetOperator().type,
-	                      memo.GetChildGroups(expression).size(), rule_id) ||
-	    !RootEligible(expression, rule_id)) {
-		budget.CheckInterrupt();
-		return NativeRuleResult::COMPLETED;
 	}
 	const bool promised =
 	    !rule.promise || InvokeNativeRuleCallback(memo, [&]() { return rule.promise(expression, context); });
