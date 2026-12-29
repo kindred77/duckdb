@@ -43,7 +43,7 @@ struct MemoSearch::State {
 	Version observed_memo_version {DConstants::INVALID_INDEX, DConstants::INVALID_INDEX};
 
 	bool CanReuseExploration() const {
-		return !budget.HasThrowingWorkLimit() && (has_exploration_rules || !budget.HasLocalLimit());
+		return !budget.HasThrowingWorkLimit() && has_exploration_rules;
 	}
 
 	void ValidateScope() {

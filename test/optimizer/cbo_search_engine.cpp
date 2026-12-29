@@ -3680,6 +3680,26 @@ static GroupId InsertImplementationUnion(Memo &memo, idx_t width) {
 	return root;
 }
 
+TEST_CASE("CBO empty exploration performs the same work with and without a local limit",
+          "[cbo][cbo_exploration_jobs][cbo_empty_exploration]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto run = [&](optional<idx_t> limit) {
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+		SearchBudget budget(*con.context, 10000);
+		MemoSearch jobs(memo, budget);
+		jobs.Prepare();
+		SearchScheduler scheduler(budget);
+		SearchBudget::WorkScope stage(budget, limit, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+		jobs.ScheduleExploration(scheduler, root);
+		REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
+		REQUIRE(jobs.GetState(root) == MemoState::EXPLORED);
+		return budget.GetConsumedWork();
+	};
+	CHECK(run(nullopt) == run(10000));
+}
+
 TEST_CASE("CBO exploration without a rule registry rechecks children after a Memo revision",
           "[cbo][cbo_exploration_jobs][cbo_empty_exploration]") {
 	DuckDB db(nullptr);
