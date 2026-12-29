@@ -1098,6 +1098,10 @@ struct RelationFilterGeneration {
 			if (!context.filter_properties->CollectGuaranteedFilters(*group, column, entry.filters)) {
 				return false;
 			}
+			// A projection/filter chain has one input. Retire its key only after a successful lookup.
+			if (!pull_up && !demand.all) {
+				demand.keys.erase(column.Binding());
+			}
 			input.position++;
 		}
 		if (pull_up) {

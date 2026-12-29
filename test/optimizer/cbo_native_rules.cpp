@@ -8831,11 +8831,12 @@ TEST_CASE("CBO pushdown without pullup only reads constraints required through p
 	}
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE demand AS SELECT " + columns + " FROM range(5) t(i)"));
 	con.BeginTransaction();
-	auto measure = [&](bool pull_up) {
+	auto measure = [&](bool pull_up, const string &key) {
+		CAPTURE(pull_up, key);
 		Parser parser(*con.context);
-		string sql = "SELECT * FROM (SELECT c63 AS last_key, * FROM (SELECT * FROM demand) a) b";
+		string sql = "SELECT * FROM (SELECT " + key + " AS filter_key, * FROM (SELECT * FROM demand) a) b";
 		if (filtered) {
-			sql += " WHERE last_key>=3";
+			sql += " WHERE filter_key>=3";
 		}
 		parser.ParseQuery(sql);
 		Planner planner(*con.context);
@@ -8870,10 +8871,15 @@ TEST_CASE("CBO pushdown without pullup only reads constraints required through p
 		}
 		return budget.GetConsumedWork(SearchWork::GENERATE);
 	};
-	auto full = measure(true);
-	auto restricted = measure(false);
+	auto full = measure(true, "c63");
+	auto restricted = measure(false, "c63");
 	CAPTURE(full, restricted, filtered);
 	CHECK(restricted + 63 * 2 <= full);
+	if (filtered) {
+		const auto early = measure(false, "least(k, c1)");
+		const auto late = measure(false, "least(k, c63)");
+		CHECK(early < late);
+	}
 	con.Rollback();
 }
 
