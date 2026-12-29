@@ -732,6 +732,10 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 
 } // namespace
 
+static bool CanRestrictAggregateInput(const Expression &expr) {
+	return !ExpressionBarrier::Required(expr) && !ExpressionBarrier::Contains(expr) && expr.IsConsistent();
+}
+
 static optional_ptr<const BoundColumnRefExpression> CommonScalarCountColumn(const LogicalOperator &op) {
 	auto &agg = op.Cast<LogicalAggregate>();
 	if (!agg.groups.empty() || !agg.grouping_sets.empty() || !agg.grouping_functions.empty()) {
@@ -742,8 +746,8 @@ static optional_ptr<const BoundColumnRefExpression> CommonScalarCountColumn(cons
 		auto &count = expr->Cast<BoundAggregateExpression>();
 		auto &args = count.GetChildren();
 		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    count.GetFilter() || count.GetOrderBys() || count.StateExportMode() != AggregateStateExportMode::NONE ||
-		    count.Function().GetName() != "count" ||
+		    (count.GetFilter() && !CanRestrictAggregateInput(*count.GetFilter())) || count.GetOrderBys() ||
+		    count.StateExportMode() != AggregateStateExportMode::NONE || count.Function().GetName() != "count" ||
 		    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
 			return nullptr;
 		}
@@ -767,7 +771,7 @@ static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOpe
 		return false;
 	}
 	for (auto &expr : filter.expressions) {
-		if (ExpressionBarrier::Required(*expr) || ExpressionBarrier::Contains(*expr) || !expr->IsConsistent()) {
+		if (!CanRestrictAggregateInput(*expr)) {
 			return false;
 		}
 	}

@@ -184,6 +184,24 @@ SELECT count(v), count(*) FROM paired_l LEFT JOIN paired_r USING(k,j) WHERE v IS
 ----
 2	6
 
+query III
+SELECT count(v), count(DISTINCT v) FILTER (WHERE r.j>1), count(v) FILTER (WHERE l.k=3)
+FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
+----
+2	1	0
+
+query II
+SELECT count(v) FILTER (WHERE r.j=l.j), count(DISTINCT v) FILTER (WHERE l.k=2)
+FROM paired_r r RIGHT JOIN paired_l l ON r.j=l.j AND r.k=l.k WHERE coalesce(v,7)=7
+----
+2	0
+
+statement error
+SELECT count(v) FILTER (WHERE CASE WHEN r.k IS NULL THEN error('unmatched row') ELSE true END)
+FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
+----
+unmatched row
+
 # Two matched NULLs and two unmatched rows also survive the filter.
 query II
 SELECT count(*), count(l.k) FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
@@ -207,3 +225,8 @@ query II
 SELECT count(DISTINCT v), count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
 ----
 0	0
+
+query I
+SELECT count(v) FILTER (WHERE l.k>0) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
+----
+0
