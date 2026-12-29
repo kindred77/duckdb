@@ -10,6 +10,23 @@ inline bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
 	       !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating();
 }
 
+// Clustered constant updates can combine a run at once instead of adding one row at a time.
+inline bool HasOrderSensitiveClusterUpdate(const LogicalAggregate &aggr, bool require_foldable) {
+	if (aggr.groups.empty()) {
+		return false;
+	}
+	for (auto &expr : aggr.expressions) {
+		auto &aggregate = expr->Cast<BoundAggregateExpression>();
+		if (!aggregate.GetFilter() && !aggregate.GetOrderBys() && !aggregate.IsDistinct() &&
+		    aggregate.Function().HasStateClusterUpdateCallback() && OrderSensitiveFloat(aggregate) &&
+		    aggregate.GetChildren().size() == 1 &&
+		    (!require_foldable || aggregate.GetChildren().front()->IsFoldable())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 inline bool HasCaseArgument(const BoundAggregateExpression &aggregate) {
 	auto &args = aggregate.GetChildren();
 	return args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE;

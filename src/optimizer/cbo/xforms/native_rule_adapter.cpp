@@ -65,23 +65,6 @@
 namespace duckdb {
 
 namespace {
-// Clustered constant updates can combine a run at once instead of adding one row at a time.
-bool HasOrderSensitiveClusterUpdate(const LogicalAggregate &aggr, bool require_foldable) {
-	if (aggr.groups.empty()) {
-		return false;
-	}
-	for (auto &expr : aggr.expressions) {
-		auto &aggregate = expr->Cast<BoundAggregateExpression>();
-		if (!aggregate.GetFilter() && !aggregate.GetOrderBys() && !aggregate.IsDistinct() &&
-		    aggregate.Function().HasStateClusterUpdateCallback() && OrderSensitiveFloat(aggregate) &&
-		    aggregate.GetChildren().size() == 1 &&
-		    (!require_foldable || aggregate.GetChildren().front()->IsFoldable())) {
-			return true;
-		}
-	}
-	return false;
-}
-
 bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	if (budget.GetRemainingWork() < nodes) {
 		return false;

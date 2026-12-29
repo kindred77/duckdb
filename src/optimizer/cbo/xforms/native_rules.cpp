@@ -1,4 +1,5 @@
 #include "conditional_aggregate.hpp"
+#include "duckdb/execution/base_aggregate_hashtable.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/optimizer/late_materialization.hpp"
@@ -806,6 +807,36 @@ struct NativeRuleFragment::Generation {
 
 	GroupExpressionId late_scan;
 
+	static bool CanClusterUpdates(const LogicalAggregate &aggregate) {
+		idx_t count = 0;
+		for (auto &expr : aggregate.expressions) {
+			auto &bound = expr->Cast<BoundAggregateExpression>();
+			count += !bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback();
+		}
+		return BaseAggregateHashTable::CanCluster(count);
+	}
+
+	bool RewriteConditional(const MemoBinding &binding, NativeRuleContext &context) {
+		auto &plan = fragment->GetPlan();
+		auto &aggregate = plan->Cast<LogicalAggregate>();
+		// Original inputs can defer CASE normalization. A later rewrite can expose a new CASE
+		// whose conversion to FILTER changes how a companion floating aggregate combines a run.
+		const bool sensitive =
+		    context.memo.GetExpressionOrigin(binding.expression) && HasOrderSensitiveClusterUpdate(aggregate, false);
+		const bool clustered = sensitive && CanClusterUpdates(aggregate);
+		AggregateFunctionRewriter rewrite(context.optimizer);
+		const bool preserve_distinct = !context.optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
+		if (!rewrite.RewriteCaseToFilter(plan, false, preserve_distinct)) {
+			return false;
+		}
+		// The rewriter updates the aggregate in place and may wrap it in a projection.
+		if (sensitive && clustered != CanClusterUpdates(aggregate)) {
+			return false;
+		}
+		plan->ResolveOperatorTypes();
+		return true;
+	}
+
 	bool RewriteLateFetch(const MemoBinding &binding, NativeRuleContext &context) {
 		auto &plan = fragment->GetPlan();
 		if (fragment->boundaries.size() != 1 || fragment->root_partition_estimate) {
@@ -1251,6 +1282,8 @@ struct NativeRuleFragment::Generation {
 				bool changed;
 				if (!operation) {
 					changed = rewrite(context.optimizer, fragment->GetPlan());
+				} else if (*operation == OptimizerType::CASE_TO_FILTER_AGGREGATE) {
+					changed = RewriteConditional(binding, context);
 				} else if (*operation == OptimizerType::LATE_MATERIALIZATION) {
 					changed = RewriteLateFetch(binding, context);
 				} else if (*operation == OptimizerType::JOIN_ORDER) {
@@ -2910,17 +2943,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	conditional.legal = [](const MemoBinding &, NativeRuleContext &) {
 		return true;
 	};
-	conditional.generate = CreateFrozenFragmentGenerator(
-	    [](Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
-		    AggregateFunctionRewriter rewrite(optimizer);
-		    const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
-		    if (!rewrite.RewriteCaseToFilter(plan, false, preserve_distinct)) {
-			    return false;
-		    }
-		    plan->ResolveOperatorTypes();
-		    return true;
-	    },
-	    64, 64);
+	conditional.generate = CreateFragmentGenerator(nullptr, 64, 64, conditional.option);
 	registry.RegisterBuiltin(std::move(conditional));
 
 	NativeRuleDefinition eager;
