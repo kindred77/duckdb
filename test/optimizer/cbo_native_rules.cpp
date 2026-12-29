@@ -3642,6 +3642,13 @@ TEST_CASE("CBO projection buffers follow physical sink boundaries",
 	REQUIRE(selected.best);
 	const auto &top = *selected.best;
 	const auto &middle = *top.children.at(0);
+	if (partitioned) {
+		REQUIRE(middle.input.aggregate_state_work);
+		const auto &updates = *middle.input.aggregate_state_work;
+		REQUIRE(updates.update_rows > 0);
+		CHECK(updates.integer_accumulation_rows == updates.update_rows);
+		CHECK(updates.state_pointer_writes == 0);
+	}
 	REQUIRE(middle.input.operation == operation);
 	const auto &bottom = blocked ? *middle.children.at(0) : middle;
 	REQUIRE(bottom.input.projection_memory_bytes);

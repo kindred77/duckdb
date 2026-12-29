@@ -957,8 +957,9 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		}
 		ValidateCostNumber(work.integer_accumulation_rows);
 		if (work.integer_accumulation_rows > work.update_rows ||
-		    (work.integer_accumulation_rows && input.operation != CostOperation::UNGROUPED_AGGREGATE)) {
-			throw InvalidInputException("Invalid ungrouped integer accumulation work");
+		    (work.integer_accumulation_rows && input.operation != CostOperation::UNGROUPED_AGGREGATE &&
+		     input.operation != CostOperation::PARTITIONED_AGGREGATE)) {
+			throw InvalidInputException("Invalid clustered integer accumulation work");
 		}
 		ValidateCostNumber(work.state_pointer_writes);
 		ValidateCostNumber(work.merge_key_work);

@@ -60,13 +60,12 @@ struct AggregateEstimator {
 	static void AddAggregateUpdates(CostAggregateStateWork &work, const BoundAggregateFunction &function, double rows,
 	                                CostOperation operation) {
 		work.update_rows = NativeCandidateAdd(work.update_rows, rows);
-		const bool ungrouped = operation == CostOperation::UNGROUPED_AGGREGATE;
-		if (!ungrouped && operation != CostOperation::PARTITIONED_AGGREGATE) {
+		if (operation != CostOperation::UNGROUPED_AGGREGATE && operation != CostOperation::PARTITIONED_AGGREGATE) {
 			return;
 		}
 		if (!function.HasStateClusterUpdateCallback()) {
 			work.state_pointer_writes = NativeCandidateAdd(work.state_pointer_writes, rows);
-		} else if (ungrouped && function.GetProperties().GetBooleanProperty(INTEGER_ACCUMULATION_PROPERTY)) {
+		} else if (function.GetProperties().GetBooleanProperty(INTEGER_ACCUMULATION_PROPERTY)) {
 			work.integer_accumulation_rows = NativeCandidateAdd(work.integer_accumulation_rows, rows);
 		}
 	}
