@@ -1,3 +1,4 @@
+#include "cbo_plan_fixture.hpp"
 #include <algorithm>
 #include "duckdb/common/unordered_set.hpp"
 #include "duckdb/planner/binder.hpp"
@@ -2529,96 +2530,100 @@ TEST_CASE("CBO reserves pricing for filtered outer joins under scalar aggregates
 	});
 }
 
-TEST_CASE("CBO prices multi-branch distinct before expanding branch inputs", "[cbo][cbo_distinct_pricing]") {
+TEST_CASE("CBO prices DISTINCT alternatives alongside scan, join and ordering choices", "[cbo][cbo_distinct_pricing]") {
+	const bool prune = GENERATE(false, true);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
-	string input;
-	SECTION("filtered scan") {
-		input = "fact a WHERE a.i < 500";
-	}
-	SECTION("binary join") {
-		input = "fact a JOIN fact b ON a.i=b.i";
-	}
-	con.context->RunFunctionInTransaction([&]() {
-		Parser parser(*con.context);
-		parser.ParseQuery("SELECT count(DISTINCT a.i),count(DISTINCT a.k) FROM " + input);
-		Planner planner(*con.context);
-		planner.CreatePlan(std::move(parser.statements[0]));
-		CostBasedOptimizerOptions options;
-		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
-		auto plan = optimizer.Optimize(std::move(planner.plan));
-		auto &info = optimizer.GetInfo();
-		REQUIRE(info.stages.size() == 4);
-		CHECK(info.stages[1].had_plan);
-		CHECK(info.stages.back().had_plan);
-		CHECK(info.aggregate_candidates > 0);
-		CHECK(info.optional_work <= options.optional_work_limit);
-	});
-}
-
-TEST_CASE("CBO stages filtered DISTINCT over two scans before general join exploration",
-          "[cbo][cbo_distinct_pricing]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
-	REQUIRE_NO_FAIL(con.Query("CREATE VIEW src AS SELECT * FROM fact"));
-	con.context->RunFunctionInTransaction([&]() {
-		auto first_rules = [&](const string &query) {
-			Parser parser(*con.context);
-			parser.ParseQuery(query);
-			Planner planner(*con.context);
-			planner.CreatePlan(std::move(parser.statements[0]));
-			CostBasedOptimizerOptions options;
-			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
-			auto plan = optimizer.Optimize(std::move(planner.plan));
-			auto &info = optimizer.GetInfo();
-			REQUIRE(info.stages.size() == 4);
-			REQUIRE(info.stages.back().had_plan);
-			CHECK(info.optional_work <= options.optional_work_limit);
-			return info.stages[1].exploration_rules;
-		};
-		string mixed = "SELECT count(DISTINCT a.k),sum(a.i) FROM src a JOIN src b ON a.i=b.i ";
-		auto binary = first_rules(mixed + "WHERE b.i<500");
-		auto multi = first_rules(mixed + "JOIN src c ON c.i=b.i WHERE b.i<500");
-		CHECK(binary != multi);
-		auto mark = first_rules("SELECT count(DISTINCT k) FROM src WHERE i<500 AND i IN "
-		                        "(SELECT i FROM src WHERE k=2)");
-		CHECK(binary == mark);
-	});
-}
-
-TEST_CASE("CBO prices ordered DISTINCT and its layouts before general scan rewrites", "[cbo][cbo_distinct_pricing]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
-	auto first_rules = [&](const string &sql) {
-		Parser parser(*con.context);
-		parser.ParseQuery(sql);
-		Planner planner(*con.context);
-		planner.CreatePlan(std::move(parser.statements[0]));
-		CostBasedOptimizerOptions options;
-		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
-		auto plan = optimizer.Optimize(std::move(planner.plan));
-		const auto &info = optimizer.GetInfo();
-		REQUIRE(info.stages.size() == 4);
-		REQUIRE(info.stages[1].had_plan);
-		REQUIRE(info.stages.back().had_plan);
-		return info.stages[1].exploration_rules;
-	};
-	con.context->RunFunctionInTransaction([&]() {
-		auto mixed = first_rules("SELECT count(DISTINCT i),count(DISTINCT k) FROM fact WHERE i<500");
-		auto grouped = first_rules("SELECT k,count(DISTINCT i) FROM fact WHERE i<500 GROUP BY k ORDER BY k");
-		auto ordered = first_rules("SELECT k,count(*) FROM fact WHERE i<500 GROUP BY k ORDER BY k");
-		REQUIRE(mixed.size() == grouped.size());
-		REQUIRE(ordered.size() == grouped.size());
-		CHECK(mixed != grouped);
-		CHECK(grouped != ordered);
-		for (idx_t i = 0; i < grouped.size(); i++) {
-			CHECK_FALSE((mixed[i] && !grouped[i]));
-			CHECK_FALSE((grouped[i] && !ordered[i]));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i);"
+	                          "CREATE VIEW src AS SELECT * FROM fact"));
+	enum class Input { SCAN, JOIN, ORDERED_SCAN };
+	auto check = [&](const string &sql, idx_t distinct_count, Input input, bool expect_split) {
+		double baseline = 0;
+		for (bool disabled : {true, false}) {
+			CAPTURE(sql, prune, disabled);
+			REQUIRE_NO_FAIL(con.Query(disabled ? "SET disabled_optimizers='distinct_aggregate_rewrite'"
+			                                   : "RESET disabled_optimizers"));
+			con.context->RunFunctionInTransaction([&]() {
+				Parser parser(*con.context);
+				parser.ParseQuery(sql);
+				Planner planner(*con.context);
+				planner.CreatePlan(std::move(parser.statements[0]));
+				CostBasedOptimizerOptions options;
+				options.enable_pruning = prune;
+				CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+				bool priced_original = false;
+				bool priced_count = false;
+				bool reader = false;
+				bool comparison = false;
+				bool sort = false;
+				auto inspect = [&](const Memo &memo, const SearchEngine &engine, const CostContext &winner) {
+					CHECK(winner.IsExecutable());
+					for (idx_t i = 0; i < engine.GetContextCount(); i++) {
+						for (auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+							if (!record->IsExecutable()) {
+								continue;
+							}
+							auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
+							comparison |= op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+							sort |= record->input.operation == CostOperation::SORT;
+							reader |= op.type == LogicalOperatorType::LOGICAL_CTE_REF;
+							if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+								continue;
+							}
+							idx_t distinct = 0;
+							for (auto &expr : op.expressions) {
+								auto &aggregate = expr->Cast<BoundAggregateExpression>();
+								distinct += aggregate.IsDistinct();
+								priced_count |= !aggregate.IsDistinct() &&
+								                aggregate.Function().GetName().GetIdentifierName() == "count";
+							}
+							priced_original |= !op.expressions.empty() && distinct == distinct_count;
+						}
+					}
+				};
+				auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(planner.plan), inspect);
+				auto physical = SealAndTranslate(*con.context, std::move(selection.root));
+				REQUIRE(physical);
+				const auto &info = optimizer.GetInfo();
+				REQUIRE(!info.stages.empty());
+				CHECK(info.stages.back().had_plan);
+				CHECK(info.had_incumbent);
+				CHECK(info.optional_work <= options.optional_work_limit);
+				CHECK(info.selected_cost <= info.incumbent_cost);
+				CHECK(priced_original);
+				if (input == Input::JOIN) {
+					CHECK(comparison);
+				}
+				if (input == Input::ORDERED_SCAN) {
+					CHECK(sort);
+				}
+				if (disabled) {
+					baseline = info.selected_cost;
+					if (distinct_count) {
+						CHECK_FALSE(priced_count);
+					}
+				} else if (expect_split) {
+					CHECK(priced_count);
+					CHECK(info.aggregate_candidates > 0);
+					CHECK(info.selected_cost < baseline);
+					if (distinct_count == 2) {
+						CHECK(reader);
+					}
+				} else {
+					CHECK(info.selected_cost <= baseline);
+				}
+			});
 		}
-	});
+	};
+	string counts = "SELECT count(DISTINCT a.i),count(DISTINCT a.k) FROM fact a ";
+	check(counts + "WHERE a.i < 500", 2, Input::SCAN, true);
+	check(counts + "JOIN fact b ON a.i=b.i", 2, Input::JOIN, true);
+	string mixed = "SELECT count(DISTINCT a.k),sum(a.i) FROM src a JOIN src b ON a.i=b.i ";
+	check(mixed + "WHERE b.i<500", 1, Input::JOIN, true);
+	check(mixed + "JOIN src c ON c.i=b.i WHERE b.i<500", 1, Input::JOIN, false);
+	check("SELECT count(DISTINCT k) FROM src WHERE i<500 AND i IN (SELECT i FROM src WHERE k=2)", 1, Input::JOIN, true);
+	check("SELECT k,count(DISTINCT i) FROM fact WHERE i<500 GROUP BY k ORDER BY k", 1, Input::ORDERED_SCAN, true);
+	check("SELECT k,count(*) FROM fact WHERE i<500 GROUP BY k ORDER BY k", 0, Input::ORDERED_SCAN, false);
 }
 
 TEST_CASE("CBO prices filters before expanding aggregate inputs", "[cbo][cbo_client][cbo_filter_stage]") {
