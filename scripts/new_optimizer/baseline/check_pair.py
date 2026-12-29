@@ -183,6 +183,21 @@ def float_joins(args, root, composite=False):
                 yield f"Q{index}", total + suffix + ";", repeat
                 index += 1
 
+    # DISTINCT states are updated separately from the ordinary SUM in the same hash table.
+    yield "Q99001", "CREATE TABLE states AS SELECT i, i%2 j, 0::INTEGER g FROM range(128) t(i);", ("AB",)
+    index = 99002
+    for companion in (
+        "count(DISTINCT j)",
+        "count(DISTINCT j) FILTER (WHERE j=1)",
+        "count(DISTINCT j), sum(DISTINCT i)",
+        "count(DISTINCT j), count(*)",
+        "count(j)",
+    ):
+        total = f"SELECT g, sum(0.1::DOUBLE) AS s, {companion} FROM states GROUP BY g"
+        for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
+            yield f"Q{index}", total + suffix + ";", repeat
+            index += 1
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
