@@ -1,3 +1,4 @@
+#include "../xforms/conditional_aggregate.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -226,8 +227,28 @@ struct InputRuleEligibility {
 	                     SearchBudget &budget, idx_t remaining) const;
 };
 
+static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &aggregate, TableIndex left,
+                             TableIndex right) {
+	bool uses_left = false;
+	bool uses_right = false;
+	for (auto &group : aggregate.groups) {
+		context.InterruptCheck();
+		if (group->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			continue;
+		}
+		const auto table = group->Cast<BoundColumnRefExpression>().Binding().table_index;
+		uses_left |= table == left;
+		uses_right |= table == right;
+		if (uses_left && uses_right) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions,
                         optional_ptr<InputRuleEligibility> eligible = nullptr, bool configure_stages = false) {
+	idx_t conditional_count = 0;
 	vector<pair<reference<const Expression>, idx_t>> scalar;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
 		if (eligible && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
@@ -244,9 +265,14 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
 			auto &aggregate = expression.Cast<BoundAggregateExpression>();
 			if (configure_stages && eligible && current.second == 0 &&
-			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate.IsDistinct()) {
-				eligible->has_distinct = true;
-				eligible->multi_branch_distinct |= op.expressions.size() > 1;
+			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				if (aggregate.IsDistinct()) {
+					eligible->has_distinct = true;
+					eligible->multi_branch_distinct |= op.expressions.size() > 1;
+				}
+				if (eligible->grouped_aggregates == 1 && HasCaseArgument(aggregate)) {
+					conditional_count++;
+				}
 			}
 			if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
 			    aggregate.Function().HasRewriteCallback() &&
@@ -265,6 +291,16 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 		}
 		ExpressionIterator::EnumerateChildren(
 		    expression, [&](const Expression &child) { scalar.emplace_back(child, current.second + 1); });
+	}
+	if (conditional_count && DeferJoinAggregate(op.Cast<LogicalAggregate>())) {
+		auto &join = op.children.front()->Cast<LogicalComparisonJoin>();
+		if (join.join_type == JoinType::INNER) {
+			eligible->has_conditional_join = true;
+			eligible->price_conditional_layouts =
+			    conditional_count == op.expressions.size() ||
+			    GroupsBothInputs(context, op.Cast<LogicalAggregate>(), join.children[0]->Cast<LogicalGet>().table_index,
+			                     join.children[1]->Cast<LogicalGet>().table_index);
+		}
 	}
 	return true;
 }
@@ -301,25 +337,6 @@ static bool IsFilteredSetJoin(ClientContext &context, const LogicalOperator &inp
 		}
 	}
 	return true;
-}
-
-static bool GroupsBothInputs(ClientContext &context, const LogicalAggregate &aggregate, TableIndex left,
-                             TableIndex right) {
-	bool uses_left = false;
-	bool uses_right = false;
-	for (auto &group : aggregate.groups) {
-		context.InterruptCheck();
-		if (group->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			continue;
-		}
-		const auto table = group->Cast<BoundColumnRefExpression>().Binding().table_index;
-		uses_left |= table == left;
-		uses_right |= table == right;
-		if (uses_left && uses_right) {
-			return true;
-		}
-	}
-	return false;
 }
 
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, CBOAdmission admission,
@@ -396,30 +413,6 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 						eligible->grouped_join_graph = true;
 						eligible->grouped_join_layout |= !entry.cte_scope.IsValid() && MatchesGroupedJoinLayout(op);
 						break;
-					}
-				}
-				// Normalization leaves these CASE arguments intact for partial aggregation.
-				auto &inputs = op.children.front()->children;
-				if (eligible->grouped_aggregates == 1 && inputs.size() == 2 &&
-				    inputs[0]->type == LogicalOperatorType::LOGICAL_GET &&
-				    inputs[1]->type == LogicalOperatorType::LOGICAL_GET &&
-				    !op.Cast<LogicalAggregate>().preserve_input_order) {
-					idx_t conditional_count = 0;
-					for (auto &expression : op.expressions) {
-						context.InterruptCheck();
-						auto &args = expression->Cast<BoundAggregateExpression>().GetChildren();
-						if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
-							conditional_count++;
-						}
-					}
-					if (conditional_count) {
-						eligible->has_conditional_join = true;
-						// Filtered aggregates can replace all CASE inputs without reducing the join first.
-						eligible->price_conditional_layouts =
-						    conditional_count == op.expressions.size() ||
-						    GroupsBothInputs(context, op.Cast<LogicalAggregate>(),
-						                     inputs[0]->Cast<LogicalGet>().table_index,
-						                     inputs[1]->Cast<LogicalGet>().table_index);
 					}
 				}
 			}
@@ -776,8 +769,7 @@ static bool DominantConditionalProducer(const CostContext &root, const Memo &mem
 			const auto &op = memo.GetOperatorSnapshot(node.expression).GetOperator();
 			for (auto &expr : op.expressions) {
 				budget.RecordMandatoryWork();
-				const auto &args = expr->Cast<BoundAggregateExpression>().GetChildren();
-				if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+				if (HasCaseArgument(expr->Cast<BoundAggregateExpression>())) {
 					return true;
 				}
 			}

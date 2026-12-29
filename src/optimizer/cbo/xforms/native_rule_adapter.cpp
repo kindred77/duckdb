@@ -1,3 +1,4 @@
+#include "conditional_aggregate.hpp"
 #include "compression_rules.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
@@ -494,16 +495,6 @@ void PreserveAggregateInputs(LogicalOperator &root, RemoveUnusedColumns &unused,
 	}
 }
 
-// A FILTER would disqualify the original CASE argument from one-sided partial aggregation.
-bool DeferJoinAggregate(const LogicalAggregate &aggregate) {
-	if (aggregate.groups.empty() || aggregate.preserve_input_order || aggregate.children.size() != 1) {
-		return false;
-	}
-	auto &input = *aggregate.children[0];
-	return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && input.children.size() == 2 &&
-	       input.children[0]->type == LogicalOperatorType::LOGICAL_GET &&
-	       input.children[1]->type == LogicalOperatorType::LOGICAL_GET;
-}
 } // namespace
 
 unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimizer, unique_ptr<LogicalOperator> plan,
@@ -661,7 +652,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					}
 					other_input |= !count;
 				}
-				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+				if (HasCaseArgument(aggregate)) {
 					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
 					distinct_case |= aggregate.IsDistinct();
 				}

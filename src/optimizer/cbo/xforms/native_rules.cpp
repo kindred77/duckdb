@@ -1,3 +1,4 @@
+#include "conditional_aggregate.hpp"
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/optimizer/late_materialization.hpp"
@@ -2901,8 +2902,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 			return false;
 		}
 		for (auto &expr : aggr.expressions) {
-			auto &args = expr->Cast<BoundAggregateExpression>().GetChildren();
-			if (args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE) {
+			if (HasCaseArgument(expr->Cast<BoundAggregateExpression>())) {
 				return true;
 			}
 		}
