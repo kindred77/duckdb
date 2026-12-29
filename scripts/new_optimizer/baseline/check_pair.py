@@ -114,12 +114,31 @@ def float_joins(args, root):
     repeat = ("AABB", "BBAA")
     for key, sql in cases.items():
         yield key, sql, repeat
+
     # Mutating statements must run exactly once on each independent database.
-    index = 94001
-    for statements, orders in [(setup, ("AB",)), (checks, repeat), (["ANALYZE t2;"], ("AB",)), (checks, repeat)]:
-        for sql in statements:
-            yield f"Q{index}", sql, orders
-            index += 1
+    def refresh(index, setup, checks, table):
+        for statements, orders in [
+            (setup, ("AB",)),
+            (checks, repeat),
+            ([f"ANALYZE {table};"], ("AB",)),
+            (checks, repeat),
+        ]:
+            for sql in statements:
+                yield f"Q{index}", sql, orders
+                index += 1
+
+    yield from refresh(94001, setup, checks, "t2")
+
+    # Six identical inputs exclude row permutation as the cause of a changed sum.
+    setup = [
+        "CREATE TABLE facts AS SELECT 0::BIGINT b, 0::BIGINT g, 0.1::DOUBLE v FROM range(2);",
+        "CREATE TABLE copies AS SELECT 0::BIGINT b FROM range(3);",
+        "INSERT INTO copies VALUES (1), (2);",
+        "DELETE FROM copies WHERE b>0;",
+    ]
+    total = "SELECT g, sum(v), count(*) FROM facts JOIN copies USING (b) GROUP BY g"
+    checks = [total + suffix + ";" for suffix in ("", " HAVING sum(v)>0.6::DOUBLE", " HAVING sum(v)<=0.6::DOUBLE")]
+    yield from refresh(95001, setup, checks, "copies")
 
 
 def main():
