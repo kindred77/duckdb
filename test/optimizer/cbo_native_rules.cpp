@@ -1536,6 +1536,38 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	con.Rollback();
 }
 
+TEST_CASE("CBO reuses completed TopN bindings across stages without merging different orders",
+          "[cbo][cbo_topn_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("(SELECT i FROM range(50) t(i) ORDER BY i LIMIT 3) UNION ALL "
+	                  "(SELECT i FROM range(50) t(i) ORDER BY i DESC LIMIT 3 OFFSET 2)");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	REQUIRE(inputs.size() == 2);
+	NativeRuleRegistry registry;
+	RegisterNativeTopNRules(registry);
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	for (idx_t stage = 0; stage < 2; stage++) {
+		search.GetMemoSearch().Prepare(stage);
+		for (auto input : inputs) {
+			auto head = memo.GetRepresentativeExpressionId(input);
+			REQUIRE(search.ApplyRule(head, RuleId(0)) == NativeRuleResult::COMPLETED);
+		}
+		REQUIRE(search.GetRuleTriggers().size() == 2);
+		REQUIRE(search.GetCandidateRecords().size() == 2);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO late fetch pairs a narrow selection with a payload scan of the same table", "[cbo][cbo_late_fetch]") {
 	DuckDB db(nullptr);
 	Connection con(db);

@@ -356,6 +356,7 @@ bool RewritePartitionTopN(Optimizer &optimizer, unique_ptr<LogicalOperator> &pla
 void RegisterNativeTopNRules(NativeRuleRegistry &registry) {
 	NativeRuleDefinition rule;
 	rule.name = "limit_order_to_top_n";
+	rule.stage_independent = true;
 	rule.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	rule.option = OptimizerType::TOP_N;
 	rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_LIMIT,
