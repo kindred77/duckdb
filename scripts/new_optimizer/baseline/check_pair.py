@@ -32,14 +32,14 @@ def float_joins(args, root):
             f"select i%11 as b from range({e}) t(i)",
         )
 
-    def query(sources, reverse=False, filtered=False, boundary=None):
+    def query(sources, reverse=False, filtered=False, boundary=None, argument="v"):
         f, d, e = sources
         join = f"{f} f join {d} d using(a) join {e} e using(b)"
         if reverse:
             join = f"{e} e join {f} f using(b) join {d} d using(a)"
         where = " where g>=0" if filtered else ""
-        having = f" having sum(v)>{boundary}::double" if boundary else ""
-        return f"select g,sum(v) as s,count(*) as n from {join}{where} group by g{having} order by g;"
+        having = f" having sum({argument})>{boundary}::double" if boundary else ""
+        return f"select g,sum({argument}) as s,count(*) as n from {join}{where} group by g{having} order by g;"
 
     def ranges(*args):
         return [f"({sql})" for sql in inputs(*args)]
@@ -100,7 +100,26 @@ def float_joins(args, root):
             ),
         }
     )
-    return cases
+    # Keep the surviving rows fixed while refreshing the join key statistics.
+    tables = ["t0", "t1", "t2"]
+    setup = [f"CREATE TABLE {table} AS {sql};" for table, sql in zip(tables, inputs(*sizes[0]))]
+    setup.extend(["INSERT INTO t2 SELECT i+1000 FROM range(100) t(i);", "DELETE FROM t2 WHERE b>=1000;"])
+    checks = [
+        query(tables),
+        query(tables, boundary=382.9),
+        query(tables, boundary=416.6),
+        query(tables, argument="v::decimal(5,1)"),
+        "SELECT b FROM t2 ORDER BY rowid;",
+    ]
+    repeat = ("AABB", "BBAA")
+    for key, sql in cases.items():
+        yield key, sql, repeat
+    # Mutating statements must run exactly once on each independent database.
+    index = 94001
+    for statements, orders in [(setup, ("AB",)), (checks, repeat), (["ANALYZE t2;"], ("AB",)), (checks, repeat)]:
+        for sql in statements:
+            yield f"Q{index}", sql, orders
+            index += 1
 
 
 def main():
@@ -157,10 +176,10 @@ def main():
 
         if args.float_joins:
             batch, verdicts = [], []
-            for key, sql in float_joins(args, root).items():
+            for key, sql, orders in float_joins(args, root):
                 (queries / f"{key}.sql").write_text(sql)
                 # Each side must repeat as reference even when the driver stops a sequence on its first difference.
-                for order in ("AABB", "BBAA"):
+                for order in orders:
                     batch.append(f"{key} {order}\n")
                     verdicts.extend((key, side, "equal" if j else "first") for j, side in enumerate(order))
             failures = []
