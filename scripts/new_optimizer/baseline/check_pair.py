@@ -169,19 +169,7 @@ def float_joins(args, root, composite=False):
     )
     yield from before_after(96001, setup, checks, "INSERT INTO measures VALUES (2048, 2048%7, 0, 0.1);")
 
-    # The SUM input can become a constant vector through projection or at execution time.
-    yield "Q98001", "CREATE TABLE amounts AS SELECT i, 0::INTEGER g FROM range(128) t(i);", ("AB",)
-    yield "Q98002", "CREATE TABLE flags AS SELECT i, i%2 j FROM range(128) t(i);", ("AB",)
-    index = 98003
-    for source, argument in (
-        ("(SELECT i, g, 0.1::DOUBLE x FROM amounts) t", "x"),
-        ("amounts", "CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END"),
-    ):
-        for count in ("count(CASE WHEN j=1 THEN 1 END)", "count(*) FILTER (WHERE j=1)"):
-            total = f"SELECT g, sum({argument}) AS s, {count} FROM {source} JOIN flags USING (i) GROUP BY g"
-            for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
-                yield f"Q{index}", total + suffix + ";", repeat
-                index += 1
+    yield from conditional_float_joins()
 
     # DISTINCT states are updated separately from the ordinary SUM in the same hash table.
     yield "Q99001", "CREATE TABLE states AS SELECT i, i%2 j, 0::INTEGER g FROM range(128) t(i);", ("AB",)
@@ -197,6 +185,23 @@ def float_joins(args, root, composite=False):
         for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
             yield f"Q{index}", total + suffix + ";", repeat
             index += 1
+
+
+def conditional_float_joins():
+    repeat = ("AABB", "BBAA")
+    # The SUM input can become a constant vector through projection or at execution time.
+    yield "Q98001", "CREATE TABLE amounts AS SELECT i, 0::INTEGER g FROM range(128) t(i);", ("AB",)
+    yield "Q98002", "CREATE TABLE flags AS SELECT i, i%2 j FROM range(128) t(i);", ("AB",)
+    index = 98003
+    for source, argument in (
+        ("(SELECT i, g, 0.1::DOUBLE x FROM amounts) t", "x"),
+        ("amounts", "CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END"),
+    ):
+        for count in ("count(CASE WHEN j=1 THEN 1 END)", "count(*) FILTER (WHERE j=1)"):
+            total = f"SELECT g, sum({argument}) AS s, {count} FROM {source} JOIN flags USING (i) GROUP BY g"
+            for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
+                yield f"Q{index}", total + suffix + ";", repeat
+                index += 1
 
 
 def unmatched_float_joins():
@@ -267,6 +272,8 @@ def main():
                 (float_joins(args, root), (("observe", None), ("observe-seed", None))),
                 (float_joins(args, root, composite=True), (("observe", 37500),)),
                 (unmatched_float_joins(), (("observe", 512),)),
+                # Input normalization can reserve a pass but leave the deferred rewrite unfinished.
+                (conditional_float_joins(), (("observe", 8),)),
             ):
                 batch, verdicts = [], []
                 for key, sql, orders in queries_to_check:
