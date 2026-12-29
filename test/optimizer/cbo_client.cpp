@@ -436,6 +436,13 @@ TEST_CASE("Conditional aggregates preserve floating join group membership before
 			CheckFloatingGroup(con, *observed, sql);
 		}
 	}
+	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+		const string grouped = " s,count(CASE WHEN j=1 THEN 1 END) FROM ";
+		const string join = " JOIN d USING(i) GROUP BY g" + suffix;
+		CheckFloatingGroup(con, *observed, "SELECT g,sum(x)" + grouped + "(SELECT i,g,0.1::DOUBLE x FROM m) t" + join);
+		CheckFloatingGroup(con, *observed,
+		                   "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END)" + grouped + "m" + join);
+	}
 }
 
 TEST_CASE("Observe the actual planning path for each client statement", "[cbo][cbo_client][planning_observation]") {
