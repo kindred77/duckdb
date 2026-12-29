@@ -421,7 +421,7 @@ TEST_CASE("CBO preserves floating group membership when aggregate states become 
 
 TEST_CASE("Conditional aggregates preserve floating join group membership before exploration",
           "[cbo][cbo_client][cbo_conditional_group_state]") {
-	const auto disabled = GENERATE("", "case_to_filter_aggregate", "partial_aggregate_pushdown");
+	const auto disabled = GENERATE("", "case_to_filter_aggregate", "partial_aggregate_pushdown", "expression_rewriter");
 	CAPTURE(disabled);
 	DuckDB db(nullptr);
 	Connection con(db);
@@ -430,7 +430,8 @@ TEST_CASE("Conditional aggregates preserve floating join group membership before
 	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
 	auto observed = PlanningObservation::Register(*con.context);
 	for (string other :
-	     {"count(CASE WHEN j=1 THEN 1 END)", "sum(CASE WHEN j=1 THEN i END)", "count(*) FILTER (WHERE j=1)"}) {
+	     {"count(CASE WHEN j=1 THEN 1 END)", "count((CASE WHEN j=1 THEN 1 END)+0)",
+	      "count((CASE WHEN j=1 THEN 1 END)*1)", "sum(CASE WHEN j=1 THEN i END)", "count(*) FILTER (WHERE j=1)"}) {
 		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
 			const auto sql = "SELECT g,sum(0.1::DOUBLE) s," + other + " FROM m JOIN d USING(i) GROUP BY g" + suffix;
 			CheckFloatingGroup(con, *observed, sql);

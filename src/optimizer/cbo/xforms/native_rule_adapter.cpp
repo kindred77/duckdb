@@ -563,21 +563,16 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_unnest_input = false;
 	bool has_nested_projection = false;
 	bool projected_case = false;
-	bool has_conditional_aggregate = false;
-	bool check_case_updates = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool needs_output_pruning = false;
-	bool share_aggregate_states = false;
-	bool simplify_aggregate_filters = false;
 	bool has_window_filter = false;
 	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
 	const bool preserve_distinct = !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 	bool needs_statistics = false;
-	bool distinct_case = false;
 	bool count_payload = false;
-	idx_t aggregate_count = 0;
+	vector<reference<LogicalAggregate>> aggregates;
 	vector<reference<LogicalSecureView>> views;
 	while (!pending.empty()) {
 		auto entry = pending.back();
@@ -659,20 +654,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 			has_group_only |= op.expressions.empty();
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
-			aggregate_count++;
+			aggregates.emplace_back(op.Cast<LogicalAggregate>());
 			// Unused states can change how the remaining aggregates combine their inputs.
 			needs_output_pruning |= op.expressions.size() > 1;
-			bool conditional = false;
-			idx_t order_dependent = 0;
-			bool filtered = false;
 			optional_ptr<const BoundColumnRefExpression> count_column;
 			bool other_input = false;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
-				if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
-					order_dependent++;
-					filtered |= bool(aggregate.GetFilter());
-				}
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 					const bool count = aggregate.Function().GetName() == CountFun::Name;
@@ -681,17 +669,6 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					}
 					other_input |= !count;
 				}
-				if (HasCaseArgument(aggregate)) {
-					conditional |= !preserve_distinct || !aggregate.IsDistinct();
-					distinct_case |= aggregate.IsDistinct();
-				}
-			}
-			has_conditional_aggregate |= conditional;
-			// Expression rewriting can remove redundant ordering before the clustered update check.
-			check_case_updates |= conditional && order_dependent && !op.Cast<LogicalAggregate>().groups.empty();
-			if (order_dependent > 1 && !optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
-				share_aggregate_states = true;
-				simplify_aggregate_filters |= filtered;
 			}
 			if (count_column && other_input && CanPruneCountInput(op.Cast<LogicalAggregate>(), budget)) {
 				idx_t references = 0;
@@ -785,6 +762,38 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	if (rewrite_expressions) {
 		optimizer.rewriter.VisitOperator(*plan);
 	}
+	bool has_conditional_aggregate = false;
+	bool check_case_updates = false;
+	bool share_aggregate_states = false;
+	bool simplify_aggregate_filters = false;
+	bool distinct_case = false;
+	// Scalar simplification can expose a CASE argument or remove redundant ordering.
+	for (auto &entry : aggregates) {
+		budget.CheckInterrupt();
+		auto &op = entry.get();
+		bool conditional = false;
+		idx_t order_dependent = 0;
+		bool filtered = false;
+		for (auto &expression : op.expressions) {
+			auto &aggregate = expression->Cast<BoundAggregateExpression>();
+			if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+				order_dependent++;
+				filtered |= bool(aggregate.GetFilter());
+			}
+			if (HasCaseArgument(aggregate)) {
+				conditional |= !preserve_distinct || !aggregate.IsDistinct();
+				distinct_case |= aggregate.IsDistinct();
+			}
+		}
+		has_conditional_aggregate |= conditional;
+		check_case_updates |= conditional && order_dependent && !op.groups.empty();
+		if (order_dependent > 1 && !optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
+			share_aggregate_states = true;
+			simplify_aggregate_filters |= filtered;
+		}
+	}
+	const auto aggregate_count = aggregates.size();
+	aggregates.clear();
 	if (has_constant_source && !optimizer.OptimizerDisabled(OptimizerType::CONSTANT_PROPAGATION)) {
 		budget.RecordMandatoryWork();
 		ConstantPropagation propagation(optimizer.context);
