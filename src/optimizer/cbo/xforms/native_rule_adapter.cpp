@@ -6,6 +6,7 @@
 #include "duckdb/optimizer/expression_heuristics.hpp"
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
+#include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -549,6 +550,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool needs_output_pruning = false;
+	bool share_aggregate_states = false;
+	bool simplify_aggregate_filters = false;
 	bool has_window_filter = false;
 	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
@@ -641,10 +644,16 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			aggregate_count++;
 			// Unused states can change how the remaining aggregates combine their inputs.
 			needs_output_pruning |= op.expressions.size() > 1;
+			idx_t order_dependent = 0;
+			bool filtered = false;
 			optional_ptr<const BoundColumnRefExpression> count_column;
 			bool other_input = false;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
+				if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+					order_dependent++;
+					filtered |= bool(aggregate.GetFilter());
+				}
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 					const bool count = aggregate.Function().GetName() == CountFun::Name;
@@ -657,6 +666,10 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
 					distinct_case |= aggregate.IsDistinct();
 				}
+			}
+			if (order_dependent > 1 && !optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
+				share_aggregate_states = true;
+				simplify_aggregate_filters |= filtered;
 			}
 			if (count_column && other_input && CanPruneCountInput(op.Cast<LogicalAggregate>(), budget)) {
 				idx_t references = 0;
@@ -928,7 +941,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	// A non-null count argument can be the last use of a payload column.
 	const bool prune_count = can_propagate && !propagate && !prune_reader && !check_keys && count_payload &&
 	                         aggregate_count == 1 && reserve_pass(OptimizerType::UNUSED_COLUMNS);
-	if (can_propagate && (propagate || prune_reader || check_keys || prune_count)) {
+	const bool simplify_filters =
+	    check_keys || prune_count || (simplify_aggregate_filters && !propagate && !prune_reader);
+	if (can_propagate && (propagate || prune_reader || simplify_filters)) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.
 		auto &root = copy_owner ? *copy_owner : plan;
@@ -938,9 +953,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			root->children[0] = std::move(plan);
 		}
 		// Keep join alternatives visible even when a writer also needs the output statistics.
-		const auto mode = (simplify_join || check_keys || prune_count)
-		                      ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
-		                      : StatisticsPropagationMode::FULL;
+		const auto mode = (simplify_join || simplify_filters) ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
+		                                                      : StatisticsPropagationMode::FULL;
 		StatisticsPropagator propagator(optimizer, root, mode);
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {
@@ -968,6 +982,14 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		if (eliminate_window || fuse_window) {
 			window_stats = propagator.GetStatisticsMap();
+		}
+	}
+	// Sharing equal states after folding can change how order-dependent aggregates combine inputs.
+	if (share_aggregate_states && read_only_ctes) {
+		CommonAggregateOptimizer common([&] { budget.RecordMandatoryWork(); });
+		common.VisitOperator(*plan);
+		if (common.WasChanged()) {
+			resolve_types();
 		}
 	}
 	budget.CheckInterrupt();
