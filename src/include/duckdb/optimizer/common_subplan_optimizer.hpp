@@ -29,6 +29,8 @@ public:
 	struct Group {
 		vector<idx_t> members;
 		vector<vector<idx_t>> mappings;
+		//! Saved work for the chosen group, only after a complete comparison.
+		optional<double> saved_work;
 	};
 	//! Return false to suspend, or leave work unset if the estimate is unknown.
 	using EstimateWork = std::function<bool(idx_t, optional<double> &work)>;

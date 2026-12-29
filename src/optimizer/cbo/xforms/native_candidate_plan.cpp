@@ -601,7 +601,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 	idx_t source_position = 0;
 	idx_t estimate_position = 0;
 	double estimated_work = 0;
-	bool join_work_checked = false;
+	optional<double> saved_work;
 	unique_ptr<NativeStatisticsProvider> local_statistics;
 	unique_ptr<LogicalOperator> plan;
 	GroupId producer_group;
@@ -1067,6 +1067,7 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 			matcher.reset();
 			members = std::move(result->members);
 			consumer_slots = std::move(result->mappings);
+			saved_work = result->saved_work;
 			if (members.empty()) {
 				return false;
 			}
@@ -1075,15 +1076,19 @@ struct NativeCandidatePlan::SharedAggregateGeneration {
 				return false;
 			}
 		}
-		if (!join_work_checked && scans[members.front()].size() > 1) {
+		if (scans[members.front()].size() > 1) {
 			// Additional join search can exceed the execution savings on small repeated inputs.
 			static constexpr idx_t MIN_SAVED_JOIN_INPUT_ROWS = 8000000;
-			optional<double> work;
-			if (!EstimateBranch(memo, members.front(), budget, binder, context, work) || !work ||
-			    *work * (members.size() - 1) < MIN_SAVED_JOIN_INPUT_ROWS) {
+			if (!saved_work) {
+				optional<double> work;
+				if (!EstimateBranch(memo, members.front(), budget, binder, context, work) || !work) {
+					return false;
+				}
+				saved_work = *work * (members.size() - 1);
+			}
+			if (*saved_work < MIN_SAVED_JOIN_INPUT_ROWS) {
 				return false;
 			}
-			join_work_checked = true;
 		}
 		return true;
 	}

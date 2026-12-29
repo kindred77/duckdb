@@ -1837,6 +1837,7 @@ TEST_CASE("CBO maps every sibling independently after a suspended common subplan
 		}
 		REQUIRE(result);
 		CHECK(result->members == (mismatch ? vector<idx_t> {0, 1} : vector<idx_t> {0, 1, 2}));
+		CHECK_FALSE(result->saved_work);
 		CHECK(result->mappings == (mismatch ? vector<vector<idx_t>> {{}, {1, 2, 0}} : mappings));
 		if (!reference_work) {
 			reference_work = work;
@@ -1867,22 +1868,38 @@ TEST_CASE("CBO ranks repeated aggregate groups by saved operators and first occu
 	const auto root = memo.InsertLogicalPlan(std::move(planner.plan));
 	const auto source = memo.GetRepresentativeExpressionId(root);
 	const auto branches = memo.GetChildGroups(source);
-	// A partial estimate must not displace the structural winner.
-	if (more) {
+	for (const auto second : {0, 16, 64}) {
+		CAPTURE(more, second);
 		auto plan = memo.CopyRepresentativePlan(root);
 		SiblingOutputMatcher matcher(*con.context, plan);
 		idx_t reads = 0;
-		auto result = matcher.ResumeGroup([]() { return true; }, {},
-		                                  [&](idx_t first, optional<double> &work) {
-			                                  reads++;
-			                                  if (!first) {
-				                                  work = 65536;
-			                                  }
-			                                  return true;
-		                                  });
+		auto estimate = [&](idx_t first, optional<double> &work) {
+			if (++reads == 2) {
+				return false;
+			}
+			if (!first) {
+				work = 64;
+			} else if (second) {
+				work = second;
+			}
+			return true;
+		};
+		auto checkpoint = []() {
+			return true;
+		};
+		REQUIRE_FALSE(matcher.ResumeGroup(checkpoint, {}, estimate));
+		auto result = matcher.ResumeGroup(checkpoint, {}, estimate);
 		REQUIRE(result);
-		CHECK(reads == 2);
-		CHECK(result->members == vector<idx_t> {1, 2, 4});
+		CHECK(reads == 3);
+		const bool choose_right = more && second != 16;
+		CHECK(result->members == (choose_right ? vector<idx_t> {1, 2, 4} : vector<idx_t> {0, 3}));
+		if (second) {
+			REQUIRE(result->saved_work);
+			CHECK(*result->saved_work == (choose_right ? 128 : 64));
+		} else {
+			// The structural fallback cannot inherit the first group's estimate.
+			CHECK_FALSE(result->saved_work);
+		}
 	}
 	SearchBudget budget(*con.context, 100000);
 	auto candidate = NativeCandidatePlan::CreateSharedAggregate(memo, source, budget, *planner.binder,

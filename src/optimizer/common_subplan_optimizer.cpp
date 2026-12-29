@@ -1018,7 +1018,7 @@ public:
 	};
 
 	bool SelectSiblings(unique_ptr<LogicalOperator> &root, SiblingProgress &progress, SiblingSelection &selection,
-	                    vector<idx_t> &members, const std::function<bool()> &checkpoint,
+	                    SiblingOutputMatcher::Group &result, const std::function<bool()> &checkpoint,
 	                    const SiblingOutputMatcher::EstimateWork &estimate,
 	                    const SiblingOutputMatcher::DescribeMember &describe) {
 		if (!progress.collected) {
@@ -1041,7 +1041,7 @@ public:
 				}
 				progress.layouts.push_back(child->GetColumnBindings());
 				if (progress.layouts.back().size() != child->types.size()) {
-					members.clear();
+					result.members.clear();
 					return true;
 				}
 			}
@@ -1107,10 +1107,11 @@ public:
 			}
 			if (selection.ranking == selection.groups.size()) {
 				selection.best = selection.ranked_best;
+				result.saved_work = selection.saved_work;
 			}
 		}
 		if (selection.savings) {
-			members = std::move(selection.groups[selection.best]);
+			result.members = std::move(selection.groups[selection.best]);
 		}
 		return true;
 	}
@@ -2306,8 +2307,8 @@ SiblingOutputMatcher::ResumeGroup(const std::function<bool()> &checkpoint,
 			if (!current->selection) {
 				current->selection = make_uniq<CommonSubplanFinder::SiblingSelection>();
 			}
-			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, members, checkpoint,
-			                                    estimate, describe)) {
+			if (!current->finder.SelectSiblings(current->root, progress, *current->selection, current->group,
+			                                    checkpoint, estimate, describe)) {
 				state = std::move(current);
 				return nullopt;
 			}
