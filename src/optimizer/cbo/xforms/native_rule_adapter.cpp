@@ -53,6 +53,7 @@
 #include "duckdb/optimizer/aggregate_rewrite_helper.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/logical_operator_visitor.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/logical_dummy_scan.hpp"
@@ -123,18 +124,28 @@ void FoldFilteredNullInputs(Optimizer &optimizer, LogicalOperator &root, SearchB
 	if (input.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return;
 	}
-	auto &original = input.Cast<LogicalComparisonJoin>();
-	if (original.join_type != JoinType::LEFT || original.conditions.size() != 1 ||
-	    !original.conditions.front().IsComparison() ||
-	    original.conditions.front().GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+	auto &join = input.Cast<LogicalComparisonJoin>();
+	if (join.join_type != JoinType::LEFT) {
 		return;
 	}
-	auto &right_key = original.conditions.front().GetRHS();
-	if (right_key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    right_key.Cast<BoundColumnRefExpression>().Depth()) {
+	auto &condition = *filter->expressions.front();
+	if (condition.GetExpressionType() != ExpressionType::OPERATOR_IS_NULL &&
+	    condition.GetExpressionType() != ExpressionType::CONJUNCTION_OR) {
 		return;
 	}
-	auto binding = right_key.Cast<BoundColumnRefExpression>().Binding();
+	// An anti join can stop evaluating a row's remaining matches.
+	bool barrier = false;
+	LogicalOperatorVisitor::EnumerateExpressions(join, [&](const unique_ptr<Expression> *expr) {
+		budget.RecordMandatoryWork();
+		barrier |= ExpressionBarrier::Required(**expr) || ExpressionBarrier::Contains(**expr);
+	});
+	if (barrier) {
+		return;
+	}
+	auto keys = JoinSimplification::NonNullRightBindings(join);
+	if (keys.empty()) {
+		return;
+	}
 	auto tests_key = [&](const Expression &expr) {
 		if (expr.GetExpressionType() != ExpressionType::OPERATOR_IS_NULL) {
 			return false;
@@ -142,9 +153,8 @@ void FoldFilteredNullInputs(Optimizer &optimizer, LogicalOperator &root, SearchB
 		auto &child = *expr.Cast<BoundOperatorExpression>().GetChildren().front();
 		return child.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
 		       !child.Cast<BoundColumnRefExpression>().Depth() &&
-		       child.Cast<BoundColumnRefExpression>().Binding() == binding;
+		       keys.count(child.Cast<BoundColumnRefExpression>().Binding());
 	};
-	auto &condition = *filter->expressions.front();
 	if (condition.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
 		if (optimizer.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION) ||
 		    optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {

@@ -51,6 +51,8 @@ public:
 
 public:
 	void Optimize(unique_ptr<LogicalOperator> &plan);
+	//! Right-side columns that cannot be NULL on a matching row.
+	static column_binding_set_t NonNullRightBindings(const LogicalComparisonJoin &join);
 	//! A formerly null-extended side can now accept predicates from above the join.
 	bool ExposedFilterInput() const {
 		return exposed_filter_input;
@@ -94,7 +96,7 @@ private:
 	void AddRequiredColumns(const Expression &expr);
 	void AddRequiredColumns(const JoinCondition &condition);
 	void AddRequiredColumns(const vector<JoinCondition> &conditions);
-	bool GetColumnBinding(const Expression &expr, ColumnBinding &binding);
+	static bool GetColumnBinding(const Expression &expr, ColumnBinding &binding);
 	bool GetNullPreservingColumnBinding(const Expression &expr, ColumnBinding &binding);
 
 	//! Track predicates that require columns to be NULL or reject NULL values
@@ -103,7 +105,7 @@ private:
 	bool HandleIsNullExpression(const Expression &expr);
 	bool IsNullFilter(const Expression &expr, ColumnBinding &binding);
 	void InitializeRequiredColumns(LogicalOperator &op);
-	bool FiltersNulls(ExpressionType comparison_type);
+	static bool FiltersNulls(ExpressionType comparison_type);
 
 	//! Rewrite joins based on the NULL constraints collected from operators above them
 	bool TryConvertLeftToAntiJoin(LogicalComparisonJoin &join);

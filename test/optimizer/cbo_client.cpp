@@ -2419,6 +2419,51 @@ TEST_CASE("CBO estimates retained dimension keys in either join orientation", "[
 	});
 }
 
+TEST_CASE("CBO folds filtered aggregate inputs only with a null-rejecting join key", "[cbo][cbo_outer_null_key]") {
+	const bool disabled = GENERATE(false, true);
+	const bool prune = GENERATE(false, true);
+	CAPTURE(disabled, prune);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE l AS SELECT i k,i%4 j FROM range(128)t(i);"
+	                          "CREATE TABLE r AS SELECT i k,i%4 j FROM range(64)t(i);"
+	                          "INSERT INTO l VALUES (NULL,1); INSERT INTO r VALUES (NULL,1),(NULL,1),(2,NULL)"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='constant_propagation'"));
+	}
+	auto observed = PlanningObservation::Register(*con.context);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	auto check = [&](const string &condition, const string &key, bool rejects_null, int64_t rows) {
+		CAPTURE(condition, key);
+		const string sql =
+		    "SELECT count(" + key + "),count(*) FROM l LEFT JOIN r ON " + condition + " WHERE " + key + " IS NULL";
+		bool anti = false;
+		bool outer = false;
+		CheckPricedOperators(con, sql, prune, [&](const LogicalOperator &op, const CostContext &) {
+			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				auto type = op.Cast<LogicalComparisonJoin>().join_type;
+				anti |= type == JoinType::ANTI || type == JoinType::RIGHT_ANTI;
+				outer |= type == JoinType::LEFT || type == JoinType::RIGHT;
+			}
+		});
+		CHECK(anti == (!disabled && rejects_null));
+		if (disabled || !rejects_null) {
+			CHECK(outer);
+		}
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(observed->path == PlanningPath::CBO);
+		REQUIRE(result->Collection().Count() == 1);
+		CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(result->Collection().GetValue(1, 0) == Value::BIGINT(rows));
+	};
+	check("l.k=r.k AND l.j=r.j", "r.k", true, 65);
+	check("l.k=r.k AND l.j=r.j", "r.j", true, 65);
+	check("l.k<r.k", "r.k", true, 66);
+	check("l.k IS NOT DISTINCT FROM r.k", "r.k", false, 66);
+	check("l.k=r.k", "r.j", false, 66);
+}
+
 TEST_CASE("CBO prices both join orientations after simplifying filtered outer aggregates", "[cbo][cbo_small_outer]") {
 	DuckDB db(nullptr);
 	Connection con(db);

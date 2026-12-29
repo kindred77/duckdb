@@ -272,16 +272,7 @@ void JoinSimplification::MarkEliminatedNullColumns(const vector<ColumnBinding> &
 	}
 }
 
-bool JoinSimplification::TryConvertLeftToAntiJoin(LogicalComparisonJoin &join) {
-	if (join.join_type != JoinType::LEFT) {
-		return false;
-	}
-
-	auto right_bindings = GetRightBindings(join);
-	if (!HasNullRequiredColumns(right_bindings) || HasRequiredColumns(right_bindings)) {
-		return false;
-	}
-
+column_binding_set_t JoinSimplification::NonNullRightBindings(const LogicalComparisonJoin &join) {
 	column_binding_set_t match_non_null_rhs;
 	for (const auto &condition : join.conditions) {
 		if (!condition.IsComparison() || !FiltersNulls(condition.GetComparisonType())) {
@@ -294,6 +285,20 @@ bool JoinSimplification::TryConvertLeftToAntiJoin(LogicalComparisonJoin &join) {
 		match_non_null_rhs.insert(rhs_binding);
 	}
 
+	return match_non_null_rhs;
+}
+
+bool JoinSimplification::TryConvertLeftToAntiJoin(LogicalComparisonJoin &join) {
+	if (join.join_type != JoinType::LEFT) {
+		return false;
+	}
+
+	auto right_bindings = GetRightBindings(join);
+	if (!HasNullRequiredColumns(right_bindings) || HasRequiredColumns(right_bindings)) {
+		return false;
+	}
+
+	auto match_non_null_rhs = NonNullRightBindings(join);
 	for (const auto &binding : right_bindings) {
 		if (null_required_columns.find(binding) == null_required_columns.end()) {
 			continue;
