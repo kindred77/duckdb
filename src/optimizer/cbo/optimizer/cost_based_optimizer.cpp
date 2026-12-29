@@ -1382,10 +1382,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	        ? *options.stages
 	        : vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}, MinValue<idx_t>(4096, remaining / 8)},
 	                               {SearchStageId(1)}};
-	if (options.stages) {
-		// Reject caller-supplied stages before normalization and seed callbacks.
-		SearchStage::Validate(stages, registry.GetRuleCount(), budget);
-	}
+	// Reject caller-supplied stages before normalization and seed callbacks.
+	const bool explicit_exploration = options.stages && SearchStage::Validate(stages, registry.GetRuleCount(), budget);
 	Optimizer native(binder, context);
 	LowerNativeInputOperators(plan, budget);
 	if (policy.enabled) {
@@ -1395,11 +1393,15 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	Planner::VerifyPlan(context, plan);
 	CheckCurrent();
 	InputRuleEligibility eligible;
-	const bool configure_stages = !options.stages && policy.enabled && remaining / 8 > 0;
-	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, &eligible, configure_stages)) {
+	// Preserve explicit rule masks even when the default search would stop at the seed.
+	const bool explore = policy.enabled && (options.stages ? explicit_exploration : budget.GetRemainingWork() != 0);
+	const bool configure_stages = !options.stages && explore && remaining / 8 > 0;
+	if (!CanOptimizePlan(context, *plan, 0, CBOAdmission::DIRECT, explore ? &eligible : nullptr, configure_stages)) {
 		throw NotImplementedException("CBO prepared input is outside the registered native capability domain");
 	}
-	eligible.ApplyRulePolicy(policy);
+	if (explore) {
+		eligible.ApplyRulePolicy(policy);
+	}
 	if (configure_stages) {
 		eligible.ClassifyInput(*plan, policy, budget);
 	}
@@ -1407,7 +1409,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
 	auto root = memo.InsertLogicalPlan(std::move(plan));
-	if (policy.enabled && !HasRepeatedTable(memo, budget)) {
+	if (explore && !HasRepeatedTable(memo, budget)) {
 		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
 		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);

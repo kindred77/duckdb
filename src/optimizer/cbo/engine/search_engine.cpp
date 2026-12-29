@@ -10,10 +10,11 @@
 
 namespace duckdb {
 
-void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget) {
+bool SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget) {
 	if (stages.empty()) {
 		throw InvalidInputException("CBO search requires at least one stage");
 	}
+	bool explore = false;
 	unordered_set<idx_t> identities;
 	for (const auto &stage : stages) {
 		budget.RecordMandatoryWork();
@@ -23,6 +24,7 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 		if (stage.cost_threshold && (!std::isfinite(*stage.cost_threshold) || *stage.cost_threshold < 0)) {
 			throw InvalidInputException("CBO stage cost threshold must be finite and nonnegative");
 		}
+		explore |= !stage.exploration_rules || !stage.exploration_rules->empty();
 		if (stage.exploration_rules) {
 			unordered_set<idx_t> rules;
 			for (auto rule : *stage.exploration_rules) {
@@ -33,6 +35,7 @@ void SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 			}
 		}
 	}
+	return explore;
 }
 
 ChildOptimizationRequest SearchCandidate::RequestChild(NativeStatisticsProvider &statistics, idx_t slot,

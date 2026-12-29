@@ -262,6 +262,35 @@ TEST_CASE("CBO zero quota skips ordered scan scheduling regardless of partition 
 	REQUIRE(plan() == work);
 }
 
+TEST_CASE("CBO skips repeated table analysis when no exploration rules can run",
+          "[cbo][cbo_optimizer][cbo_inactive_exploration]") {
+	const bool explicit_stage = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r1 AS SELECT i FROM range(21) t(i); CREATE TABLE r2 AS FROM r1"));
+	auto plan = [&](const string &middle) {
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(
+		    con, "SELECT a.i,b.i,c.i FROM r1 a JOIN " + middle + " b ON a.i=b.i JOIN r2 c ON b.i=c.i", binder);
+		CostBasedOptimizerOptions options;
+		if (explicit_stage) {
+			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
+		} else {
+			options.optional_work_limit = 0;
+		}
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().logical_candidates == 0);
+		con.Rollback();
+		return optimizer.GetInfo().mandatory_work;
+	};
+	const auto early_repeat = plan("r1");
+	CHECK(plan("r2") == early_repeat);
+}
+
 TEST_CASE("CBO unified search compares aggregate transformations with physical implementations",
           "[cbo][cbo_optimizer]") {
 	DuckDB db(nullptr);
