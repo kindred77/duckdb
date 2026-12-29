@@ -493,6 +493,7 @@ TEST_CASE("CBO keeps write CTEs outside pre-write scan proofs and sharing",
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		REQUIRE(planner.plan->CTEContainsDML());
+		REQUIRE_FALSE(CostBasedOptimizer::CanOptimize(*con.context, *planner.plan));
 		REQUIRE_FALSE(CostBasedOptimizer::ShouldOptimize(*con.context, *planner.plan));
 	}
 	con.Commit();

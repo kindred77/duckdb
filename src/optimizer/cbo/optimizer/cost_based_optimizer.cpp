@@ -515,8 +515,8 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		}
 	}
 	if (eligible) {
-		eligible->key_domains = has_grouped_input && !recursive && !plan.CTEContainsDML() &&
-		                        DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
+		eligible->key_domains =
+		    has_grouped_input && !recursive && DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }
