@@ -731,29 +731,32 @@ void GenerateUnaryAggregate(const MemoBinding &binding, NativeRuleContext &conte
 
 } // namespace
 
-static optional_ptr<const BoundColumnRefExpression> ScalarCountColumn(const LogicalOperator &op) {
+static optional_ptr<const BoundColumnRefExpression> CommonScalarCountColumn(const LogicalOperator &op) {
 	auto &agg = op.Cast<LogicalAggregate>();
-	if (!agg.groups.empty() || !agg.grouping_sets.empty() || !agg.grouping_functions.empty() ||
-	    agg.expressions.size() != 1) {
+	if (!agg.groups.empty() || !agg.grouping_sets.empty() || !agg.grouping_functions.empty()) {
 		return nullptr;
 	}
-	auto &count = agg.expressions.front()->Cast<BoundAggregateExpression>();
-	auto &args = count.GetChildren();
-	if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    count.GetFilter() || count.GetOrderBys() || count.StateExportMode() != AggregateStateExportMode::NONE ||
-	    count.Function().GetName() != "count" ||
-	    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
-		return nullptr;
+	optional_ptr<const BoundColumnRefExpression> common;
+	for (auto &expr : agg.expressions) {
+		auto &count = expr->Cast<BoundAggregateExpression>();
+		auto &args = count.GetChildren();
+		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
+		    count.GetFilter() || count.GetOrderBys() || count.StateExportMode() != AggregateStateExportMode::NONE ||
+		    count.Function().GetName() != "count" ||
+		    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
+			return nullptr;
+		}
+		auto &column = args.front()->Cast<BoundColumnRefExpression>();
+		if (column.Depth() || (common && common->Binding() != column.Binding())) {
+			return nullptr;
+		}
+		common = column;
 	}
-	auto &column = args.front()->Cast<BoundColumnRefExpression>();
-	if (column.Depth()) {
-		return nullptr;
-	}
-	return column;
+	return common;
 }
 
 static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOperator> &plan) {
-	auto column = ScalarCountColumn(*plan);
+	auto column = CommonScalarCountColumn(*plan);
 	if (!column || plan->children.size() != 1 || plan->children[0]->type != LogicalFilter::TYPE) {
 		return false;
 	}
@@ -768,7 +771,7 @@ static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOpe
 		}
 	}
 	auto &optimizer = context.optimizer;
-	// Only rows with a non-NULL argument contribute to scalar COUNT(column).
+	// NULL rows contribute to none of the counts, including DISTINCT counts.
 	const auto verify = Settings::Get<DebugVerifyStatsSetting>(optimizer.context);
 	StatisticsPropagator constraints(optimizer.context, [&] { context.budget.CheckInterrupt(); });
 	for (auto &expr : filter.expressions) {
@@ -2414,7 +2417,7 @@ static bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
 static bool MatchesJoinLayout(const LogicalOperator &op, bool filtered) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	if (aggr.groups.empty()) {
-		return filtered && ScalarCountColumn(op);
+		return filtered && CommonScalarCountColumn(op);
 	}
 	if (aggr.preserve_input_order || aggr.grouping_sets.size() > 1 || !aggr.grouping_functions.empty()) {
 		return false;

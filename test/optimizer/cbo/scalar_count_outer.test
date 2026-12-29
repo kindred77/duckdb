@@ -169,6 +169,21 @@ SELECT count(DISTINCT v) FROM paired_r r RIGHT JOIN paired_l l ON r.j=l.j AND r.
 ----
 1
 
+query II
+SELECT count(v), count(DISTINCT v) FROM paired_l LEFT JOIN paired_r USING(k,j) WHERE v IS NULL OR v=7
+----
+2	1
+
+query II
+SELECT count(DISTINCT v), count(l.k) FROM paired_l l LEFT JOIN paired_r USING(k,j) WHERE v IS NULL OR v=7
+----
+1	6
+
+query II
+SELECT count(v), count(*) FROM paired_l LEFT JOIN paired_r USING(k,j) WHERE v IS NULL OR v=7
+----
+2	6
+
 # Two matched NULLs and two unmatched rows also survive the filter.
 query II
 SELECT count(*), count(l.k) FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
@@ -187,3 +202,8 @@ query I
 SELECT count(DISTINCT v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
 ----
 0
+
+query II
+SELECT count(DISTINCT v), count(v) FROM l LEFT JOIN r USING(k) WHERE v IS NULL OR v=1
+----
+0	0

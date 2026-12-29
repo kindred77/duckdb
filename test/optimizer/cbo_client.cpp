@@ -2268,12 +2268,12 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 	const auto bound = GENERATE(0, 5);
 	con.context->RunFunctionInTransaction([&]() {
 		auto check = [&](const string &table, const string &group, const string &predicate, bool inner,
-		                 bool distinct = false, const string &condition = "a.i=b.i") {
-			CAPTURE(bound, table, group, predicate, distinct, condition);
+		                 bool distinct = false, const string &condition = "a.i=b.i", const string &extra = "") {
+			CAPTURE(bound, table, group, predicate, distinct, condition, extra);
 			Parser parser(*con.context);
 			const string argument = distinct ? "DISTINCT b.i" : "b.i";
-			parser.ParseQuery("SELECT count(" + argument + ") FROM small_input a LEFT JOIN " + table + " b ON " +
-			                  condition + " WHERE " + predicate + " " + group);
+			parser.ParseQuery("SELECT count(" + argument + ")" + extra + " FROM small_input a LEFT JOIN " + table +
+			                  " b ON " + condition + " WHERE " + predicate + " " + group);
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
@@ -2311,6 +2311,8 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 		check("large_input", "", predicate, bound > 0);
 		if (bound) {
 			check("small_input", "", predicate, true, true);
+			check("small_input", "", predicate, true, true, "a.i=b.i", ",count(b.i)");
+			check("small_input", "", predicate, false, true, "a.i=b.i", ",count(a.i)");
 			check("small_input", "", predicate, true, false, "a.i=b.i AND a.j=b.j");
 			check("large_input", "", predicate, true, true, "b.j=a.j AND b.i=a.i");
 			check("large_input", "GROUP BY a.i", predicate, false, false, "a.i=b.i AND a.j=b.j");
