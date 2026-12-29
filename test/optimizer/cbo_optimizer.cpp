@@ -262,9 +262,10 @@ TEST_CASE("CBO zero quota skips ordered scan scheduling regardless of partition 
 	REQUIRE(plan() == work);
 }
 
-TEST_CASE("CBO skips repeated table analysis when no exploration rules can run",
+TEST_CASE("CBO registers each source once regardless of repeated table position",
           "[cbo][cbo_optimizer][cbo_inactive_exploration]") {
-	const bool explicit_stage = GENERATE(false, true);
+	const auto stages = GENERATE(0, 1, 2);
+	CAPTURE(stages);
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE r1 AS SELECT i FROM range(21) t(i); CREATE TABLE r2 AS FROM r1"));
@@ -274,9 +275,13 @@ TEST_CASE("CBO skips repeated table analysis when no exploration rules can run",
 		auto logical = BindOptimizerQuery(
 		    con, "SELECT a.i,b.i,c.i FROM r1 a JOIN " + middle + " b ON a.i=b.i JOIN r2 c ON b.i=c.i", binder);
 		CostBasedOptimizerOptions options;
-		if (explicit_stage) {
+		if (stages) {
 			options.stages = vector<SearchStage> {{SearchStageId(0), vector<RuleId> {}}};
-		} else {
+			if (stages == 2) {
+				options.stages->push_back({SearchStageId(1)});
+			}
+		}
+		if (stages != 1) {
 			options.optional_work_limit = 0;
 		}
 		CostBasedOptimizer optimizer(*binder, *con.context, options);

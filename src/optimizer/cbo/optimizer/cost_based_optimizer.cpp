@@ -930,26 +930,6 @@ unique_ptr<cbo::PhysicalExpression> MakePhysicalStatementNode(unique_ptr<Logical
 	return wrapper;
 }
 
-// These rewrites consolidate two independent reads of the same bound table.
-bool HasRepeatedTable(const Memo &memo, SearchBudget &budget) {
-	const auto &sources = memo.GetStatisticsSources();
-	if (sources.size() < 2) {
-		return false;
-	}
-	reference_set_t<TableCatalogEntry> tables;
-	for (auto id : sources) {
-		budget.RecordMandatoryWork();
-		auto &op = memo.GetOperatorSnapshot(id).GetOperator();
-		if (op.type == LogicalOperatorType::LOGICAL_GET) {
-			auto table = op.Cast<LogicalGet>().GetTable();
-			if (table && !tables.insert(*table).second) {
-				return true;
-			}
-		}
-	}
-	return false;
-}
-
 void InputRuleEligibility::ApplyRulePolicy(NativeRulePolicy &policy) const {
 	// Placement only moves computations from original projections.
 	if (!computed_projection || policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
@@ -1390,12 +1370,14 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	MemoProfile memo_profile;
 	Memo memo(1000, 100000, profile_enabled ? &memo_profile : nullptr);
 	auto root = memo.InsertLogicalPlan(std::move(plan));
-	if (explore && !HasRepeatedTable(memo, budget)) {
+	bool repeated_table = false;
+	NativeStatisticsProvider statistics(context, memo, budget, 0, explore ? &repeated_table : nullptr);
+	// These rewrites consolidate two independent reads of the same bound table.
+	if (explore && !repeated_table) {
 		policy.disabled.insert(OptimizerType::SELF_JOIN_AGGREGATE);
 		policy.disabled.insert(OptimizerType::AGGREGATE_REUSE);
 		policy.disabled.insert(OptimizerType::SCALAR_AGGREGATE_MERGE);
 	}
-	NativeStatisticsProvider statistics(context, memo, budget);
 	PhysicalSearchSession provider(context, memo, statistics, registry, profile_enabled ? &task_profile : nullptr);
 	RequiredProperties required;
 	required.columns = provider.GetOutputColumns(root, budget);

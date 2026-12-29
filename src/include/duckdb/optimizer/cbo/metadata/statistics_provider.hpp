@@ -182,7 +182,7 @@ private:
 class NativeStatisticsProvider {
 public:
 	NativeStatisticsProvider(ClientContext &context, const Memo &memo, SearchBudget &budget,
-	                         idx_t parameter_version = 0);
+	                         idx_t parameter_version = 0, optional_ptr<bool> repeated_table = nullptr);
 	~NativeStatisticsProvider();
 	NativeStatisticsProvider(const NativeStatisticsProvider &) = delete;
 	NativeStatisticsProvider &operator=(const NativeStatisticsProvider &) = delete;
@@ -258,7 +258,7 @@ private:
 	                                      vector<NativeStatisticsView> children = {},
 	                                      optional_ptr<const vector<NativeStatisticsScope>> outer = nullptr);
 	NativeStatisticsView DeriveGroup(GroupId group, idx_t depth);
-	void CaptureSources();
+	void CaptureSources(optional_ptr<bool> repeated_table = nullptr);
 	bool SourcesAreCurrent();
 	struct ProducerOwner {
 		GroupId group;

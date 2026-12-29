@@ -455,20 +455,20 @@ struct NativeStatisticsProvider::DependencyBuild {
 };
 
 NativeStatisticsProvider::NativeStatisticsProvider(ClientContext &context_p, const Memo &memo_p, SearchBudget &budget_p,
-                                                   idx_t parameter_version)
+                                                   idx_t parameter_version, optional_ptr<bool> repeated_table)
     : context(context_p), memo(memo_p), budget(budget_p) {
 	static std::atomic<idx_t> next_session {1};
 	auto &transaction = MetaTransaction::Get(context);
 	version = {next_session.fetch_add(1), transaction.global_transaction_id, context.transaction.GetActiveQuery(),
 	           parameter_version, memo.GetVersion()};
-	CaptureSources();
+	CaptureSources(repeated_table);
 	logical_epoch = memo.GetLogicalPropertiesEpoch();
 	source_generation++;
 }
 
 NativeStatisticsProvider::~NativeStatisticsProvider() = default;
 
-void NativeStatisticsProvider::CaptureSources() {
+void NativeStatisticsProvider::CaptureSources(optional_ptr<bool> repeated_table) {
 	const auto memo_version = memo.GetVersion();
 	const auto properties_epoch = memo.GetLogicalPropertiesEpoch();
 	const auto registration_version = memo.GetStatisticsSourcesVersion();
@@ -483,6 +483,8 @@ void NativeStatisticsProvider::CaptureSources() {
 		budget.RecordMandatoryWork();
 		sources.push_back(expression);
 	}
+	reference_set_t<TableCatalogEntry> tables;
+	bool repeated = false;
 	auto captured_catalogs = catalogs;
 	bool recursive = false;
 	unordered_map<idx_t, ProducerSource> captured_sources;
@@ -569,6 +571,9 @@ void NativeStatisticsProvider::CaptureSources() {
 		if (!table) {
 			continue;
 		}
+		if (repeated_table && sources.size() > 1 && !repeated) {
+			repeated = !tables.insert(*table).second;
+		}
 		auto &catalog = table->ParentCatalog();
 		bool known = false;
 		for (auto &entry : captured_catalogs) {
@@ -600,6 +605,9 @@ void NativeStatisticsProvider::CaptureSources() {
 	delim_consumers = std::move(captured_delim);
 	producer_owners = std::move(captured_owners);
 	sources_version = registration_version;
+	if (repeated_table) {
+		*repeated_table = repeated;
+	}
 }
 
 bool NativeStatisticsProvider::SourcesAreCurrent() {
