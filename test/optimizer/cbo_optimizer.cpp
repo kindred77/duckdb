@@ -291,6 +291,31 @@ TEST_CASE("CBO skips repeated table analysis when no exploration rules can run",
 	CHECK(plan("r2") == early_repeat);
 }
 
+TEST_CASE("CBO reuses DISTINCT facts when scheduling MARK joins", "[cbo][cbo_optimizer][cbo_distinct_input]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE fact AS SELECT i, i%10 k FROM range(10000) t(i)"));
+	auto plan = [&](const string &outputs) {
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(
+		    con, "SELECT " + outputs + " FROM fact WHERE i<500 AND i IN (SELECT i FROM fact WHERE k=2)", binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 64;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		con.Rollback();
+		return optimizer.GetInfo().mandatory_work;
+	};
+	const auto first = plan("count(DISTINCT k), count(*)");
+	CHECK(plan("count(*), count(DISTINCT k)") == first);
+	const auto ordinary = plan("count(*)");
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='distinct_aggregate_rewrite'"));
+	CHECK(plan("count(*)") == ordinary);
+}
+
 TEST_CASE("CBO unified search compares aggregate transformations with physical implementations",
           "[cbo][cbo_optimizer]") {
 	DuckDB db(nullptr);

@@ -193,13 +193,46 @@ void LowerNativeInputOperators(unique_ptr<LogicalOperator> &plan, SearchBudget &
 	}
 }
 
+enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT };
+
+enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
+
+struct InputRuleEligibility {
+	bool key_domains = false;
+	bool computed_projection = false;
+	bool has_mark = false;
+	bool grouped_join_graph = false;
+	bool grouped_join_layout = false;
+	bool grouped_inner_join = false;
+	bool has_conditional_join = false;
+	bool price_conditional_layouts = false;
+	bool filtered_aggregate_join = false;
+	bool filtered_set_join = false;
+	bool filtered_scalar_outer_join = false;
+	bool simple_outer_aggregate = false;
+	bool has_distinct = false;
+	bool multi_branch_distinct = false;
+	bool materialized_join_graph = false;
+	idx_t grouped_aggregates = 0;
+	OrderedScanSearch ordered_scan = OrderedScanSearch::DEFAULT;
+	DistinctInput distinct_input = DistinctInput::OTHER;
+	bool grouped_chain = false;
+
+	void ApplyRulePolicy(NativeRulePolicy &policy) const;
+	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget);
+	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
+	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
+	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
+	                     SearchBudget &budget, idx_t remaining) const;
+};
+
 bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t &expressions,
-                        optional_ptr<bool> computed_projection = nullptr) {
+                        optional_ptr<InputRuleEligibility> eligible = nullptr, bool configure_stages = false) {
 	vector<pair<reference<const Expression>, idx_t>> scalar;
 	LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *expression) {
-		if (computed_projection && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
+		if (eligible && op.type == LogicalOperatorType::LOGICAL_PROJECTION &&
 		    (*expression)->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			*computed_projection = true;
+			eligible->computed_projection = true;
 		}
 		scalar.emplace_back(**expression, 0);
 	});
@@ -210,6 +243,11 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 		auto &expression = current.first.get();
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
 			auto &aggregate = expression.Cast<BoundAggregateExpression>();
+			if (configure_stages && eligible && current.second == 0 &&
+			    op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && aggregate.IsDistinct()) {
+				eligible->has_distinct = true;
+				eligible->multi_branch_distinct |= op.expressions.size() > 1;
+			}
 			if (aggregate.StateExportMode() != AggregateStateExportMode::STATE_EXPORT &&
 			    aggregate.Function().HasRewriteCallback() &&
 			    aggregate.Function().GetRewritePolicy() == AggregateRewritePolicy::MANDATORY) {
@@ -230,38 +268,6 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 	}
 	return true;
 }
-
-enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT };
-
-enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
-
-struct InputRuleEligibility {
-	bool key_domains = false;
-	bool computed_projection = false;
-	bool has_mark = false;
-	bool grouped_join_graph = false;
-	bool grouped_join_layout = false;
-	bool grouped_inner_join = false;
-	bool has_conditional_join = false;
-	bool price_conditional_layouts = false;
-	bool filtered_aggregate_join = false;
-	bool filtered_set_join = false;
-	bool filtered_scalar_outer_join = false;
-	bool simple_outer_aggregate = false;
-	bool multi_branch_distinct = false;
-	bool materialized_join_graph = false;
-	idx_t grouped_aggregates = 0;
-	OrderedScanSearch ordered_scan = OrderedScanSearch::DEFAULT;
-	DistinctInput distinct_input = DistinctInput::OTHER;
-	bool grouped_chain = false;
-
-	void ApplyRulePolicy(NativeRulePolicy &policy) const;
-	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget);
-	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
-	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
-	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
-	                     SearchBudget &budget, idx_t remaining) const;
-};
 
 // DISTINCT set operations bind as grouping over a null-safe semi or anti join.
 static bool IsFilteredSetJoin(ClientContext &context, const LogicalOperator &input) {
@@ -353,16 +359,6 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			eligible->materialized_join_graph = true;
 		}
 		if (configure_stages && eligible && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			// Mixed DISTINCT stages can introduce shared inputs and multiple aggregate branches.
-			if (op.expressions.size() > 1 && !eligible->multi_branch_distinct) {
-				for (auto &expression : op.expressions) {
-					context.InterruptCheck();
-					if (expression->Cast<BoundAggregateExpression>().IsDistinct()) {
-						eligible->multi_branch_distinct = true;
-						break;
-					}
-				}
-			}
 			const bool grouped = !op.Cast<LogicalAggregate>().groups.empty();
 			if (grouped) {
 				eligible->grouped_aggregates++;
@@ -496,7 +492,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				}
 			}
 		}
-		if (!CanOptimizeScalars(context, op, expressions, eligible ? &eligible->computed_projection : nullptr)) {
+		if (!CanOptimizeScalars(context, op, expressions, eligible, configure_stages)) {
 			return false;
 		}
 		if (op.type == LogicalOperatorType::LOGICAL_ANY_JOIN) {
@@ -666,15 +662,8 @@ static DistinctInput ClassifyDistinctInput(const LogicalOperator &plan, SearchBu
 				if (scan(child)) {
 					return DistinctInput::SIMPLE;
 				}
-				if (IsBinaryScanJoin(child, budget)) {
-					for (auto &expr : op.expressions) {
-						budget.RecordMandatoryWork();
-						if (expr->Cast<BoundAggregateExpression>().IsDistinct()) {
-							return DistinctInput::FILTERED_JOIN;
-						}
-					}
-				}
-				return DistinctInput::OTHER;
+				// This path contains only one aggregate above two scans.
+				return IsBinaryScanJoin(child, budget) ? DistinctInput::FILTERED_JOIN : DistinctInput::OTHER;
 			}
 			return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
 			               input.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER &&
@@ -988,7 +977,7 @@ void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, const Nati
 		ordered_scan = ClassifyOrderedScan(plan, budget, distinct_enabled);
 	}
 	grouped_chain = grouped_aggregates >= 2 && !has_mark && IsGroupedCTEChain(plan, budget);
-	if (distinct_enabled && (multi_branch_distinct || has_mark)) {
+	if (distinct_enabled && has_distinct && (multi_branch_distinct || has_mark)) {
 		distinct_input = ClassifyDistinctInput(plan, budget);
 	}
 }
