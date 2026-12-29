@@ -116,18 +116,18 @@ def float_joins(args, root):
         yield key, sql, repeat
 
     # Mutating statements must run exactly once on each independent database.
-    def refresh(index, setup, checks, table):
+    def before_after(index, setup, checks, change):
         for statements, orders in [
             (setup, ("AB",)),
             (checks, repeat),
-            ([f"ANALYZE {table};"], ("AB",)),
+            ([change], ("AB",)),
             (checks, repeat),
         ]:
             for sql in statements:
                 yield f"Q{index}", sql, orders
                 index += 1
 
-    yield from refresh(94001, setup, checks, "t2")
+    yield from before_after(94001, setup, checks, "ANALYZE t2;")
 
     # Six identical inputs exclude row permutation as the cause of a changed sum.
     setup = [
@@ -138,7 +138,19 @@ def float_joins(args, root):
     ]
     total = "SELECT g, sum(v), count(*) FROM facts JOIN copies USING (b) GROUP BY g"
     checks = [total + suffix + ";" for suffix in ("", " HAVING sum(v)>0.6::DOUBLE", " HAVING sum(v)<=0.6::DOUBLE")]
-    yield from refresh(95001, setup, checks, "copies")
+    yield from before_after(95001, setup, checks, "ANALYZE copies;")
+
+    # Grow the build input by one row while keeping all 128 aggregate inputs unchanged.
+    setup = [
+        "CREATE TABLE keys7 AS SELECT i AS k FROM range(7) t(i);",
+        "CREATE TABLE measures AS SELECT i, i%7 AS k, 0::INTEGER g, 0.1::DOUBLE v FROM range(2048) t(i);",
+    ]
+    total = "SELECT g, sum(0.1::DOUBLE) AS s, count(*) FROM keys7 JOIN measures USING (k) WHERE i<128 GROUP BY g"
+    checks = [total + suffix + ";" for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")]
+    checks.extend(
+        [total.replace("keys7 JOIN measures", "measures JOIN keys7") + ";", total.replace("0.1::DOUBLE", "v") + ";"]
+    )
+    yield from before_after(96001, setup, checks, "INSERT INTO measures VALUES (2048, 2048%7, 0, 0.1);")
 
 
 def main():
