@@ -199,6 +199,16 @@ def float_joins(args, root, composite=False):
             index += 1
 
 
+def unmatched_float_joins():
+    yield "Q99101", "CREATE TABLE l AS SELECT i, (i*79)%3000 k, i%7 j, (i%37)*0.1::DOUBLE v FROM range(3000)t(i);", (
+        "AB",
+    )
+    yield "Q99102", "CREATE TABLE r AS SELECT i%3000 k, i%9 j FROM range(301)t(i);", ("AB",)
+    total = "SELECT count(r.k), sum(l.v), count(*) FROM l LEFT JOIN r ON l.k<r.k WHERE r.k IS NULL"
+    for index, suffix in enumerate(("", " HAVING sum(l.v)>=4870.2::DOUBLE", " HAVING sum(l.v)<4870.2::DOUBLE"), 99103):
+        yield f"Q{index}", total + suffix + ";", ("AABB", "BBAA")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("driver", "yihudb", "extension", "scratch"):
@@ -253,12 +263,13 @@ def main():
 
         if args.float_joins:
             failures = []
-            for composite, modes in (
-                (False, (("observe", None), ("observe-seed", None))),
-                (True, (("observe", 37500),)),
+            for queries_to_check, modes in (
+                (float_joins(args, root), (("observe", None), ("observe-seed", None))),
+                (float_joins(args, root, composite=True), (("observe", 37500),)),
+                (unmatched_float_joins(), (("observe", 512),)),
             ):
                 batch, verdicts = [], []
-                for key, sql, orders in float_joins(args, root, composite):
+                for key, sql, orders in queries_to_check:
                     (queries / f"{key}.sql").write_text(sql)
                     # Repeat each reference side even when the first difference ends the sequence.
                     for order in orders:
