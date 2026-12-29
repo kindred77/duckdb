@@ -84,27 +84,40 @@ struct AggregateGenerationExhausted {};
 struct AggregateShapeProgress {
 	struct Frame {
 		reference<const LogicalOperator> op;
-		idx_t remaining;
+		idx_t next;
 	};
 	vector<Frame> ancestors;
 	idx_t nodes = 0;
+	idx_t depth = 0;
+	optional_ptr<const LogicalOperator> previous;
 
 	void Validate(const LogicalOperator &root, NativeRuleContext &context, const std::function<void()> &checkpoint) {
 		do {
 			checkpoint();
-			if (ancestors.size() >= context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
+			idx_t first_child = 0;
+			if (ancestors.empty()) {
+				// JoinBranch moves the validated tree under a new join without changing it.
+				if (previous && root.children.size() == 2 && root.children.front().get() == previous.get()) {
+					depth++;
+					first_child = 1;
+				} else {
+					depth = 0;
+					nodes = 0;
+				}
+			}
+			depth = MaxValue<idx_t>(depth, ancestors.size() + 1);
+			if (depth > context.memo.GetMaximumDepth() || ++nodes > context.memo.GetMaximumNodes()) {
 				throw AggregateGenerationExhausted();
 			}
-			// Enter one child per checkpoint, in the same reverse order as the pending stack.
-			auto &op = ancestors.empty() ? root : *ancestors.back().op.get().children[--ancestors.back().remaining];
+			auto &op = ancestors.empty() ? root : *ancestors.back().op.get().children[ancestors.back().next++];
 			if (!op.children.empty()) {
-				ancestors.push_back({op, op.children.size()});
+				ancestors.push_back({op, first_child});
 			}
-			while (!ancestors.empty() && ancestors.back().remaining == 0) {
+			while (!ancestors.empty() && ancestors.back().next == ancestors.back().op.get().children.size()) {
 				ancestors.pop_back();
 			}
 		} while (!ancestors.empty());
-		nodes = 0;
+		previous = root;
 	}
 };
 
