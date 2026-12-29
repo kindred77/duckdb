@@ -439,6 +439,8 @@ TEST_CASE("Conditional aggregates preserve floating join group membership before
 	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
 		const string grouped = " s,count(CASE WHEN j=1 THEN 1 END) FROM ";
 		const string join = " JOIN d USING(i) GROUP BY g" + suffix;
+		CheckFloatingGroup(con, *observed, "SELECT g,sum(0.1::DOUBLE ORDER BY g)" + grouped + "m" + join);
+		CheckFloatingGroup(con, *observed, "SELECT g,sum(0.1::DOUBLE ORDER BY g,i)" + grouped + "m" + join);
 		CheckFloatingGroup(con, *observed, "SELECT g,sum(x)" + grouped + "(SELECT i,g,0.1::DOUBLE x FROM m) t" + join);
 		CheckFloatingGroup(con, *observed,
 		                   "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END)" + grouped + "m" + join);

@@ -66,19 +66,15 @@ namespace duckdb {
 
 namespace {
 // Clustered constant updates can combine a run at once instead of adding one row at a time.
-bool HasOrderSensitiveClusterUpdate(const BoundAggregateExpression &aggregate) {
-	return !aggregate.GetFilter() && !aggregate.GetOrderBys() && !aggregate.IsDistinct() &&
-	       aggregate.Function().HasStateClusterUpdateCallback() && OrderSensitiveFloat(aggregate) &&
-	       aggregate.GetChildren().size() == 1;
-}
-
 bool HasOrderSensitiveClusterUpdate(const LogicalAggregate &aggr, bool require_foldable) {
 	if (aggr.groups.empty()) {
 		return false;
 	}
 	for (auto &expr : aggr.expressions) {
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
-		if (HasOrderSensitiveClusterUpdate(aggregate) &&
+		if (!aggregate.GetFilter() && !aggregate.GetOrderBys() && !aggregate.IsDistinct() &&
+		    aggregate.Function().HasStateClusterUpdateCallback() && OrderSensitiveFloat(aggregate) &&
+		    aggregate.GetChildren().size() == 1 &&
 		    (!require_foldable || aggregate.GetChildren().front()->IsFoldable())) {
 			return true;
 		}
@@ -568,7 +564,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_nested_projection = false;
 	bool projected_case = false;
 	bool has_conditional_aggregate = false;
-	bool requires_case_rewrite = false;
+	bool check_case_updates = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool needs_output_pruning = false;
@@ -667,7 +663,6 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			// Unused states can change how the remaining aggregates combine their inputs.
 			needs_output_pruning |= op.expressions.size() > 1;
 			bool conditional = false;
-			bool sensitive_update = false;
 			idx_t order_dependent = 0;
 			bool filtered = false;
 			optional_ptr<const BoundColumnRefExpression> count_column;
@@ -676,7 +671,6 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
 					order_dependent++;
-					sensitive_update |= HasOrderSensitiveClusterUpdate(aggregate);
 					filtered |= bool(aggregate.GetFilter());
 				}
 				auto &args = aggregate.GetChildren();
@@ -693,7 +687,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				}
 			}
 			has_conditional_aggregate |= conditional;
-			requires_case_rewrite |= conditional && sensitive_update && !op.Cast<LogicalAggregate>().groups.empty();
+			// Expression rewriting can remove redundant ordering before the clustered update check.
+			check_case_updates |= conditional && order_dependent && !op.Cast<LogicalAggregate>().groups.empty();
 			if (order_dependent > 1 && !optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
 				share_aggregate_states = true;
 				simplify_aggregate_filters |= filtered;
@@ -884,7 +879,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		const bool reserved = ReserveInputPass(budget, nodes);
 		// When skipping the optional pass, account for constant vectors produced at runtime too.
 		// Removing a clustered companion can change how a floating sum combines a run.
-		if (reserved || requires_case_rewrite) {
+		if (reserved || check_case_updates) {
 			if (!reserved) {
 				for (idx_t i = 0; i < nodes; i++) {
 					budget.RecordMandatoryWork();
@@ -897,7 +892,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				defer = [](const LogicalAggregate &aggr) {
 					return !HasOrderSensitiveClusterUpdate(aggr, false);
 				};
-			} else if (defer && requires_case_rewrite) {
+			} else if (defer && check_case_updates) {
 				defer = [](const LogicalAggregate &aggr) {
 					return DeferJoinAggregate(aggr) && !HasOrderSensitiveClusterUpdate(aggr, true);
 				};
