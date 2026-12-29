@@ -339,6 +339,44 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
+          "[cbo][cbo_client][cbo_unused_aggregate_state]") {
+	const auto rows = GENERATE(127, 128);
+	const bool disabled = GENERATE(false, true);
+	const bool first = GENERATE(false, true);
+	CAPTURE(rows, disabled, first);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE measures AS SELECT 0::INTEGER g FROM range(" + to_string(rows) + ")"));
+	if (disabled) {
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='unused_columns'"));
+	}
+	auto observed = PlanningObservation::Register(*con.context);
+	const string outputs = first ? "count(*),sum(0.1::DOUBLE)" : "sum(0.1::DOUBLE),count(*)";
+	for (const bool lower : {false, true}) {
+		const string sql = "SELECT count(*) FROM (SELECT g," + outputs +
+		                   " FROM measures GROUP BY g HAVING sum(0.1::DOUBLE)" + (lower ? "<" : ">=") +
+		                   "12.8::DOUBLE) t";
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		auto native = con.Query(sql);
+		REQUIRE_NO_FAIL(*native);
+		REQUIRE(observed->path == PlanningPath::NATIVE);
+		const auto expected = native->Collection().GetValue(0, 0);
+		CHECK(expected == Value::BIGINT(lower != (disabled && rows == 128)));
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+		for (auto setting : {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
+			CAPTURE(lower, setting);
+			REQUIRE_NO_FAIL(con.Query(setting));
+			auto result = con.Query(sql);
+			REQUIRE_NO_FAIL(*result);
+			REQUIRE(observed->path == PlanningPath::CBO);
+			REQUIRE(result->Collection().Count() == 1);
+			CHECK(result->Collection().GetValue(0, 0) == expected);
+		}
+	}
+}
+
 TEST_CASE("Observe the actual planning path for each client statement", "[cbo][cbo_client][planning_observation]") {
 	DuckDB db(nullptr);
 	Connection con(db);

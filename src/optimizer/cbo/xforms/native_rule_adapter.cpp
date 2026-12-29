@@ -639,11 +639,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_group_only |= op.expressions.empty();
 			has_multiple_groups |= op.Cast<LogicalAggregate>().groups.size() > 1;
 			aggregate_count++;
+			// Unused states can change how the remaining aggregates combine their inputs.
+			needs_output_pruning |= op.expressions.size() > 1;
 			optional_ptr<const BoundColumnRefExpression> count_column;
 			bool other_input = false;
 			for (auto &expression : op.expressions) {
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
-				needs_output_pruning |= op.expressions.size() > 1 && aggregate.GetOrderBys() != nullptr;
 				auto &args = aggregate.GetChildren();
 				if (args.size() == 1 && args[0]->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
 					const bool count = aggregate.Function().GetName() == CountFun::Name;
