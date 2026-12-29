@@ -32,6 +32,8 @@ struct SearchStage {
 	optional<idx_t> time_limit_ms;
 	//! Remaining stages only recover from an incomplete search.
 	bool stop_on_completion = false;
+	//! A pricing-only recovery stage may finish the preceding stage's pending costs under their original keys.
+	bool resume_pricing = false;
 	//! Throw for invalid stages and report whether any stage requests logical exploration.
 	static bool Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget);
 };

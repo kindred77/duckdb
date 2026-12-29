@@ -5135,8 +5135,10 @@ TEST_CASE("CBO engine rejects invalid stage sequences before scheduling", "[cbo]
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	for (auto stages :
-	     vector<vector<SearchStage>> {{}, {{SearchStageId()}}, {{SearchStageId(3)}, {SearchStageId(3)}}}) {
+	SearchStage invalid_recovery {SearchStageId(2)};
+	invalid_recovery.resume_pricing = true;
+	for (auto stages : vector<vector<SearchStage>> {
+	         {}, {{SearchStageId()}}, {{SearchStageId(3)}, {SearchStageId(3)}}, {invalid_recovery}}) {
 		Memo memo;
 		auto root = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(0)));
 		SearchBudget budget(*con.context, 10000);
@@ -7600,12 +7602,11 @@ TEST_CASE("CBO pruning preserves a producer request from a dominated materializa
 }
 
 TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
-          "[cbo][cbo_stage_sequence][cbo_stage_retry]") {
-
+          "[cbo][cbo_stage_sequence][cbo_stage_retry][cbo_pricing_recovery]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
-	auto run = [&](idx_t limit) {
+	auto run = [&](idx_t limit, bool recover = false) {
 		Memo memo;
 		vector<unique_ptr<Expression>> expressions;
 		expressions.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
@@ -7630,15 +7631,32 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 		                       parent};
 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, nullptr, true);
 		const SearchStageId stage(7);
-		auto result = engine.OptimizeStages(root, FrameworkRequest(), {{stage, nullopt, limit}});
-		if (limit < 10000) {
+		vector<SearchStage> stages {{stage, nullopt, limit}};
+		if (recover) {
+			stages.front().stop_on_completion = true;
+			stages.push_back({SearchStageId(8), vector<RuleId> {}});
+			stages.back().resume_pricing = true;
+		}
+		auto result = engine.OptimizeStages(root, FrameworkRequest(), stages);
+		if (recover) {
+			auto &results = engine.GetStageResults();
+			REQUIRE(results.size() == 2);
+			CHECK(results.front().optional_work == limit);
+			CHECK(result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			CHECK(results.back().stage == SearchStageId(8));
+			CHECK(results.back().optional_work + limit == budget.GetConsumedWork());
+			CHECK(results.back().result.outcome == SearchOutcome::COMPLETED);
+		} else if (limit < 10000) {
 			REQUIRE(budget.GetConsumedWork() == limit);
 			REQUIRE(result.outcome ==
 			        (result.best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN));
 			result = engine.Optimize(root, FrameworkRequest(), {}, stage);
 		}
-		REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		if (!recover) {
+			REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+		}
 		REQUIRE(result.best);
+		CHECK(result.best->key->stage == (limit ? stage : SearchStageId(8)));
 		REQUIRE(result.best->children.size() == 1);
 		REQUIRE(result.best->children[0]->implementation == ImplementationId(1));
 		idx_t main_jobs = 0;
@@ -7654,13 +7672,22 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 				completed++;
 			}
 		}
-		REQUIRE(main_jobs == 1);
+		REQUIRE(main_jobs == (limit ? 1 : 2));
 		REQUIRE(completed == 1);
 		REQUIRE(producer == 1);
 		REQUIRE(enforcer == 1);
 		vector<pair<idx_t, double>> prices;
 		for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 			auto &context = engine.GetOptimizationContext(OptimizationContextId(i));
+			if (!limit && context.key->stage == stage) {
+				// The empty first slice bound its root but did not implement it.
+				CHECK(context.key->group == root);
+				CHECK(context.state == OptimizationContextState::UNOPTIMIZED);
+				CHECK(context.cost_contexts.empty());
+				CHECK_FALSE(context.best);
+				continue;
+			}
+			CHECK(context.key->stage == result.best->key->stage);
 			REQUIRE(context.state == OptimizationContextState::OPTIMIZED);
 			for (auto &cost : context.cost_contexts) {
 				prices.emplace_back(cost->implementation.index, cost->cost.total);
@@ -7671,6 +7698,8 @@ TEST_CASE("CBO every stage cut preserves child, enforcer and producer pricing",
 		return make_pair(budget.GetConsumedWork(), prices);
 	};
 	auto continuous = run(10000);
+	CHECK(run(continuous.first - 1, true) == continuous);
+	CHECK(run(0, true).second == continuous.second);
 	for (idx_t limit = 1; limit < continuous.first; limit++) {
 		CAPTURE(limit);
 		auto resumed = run(limit);

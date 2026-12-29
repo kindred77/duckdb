@@ -1399,6 +1399,7 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 			// A completed search priced the final Memo. Published implementations can vary by stage.
 			stages.back().stop_on_completion = !publications;
 			stages.push_back({SearchStageId(stages.size()), vector<RuleId> {}});
+			stages.back().resume_pricing = !publications;
 		}
 	}
 	info.had_incumbent = (!info.search_finished || info.had_incumbent) && incumbent != nullptr;

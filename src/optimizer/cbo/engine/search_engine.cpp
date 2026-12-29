@@ -24,7 +24,11 @@ bool SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 		if (stage.cost_threshold && (!std::isfinite(*stage.cost_threshold) || *stage.cost_threshold < 0)) {
 			throw InvalidInputException("CBO stage cost threshold must be finite and nonnegative");
 		}
-		explore |= !stage.exploration_rules || !stage.exploration_rules->empty();
+		const bool active = !stage.exploration_rules || !stage.exploration_rules->empty();
+		if (stage.resume_pricing && active) {
+			throw InvalidInputException("CBO pricing recovery stage requires an empty exploration rule set");
+		}
+		explore |= active;
 		if (stage.exploration_rules) {
 			unordered_set<idx_t> rules;
 			for (auto rule : *stage.exploration_rules) {
@@ -2149,6 +2153,41 @@ struct SearchEngine::State {
 		}
 		return id;
 	}
+
+	SearchResult RunScheduler(const SearchStage &stage, bool resume) {
+		suspended_revision.reset();
+		if (resume || contexts[root_context.index]->state != OptimizationContextState::OPTIMIZED ||
+		    jobs.GetState(root_group) < MemoState::IMPLEMENTED) {
+			SearchBudget::WorkScope work(budget, stage.optional_work_limit,
+			                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
+			if (!resume) {
+				scheduler = make_uniq<SearchScheduler>(budget, 100000, collect_trace ? &events : nullptr,
+				                                       stage.id.index, profile);
+				scheduler_run++;
+				scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, scheduler_run}, make_uniq<MainJob>(*this));
+			}
+			auto result = scheduler->ExecuteTasks();
+			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
+				if (!optimization_started) {
+					RebindRoot();
+				}
+				if (work.IsSearchStopped()) {
+					suspended_revision = memo.GetRevision();
+				}
+				auto best = contexts[root_context.index]->best;
+				const auto outcome =
+				    work.IsTimedOut()
+				        ? (best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN)
+				    : work.IsSearchStopped()
+				        ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
+				        : (best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN);
+				return {outcome, std::move(best)};
+			}
+		}
+		CheckStable();
+		auto best = contexts[root_context.index]->best;
+		return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
+	}
 };
 
 SearchEngine::SearchEngine(Memo &memo, NativeStatisticsProvider &statistics, SearchBudget &budget,
@@ -2178,6 +2217,15 @@ SearchResult SearchEngine::Optimize(GroupId group, RequiredProperties required, 
 SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties required, SearchEnvironment environment,
                                          const SearchStage &stage, const vector<bool> &exploration_rules,
                                          OptimizationInputs inputs) {
+	// The root implementation job has finished all logical and physical children before pricing begins.
+	if (stage.resume_pricing && !state->stage_results.empty() && state->optimization_started &&
+	    state->suspended_revision && *state->suspended_revision == state->memo.GetRevision()) {
+		auto prior = state->stage_results.back().result.outcome;
+		if (prior == SearchOutcome::STAGE_LIMIT_WITH_PLAN || prior == SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN) {
+			state->CheckStable();
+			return state->RunScheduler(stage, true);
+		}
+	}
 	state->jobs.Prepare(stage.id.index, exploration_rules);
 	// RebindRoot seeds the current Memo even on an early stop. Timed stages need their seed before the clock.
 	const bool defer_seed = !stage.time_limit_ms && !state->stage_results.empty() &&
@@ -2188,7 +2236,6 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	const bool resume = state->scheduler && state->suspended_revision &&
 	                    *state->suspended_revision == state->memo.GetRevision() && state->root_context == id &&
 	                    state->root_group == group;
-	state->suspended_revision.reset();
 	state->root_group = group;
 	state->root_context = id;
 	if (!resume) {
@@ -2197,38 +2244,7 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 			state->invalidated_cost.reset();
 		}
 	}
-	if (resume || state->contexts[id.index]->state != OptimizationContextState::OPTIMIZED ||
-	    state->jobs.GetState(group) < MemoState::IMPLEMENTED) {
-		SearchBudget::WorkScope work(state->budget, stage.optional_work_limit,
-		                             SearchBudget::WorkScope::LimitMode::STOP_SEARCH, stage.time_limit_ms);
-		if (!resume) {
-			state->scheduler = make_uniq<SearchScheduler>(
-			    state->budget, 100000, state->collect_trace ? &state->events : nullptr, stage.id.index, state->profile);
-			state->scheduler_run++;
-			state->scheduler->ScheduleJob({SearchTaskType::MAIN, 0, 0, state->scheduler_run},
-			                              make_uniq<State::MainJob>(*state));
-		}
-		auto result = state->scheduler->ExecuteTasks();
-		if (result == SchedulerResult::BUDGET_EXHAUSTED) {
-			if (!state->optimization_started) {
-				state->RebindRoot();
-			}
-			if (work.IsSearchStopped()) {
-				state->suspended_revision = state->memo.GetRevision();
-			}
-			auto best = state->contexts[state->root_context.index]->best;
-			const auto outcome =
-			    work.IsTimedOut()
-			        ? (best ? SearchOutcome::STAGE_TIMEOUT_WITH_PLAN : SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN)
-			    : work.IsSearchStopped()
-			        ? (best ? SearchOutcome::STAGE_LIMIT_WITH_PLAN : SearchOutcome::STAGE_LIMIT_WITHOUT_PLAN)
-			        : (best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN);
-			return {outcome, std::move(best)};
-		}
-	}
-	state->CheckStable();
-	auto best = state->contexts[state->root_context.index]->best;
-	return {best ? SearchOutcome::COMPLETED : SearchOutcome::NO_FEASIBLE_PLAN, std::move(best)};
+	return state->RunScheduler(stage, resume);
 }
 
 SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
