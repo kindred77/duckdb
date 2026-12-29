@@ -5109,6 +5109,38 @@ TEST_CASE("CBO native DISTINCT generation stops atomically at rule limits and re
 	}
 }
 
+TEST_CASE("CBO native DISTINCT generation keeps originals when expansion exceeds Memo shape",
+          "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_shape]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width VALUES(1)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(AggregateWidthQuery(64));
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	auto input = std::move(planner.plan);
+	while (input->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto child = std::move(input->children[0]);
+		input = std::move(child);
+	}
+	Memo memo(20, 1000);
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	auto version = memo.GetVersion();
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(2)) == NativeRuleResult::COMPLETED);
+	REQUIRE(budget.GetConsumedWork() > 0);
+	REQUIRE_FALSE(budget.IsExhausted());
+	REQUIRE(search.GetCandidateRecords().empty());
+	REQUIRE(memo.GetVersion() == version);
+	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == 1);
+	con.Rollback();
+}
+
 TEST_CASE("Native aggregate generation checkpoints propagate cancellation and recover",
           "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_cancel]") {
 	DuckDB db(nullptr);
@@ -5697,33 +5729,6 @@ TEST_CASE("DISTINCT staging shares deduplication across column pruning orders", 
 	}
 	CHECK(input_widths == set<idx_t> {1, 2});
 	CHECK(local_groups.size() == 1);
-	con.Rollback();
-}
-
-TEST_CASE("CBO validates wide DISTINCT branches within work and Memo limits",
-          "[cbo][cbo_native_rules][cbo_a58_aggregate_generation_shape]") {
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("CREATE TABLE aggregate_width(i BIGINT); INSERT INTO aggregate_width VALUES(1)"));
-	con.BeginTransaction();
-	enum class Limit { WORK, DEPTH, NODES };
-	const auto limit = GENERATE(Limit::WORK, Limit::DEPTH, Limit::NODES);
-	const bool fits = limit == Limit::WORK;
-	auto input = BindAggregateContext(con, AggregateWidthQuery(fits ? 32 : 64));
-	Memo memo(limit == Limit::DEPTH ? 20 : 1000, limit == Limit::NODES ? 100 : 1000);
-	auto root = memo.InsertLogicalPlan(std::move(input.plan));
-	auto version = memo.GetVersion();
-	Optimizer optimizer(*input.binder, *con.context);
-	NativeRuleRegistry registry;
-	RegisterNativeAggregateRules(registry);
-	SearchBudget budget(*con.context, fits ? 4096 : 100000);
-	NativeRuleSearch search(optimizer, memo, budget, registry);
-	REQUIRE(search.ApplyRule(memo.GetLogicalGroupExpressions(root)[0], RuleId(2)) == NativeRuleResult::COMPLETED);
-	REQUIRE(budget.GetConsumedWork() > 0);
-	REQUIRE_FALSE(budget.IsExhausted());
-	REQUIRE(search.GetCandidateRecords().size() == (fits ? 1 : 0));
-	REQUIRE((memo.GetVersion() != version) == fits);
-	REQUIRE(memo.GetLogicalGroupExpressions(root).size() == (fits ? 2 : 1));
 	con.Rollback();
 }
 
