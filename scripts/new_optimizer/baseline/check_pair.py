@@ -111,7 +111,7 @@ def main():
         "--float-joins",
         type=Path,
         metavar="DUCKDB",
-        help="also verify exact A/B results using this build's CLI to create Parquet inputs",
+        help="verify exact A/B results at default and zero CBO budgets using this build's CLI for Parquet inputs",
     )
     args = parser.parse_args()
     flag = "current_setting('debug_enable_cbo')"
@@ -163,7 +163,14 @@ def main():
                 for order in ("AABB", "BBAA"):
                     batch.append(f"{key} {order}\n")
                     verdicts.extend((key, side, "equal" if j else "first") for j, side in enumerate(order))
-            check_pairs(args, root, "observe", batch, verdicts, 0, "float-joins")
+            failures = []
+            for mode in ("observe", "observe-seed"):
+                try:
+                    check_pairs(args, root, mode, batch, verdicts, 0, f"float-joins-{mode}")
+                except RuntimeError as error:
+                    failures.append(f"{mode}\n{error}")
+            if failures:
+                raise RuntimeError("\n".join(failures))
 
 
 if __name__ == "__main__":

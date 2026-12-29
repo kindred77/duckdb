@@ -234,12 +234,13 @@ int main(int argc, char **argv) {
 	try {
 		string mode = argc == 5 ? argv[4] : "";
 		const bool release_cache = mode == "observe-release";
-		if (release_cache) {
+		const bool seed_only = mode == "observe-seed";
+		if (release_cache || seed_only) {
 			mode = "observe";
 		}
 		if (mode != "observe" && mode != "plain" && mode != "aa" && mode != "native-toggle" && mode != "cbo-toggle") {
 			throw std::runtime_error("Expected YihuDB root, fresh temp root, local parquet extension, "
-			                         "observe|observe-release|plain|aa|native-toggle|cbo-toggle");
+			                         "observe|observe-release|observe-seed|plain|aa|native-toggle|cbo-toggle");
 		}
 		string root = argv[1], temp = argv[2];
 		if (!std::filesystem::create_directory(temp)) {
@@ -249,6 +250,9 @@ int main(int argc, char **argv) {
 		bool second_cbo = mode != "aa" && mode != "native-toggle";
 		Arm a(root, temp + "/a", argv[3], first_cbo, mode == "observe" || mode == "aa");
 		Arm b(root, temp + "/b", argv[3], second_cbo, mode != "plain");
+		if (seed_only) {
+			b.Setup("SET debug_cbo_budget=0");
+		}
 		string key, sequence;
 		bool issues = false;
 		bool started = false;
