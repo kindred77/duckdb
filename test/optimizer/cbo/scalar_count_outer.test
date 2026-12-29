@@ -202,6 +202,25 @@ FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
 ----
 unmatched row
 
+# Matched rows with NULL payloads still contribute to the other counts.
+query III
+SELECT count(v), count(r.j), count(DISTINCT r.k)
+FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7
+----
+2	4	1
+
+query II
+SELECT count(r.k) FILTER (WHERE v IS NULL), count(DISTINCT v)
+FROM paired_r r RIGHT JOIN paired_l l ON r.j=l.j AND r.k=l.k WHERE coalesce(v,7)=7
+----
+2	1
+
+query II
+SELECT count(r.k), count(v)
+FROM paired_l l LEFT JOIN paired_r r ON l.k=r.k AND l.j IS NOT DISTINCT FROM r.j WHERE v IS NULL OR v=7
+----
+5	3
+
 # Two matched NULLs and two unmatched rows also survive the filter.
 query II
 SELECT count(*), count(l.k) FROM paired_l l LEFT JOIN paired_r r USING(k,j) WHERE v IS NULL OR v=7

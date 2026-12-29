@@ -737,12 +737,14 @@ static bool CanRestrictAggregateInput(const Expression &expr) {
 	return !ExpressionBarrier::Required(expr) && !ExpressionBarrier::Contains(expr) && expr.IsConsistent();
 }
 
-static optional_ptr<const BoundColumnRefExpression> CommonScalarCountColumn(const LogicalOperator &op) {
+static optional_ptr<const BoundColumnRefExpression>
+ScalarCountColumn(const LogicalOperator &op, optional_ptr<const LogicalComparisonJoin> join = nullptr) {
 	auto &agg = op.Cast<LogicalAggregate>();
 	if (!agg.groups.empty() || !agg.grouping_sets.empty() || !agg.grouping_functions.empty()) {
 		return nullptr;
 	}
-	optional_ptr<const BoundColumnRefExpression> common;
+	optional_ptr<const BoundColumnRefExpression> input;
+	bool same_column = true;
 	for (auto &expr : agg.expressions) {
 		auto &count = expr->Cast<BoundAggregateExpression>();
 		auto &args = count.GetChildren();
@@ -753,22 +755,46 @@ static optional_ptr<const BoundColumnRefExpression> CommonScalarCountColumn(cons
 			return nullptr;
 		}
 		auto &column = args.front()->Cast<BoundColumnRefExpression>();
-		if (column.Depth() || (common && common->Binding() != column.Binding())) {
+		if (column.Depth() || (input && input->Binding().table_index != column.Binding().table_index)) {
 			return nullptr;
 		}
-		common = column;
+		if (input && input->Binding() != column.Binding()) {
+			same_column = false;
+		}
+		input = column;
 	}
-	return common;
+	// Before binding the join we only need to check that the counts read one input.
+	if (!join || same_column) {
+		return input;
+	}
+	if (join->join_type != JoinType::LEFT && join->join_type != JoinType::RIGHT) {
+		return nullptr;
+	}
+	// Different payloads can independently be NULL. Only a match can contribute on the null-supplying side.
+	for (const auto &key : join->conditions) {
+		if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+			continue;
+		}
+		auto match_key =
+		    DomainExpression::DirectColumn(join->join_type == JoinType::LEFT ? key.GetRHS() : key.GetLHS());
+		if (match_key && match_key->Binding().table_index == input->Binding().table_index) {
+			return match_key;
+		}
+	}
+	return nullptr;
 }
 
 static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOperator> &plan) {
-	auto column = CommonScalarCountColumn(*plan);
-	if (!column || plan->children.size() != 1 || plan->children[0]->type != LogicalFilter::TYPE) {
+	if (plan->children.size() != 1 || plan->children[0]->type != LogicalFilter::TYPE) {
 		return false;
 	}
 	auto &filter = plan->children.front()->Cast<LogicalFilter>();
 	if (filter.HasProjectionMap() || filter.children.size() != 1 ||
 	    filter.children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return false;
+	}
+	auto column = ScalarCountColumn(*plan, filter.children.front()->Cast<LogicalComparisonJoin>());
+	if (!column) {
 		return false;
 	}
 	for (auto &expr : filter.expressions) {
@@ -777,7 +803,7 @@ static bool RestrictCountInput(NativeRuleContext &context, unique_ptr<LogicalOpe
 		}
 	}
 	auto &optimizer = context.optimizer;
-	// NULL rows contribute to none of the counts, including DISTINCT counts.
+	// The constraint holds for every contributing row, including for DISTINCT counts.
 	const auto verify = Settings::Get<DebugVerifyStatsSetting>(optimizer.context);
 	StatisticsPropagator constraints(optimizer.context, [&] { context.budget.CheckInterrupt(); });
 	for (auto &expr : filter.expressions) {
@@ -2450,7 +2476,7 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 static bool MatchesJoinLayout(const LogicalOperator &op, bool filtered) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	if (aggr.groups.empty()) {
-		return filtered && CommonScalarCountColumn(op);
+		return filtered && ScalarCountColumn(op);
 	}
 	if (aggr.preserve_input_order || aggr.grouping_sets.size() > 1 || !aggr.grouping_functions.empty()) {
 		return false;
