@@ -232,7 +232,12 @@ string Compare(ClientContext &context, const string &sql, QueryResult &left, Que
 
 int main(int argc, char **argv) {
 	try {
-		string mode = argc == 5 ? argv[4] : "";
+		const bool custom_budget = argc == 6 && string(argv[4]) == "observe";
+		string mode = argc == 5 || custom_budget ? argv[4] : "";
+		const string budget = custom_budget ? argv[5] : "0";
+		if (budget.empty() || budget.find_first_not_of("0123456789") != string::npos) {
+			throw std::runtime_error("Expected a non-negative CBO budget");
+		}
 		const bool release_cache = mode == "observe-release";
 		const bool seed_only = mode == "observe-seed";
 		if (release_cache || seed_only) {
@@ -240,7 +245,7 @@ int main(int argc, char **argv) {
 		}
 		if (mode != "observe" && mode != "plain" && mode != "aa" && mode != "native-toggle" && mode != "cbo-toggle") {
 			throw std::runtime_error("Expected YihuDB root, fresh temp root, local parquet extension, "
-			                         "observe|observe-release|observe-seed|plain|aa|native-toggle|cbo-toggle");
+			                         "observe [budget]|observe-release|observe-seed|plain|aa|native-toggle|cbo-toggle");
 		}
 		string root = argv[1], temp = argv[2];
 		if (!std::filesystem::create_directory(temp)) {
@@ -250,8 +255,8 @@ int main(int argc, char **argv) {
 		bool second_cbo = mode != "aa" && mode != "native-toggle";
 		Arm a(root, temp + "/a", argv[3], first_cbo, mode == "observe" || mode == "aa");
 		Arm b(root, temp + "/b", argv[3], second_cbo, mode != "plain");
-		if (seed_only) {
-			b.Setup("SET debug_cbo_budget=0");
+		if (seed_only || custom_budget) {
+			b.Setup("SET debug_cbo_budget=" + budget);
 		}
 		string key, sequence;
 		bool issues = false;

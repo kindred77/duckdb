@@ -7,9 +7,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def check_pairs(args, root, mode, batch, verdicts, expected_exit, name):
+def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=None):
+    command = [args.driver.resolve(), root, root / name, args.extension.resolve(), mode]
+    if budget is not None:
+        command.append(str(budget))
     run = subprocess.run(
-        [args.driver.resolve(), root, root / name, args.extension.resolve(), mode],
+        command,
         input="".join(batch),
         text=True,
         stdout=subprocess.PIPE,
@@ -24,7 +27,7 @@ def check_pairs(args, root, mode, batch, verdicts, expected_exit, name):
         raise RuntimeError(run.stdout or f"{name} failed with exit {run.returncode}")
 
 
-def float_joins(args, root):
+def float_joins(args, root, composite=False):
     def inputs(f, d, e, value="(i%37)*0.1::double"):
         return (
             f"select i%13 as a,i%11 as b, {value} as v from range({f}) t(i)",
@@ -61,8 +64,15 @@ def float_joins(args, root):
     extension = str(args.extension.resolve()).replace("'", "''")
     setup = [f"LOAD '{extension}'; SET threads=1; SET memory_limit='256MB'; SET max_execution_time=5000;"]
     parquet = []
-    for i, sql in enumerate(inputs(*sizes[0])):
-        file = f"input{i}.parquet"
+    sources = inputs(*sizes[0])
+    if composite:
+        sources = (
+            "select i%13 a, i%11 b, i%13 k, (i%37)*0.1::double v from range(31) t(i)",
+            "select i%13 a, i%13 k, i%3 g from range(53) t(i)",
+            sources[2],
+        )
+    for i, sql in enumerate(sources):
+        file = f"{'composite' if composite else 'input'}{i}.parquet"
         setup.append(f"COPY ({sql}) TO '{file}' (FORMAT PARQUET);")
         path = str(root / file).replace("'", "''")
         parquet.append(f"read_parquet('{path}')")
@@ -81,6 +91,14 @@ def float_joins(args, root):
         timeout=30,
         check=True,
     )
+    repeat = ("AABB", "BBAA")
+    if composite:
+        f, d, e = parquet
+        total = f"select g,sum(v),count(*) from {e} e join {f} f using(b) join {d} d using(k,a) group by g"
+        for index, op in enumerate(("", ">", "<="), 97001):
+            having = f" having sum(v){op}421.7999999999999::double" if op else ""
+            yield f"Q{index}", total + having + " order by g;", repeat
+        return
     seed = ranges(*sizes[0])
     cases = {f"Q{i}": sql for i, sql in enumerate(variants, 90001)}
     cases.update(
@@ -111,7 +129,6 @@ def float_joins(args, root):
         query(tables, argument="v::decimal(5,1)"),
         "SELECT b FROM t2 ORDER BY rowid;",
     ]
-    repeat = ("AABB", "BBAA")
     for key, sql in cases.items():
         yield key, sql, repeat
 
@@ -161,7 +178,7 @@ def main():
         "--float-joins",
         type=Path,
         metavar="DUCKDB",
-        help="verify exact A/B results at default and zero CBO budgets using this build's CLI for Parquet inputs",
+        help="verify exact A/B results at default, zero and intermediate CBO budgets using this build's CLI for Parquet inputs",
     )
     args = parser.parse_args()
     flag = "current_setting('debug_enable_cbo')"
@@ -206,19 +223,24 @@ def main():
             check_pairs(args, root, mode, batch, verdicts, 2, mode)
 
         if args.float_joins:
-            batch, verdicts = [], []
-            for key, sql, orders in float_joins(args, root):
-                (queries / f"{key}.sql").write_text(sql)
-                # Each side must repeat as reference even when the driver stops a sequence on its first difference.
-                for order in orders:
-                    batch.append(f"{key} {order}\n")
-                    verdicts.extend((key, side, "equal" if j else "first") for j, side in enumerate(order))
             failures = []
-            for mode in ("observe", "observe-seed"):
-                try:
-                    check_pairs(args, root, mode, batch, verdicts, 0, f"float-joins-{mode}")
-                except RuntimeError as error:
-                    failures.append(f"{mode}\n{error}")
+            for composite, modes in (
+                (False, (("observe", None), ("observe-seed", None))),
+                (True, (("observe", 37500),)),
+            ):
+                batch, verdicts = [], []
+                for key, sql, orders in float_joins(args, root, composite):
+                    (queries / f"{key}.sql").write_text(sql)
+                    # Repeat each reference side even when the first difference ends the sequence.
+                    for order in orders:
+                        batch.append(f"{key} {order}\n")
+                        verdicts.extend((key, side, "equal" if j else "first") for j, side in enumerate(order))
+                for mode, budget in modes:
+                    name = f"float-joins-{mode}" + (f"-{budget}" if budget is not None else "")
+                    try:
+                        check_pairs(args, root, mode, batch, verdicts, 0, name, budget)
+                    except RuntimeError as error:
+                        failures.append(f"{name}\n{error}")
             if failures:
                 raise RuntimeError("\n".join(failures))
 
