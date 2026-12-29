@@ -1,3 +1,4 @@
+#include "join_parameters.hpp"
 #include "duckdb/optimizer/cbo/search/memo.hpp"
 #include "duckdb/logging/planning_callback_profiler.hpp"
 #include "duckdb/optimizer/cbo/search/search_scheduler.hpp"
@@ -1952,22 +1953,7 @@ static bool OperatorParametersEqual(const LogicalOperator &left, const LogicalOp
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &a = left.Cast<LogicalComparisonJoin>();
 		auto &b = right.Cast<LogicalComparisonJoin>();
-		if (a.join_type != b.join_type || a.mark_index != b.mark_index || a.mark_types != b.mark_types ||
-		    a.duplicate_eliminated_columns.size() != b.duplicate_eliminated_columns.size() ||
-		    a.delim_flipped != b.delim_flipped || a.left_projection_map != b.left_projection_map ||
-		    a.right_projection_map != b.right_projection_map || a.conditions.size() != b.conditions.size()) {
-			return false;
-		}
-		for (idx_t i = 0; i < a.conditions.size(); i++) {
-			if (a.conditions[i].IsComparison() != b.conditions[i].IsComparison()) {
-				return false;
-			}
-			if (a.conditions[i].IsComparison() &&
-			    a.conditions[i].GetComparisonType() != b.conditions[i].GetComparisonType()) {
-				return false;
-			}
-		}
-		return true;
+		return SameComparisonJoinParameters(a, b);
 	}
 	default:
 		return true;

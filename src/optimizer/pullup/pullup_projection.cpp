@@ -132,9 +132,9 @@ unique_ptr<LogicalOperator> FilterPullup::PullupProjection(unique_ptr<LogicalOpe
 	for (auto &expr : filters_expr_pullup) {
 		export_filter(*expr);
 	}
-	if (context) {
+	if (context.client) {
 		FilterCombiner::GenerateProjectionFilters(
-		    *context, filters_expr_pullup,
+		    *context.client, filters_expr_pullup,
 		    [&](const Expression &expr) { return LookupOutput(expr, proj, projections); }, exported);
 	}
 	// Retain the full batch: its predicates can guard fallible operators above this projection.

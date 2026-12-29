@@ -1,3 +1,4 @@
+#include "../search/join_parameters.hpp"
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
@@ -960,6 +961,7 @@ struct RelationFilterGeneration {
 		vector<reference<const Expression>> expressions;
 		vector<unique_ptr<Expression>> remapped_expressions;
 		optional<JoinType> join_type;
+		bool decomposed = false;
 		bool frozen_expressions = false;
 		bool seen = false;
 		bool can_match_filter = false;
@@ -1237,7 +1239,13 @@ struct RelationFilterGeneration {
 			paid = false;
 			profile.Mark(1);
 			if (pull_up) {
-				FilterPullup pullup(context.optimizer.context);
+				FilterPullup::JoinDecomposition retire = [&](const LogicalComparisonJoin &join) {
+					auto found = original_nodes.find(reinterpret_cast<uintptr_t>(&join));
+					if (found != original_nodes.end()) {
+						found->second.decomposed = true;
+					}
+				};
+				FilterPullup pullup(context.optimizer.context, false, false, retire);
 				fragment->GetPlan() = pullup.Rewrite(std::move(fragment->GetPlan()));
 			}
 			profile.Mark(2);
@@ -1340,7 +1348,9 @@ struct RelationFilterGeneration {
 				    !changed && op.type == LogicalOperatorType::LOGICAL_FILTER && !op.HasProjectionMap();
 				remaining_cross_products += op.type == LogicalOperatorType::LOGICAL_CROSS_PRODUCT;
 				remaining_nodes++;
-				auto found = original_nodes.find(compare_filter ? entry.expected : id);
+				// A decomposed join's address may already belong to its replacement.
+				const bool compare_join = !changed && op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+				auto found = original_nodes.find(compare_filter || compare_join ? entry.expected : id);
 				optional_ptr<OriginalNode> original;
 				if (found != original_nodes.end()) {
 					original = found->second;
@@ -1349,15 +1359,23 @@ struct RelationFilterGeneration {
 					changed = true;
 				} else if (compare_filter) {
 					changed = nested_estimate || !original->MatchesFilter(op);
-				} else if (entry.expected != id) {
+				} else if (!original->decomposed && entry.expected != id) {
 					changed = true;
 				} else if (original->frozen_expressions) {
 					changed = changed || !Expression::ListEquals(original->source->expressions, op.expressions);
 				} else {
+					if (original->decomposed) {
+						changed = changed || nested_estimate || !original->source ||
+						          !SameComparisonJoinParameters(original->source->Cast<LogicalComparisonJoin>(),
+						                                        op.Cast<LogicalComparisonJoin>());
+					}
 					idx_t index = 0;
 					LogicalOperatorVisitor::EnumerateExpressions(op, [&](const unique_ptr<Expression> *value) {
-						changed = changed || index >= original->expressions.size() ||
-						          !original->expressions[index].get().Equals(**value);
+						if (!changed && index < original->expressions.size()) {
+							auto &before = original->expressions[index].get();
+							changed = original->decomposed ? !SharedExpressionEquality {nullptr}(before, **value)
+							                               : !before.Equals(**value);
+						}
 						index++;
 					});
 					changed = changed || index != original->expressions.size();

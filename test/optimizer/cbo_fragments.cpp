@@ -1140,6 +1140,42 @@ TEST_CASE("CBO generated CTE fragments validate consumer ownership and layout",
 	con.Rollback();
 }
 
+TEST_CASE("Filter pullup reports only dismantled joins before it moves their conditions",
+          "[cbo][cbo_filter_region][cbo_join_decomposition]") {
+	const bool nested = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE keys_table(k INTEGER)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	string sql = "SELECT a.k FROM keys_table a JOIN keys_table b ON a.k=b.k";
+	if (nested) {
+		sql += " JOIN keys_table c ON b.k<c.k";
+	}
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto root = std::move(planner.plan->children[0]);
+	REQUIRE(root->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	vector<ExpressionType> comparisons;
+	FilterPullup::JoinDecomposition observe = [&](const LogicalComparisonJoin &join) {
+		REQUIRE(join.conditions.size() == 1);
+		REQUIRE(join.conditions.front().IsComparison());
+		comparisons.push_back(join.conditions.front().GetComparisonType());
+	};
+	FilterPullup pullup(*con.context, false, false, observe);
+	root = pullup.Rewrite(std::move(root));
+	if (nested) {
+		CHECK(comparisons == vector<ExpressionType> {ExpressionType::COMPARE_EQUAL, ExpressionType::COMPARE_LESSTHAN});
+		CHECK(root->type == LogicalOperatorType::LOGICAL_FILTER);
+	} else {
+		CHECK(comparisons.empty());
+		CHECK(root->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("Opaque fragment inputs survive native projection and set rewrites without becoming empty relations",
           "[cbo][cbo_opaque_input]") {
 	const auto mode = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5), idx_t(6), idx_t(7));

@@ -12,22 +12,35 @@
 #include "duckdb/planner/logical_operator.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/common/vector.hpp"
+#include <functional>
 
 namespace duckdb {
 class ClientContext;
+class LogicalComparisonJoin;
 
 class FilterPullup {
 public:
+	//! Called before pullup replaces a comparison join with a cross product.
+	using JoinDecomposition = std::function<void(const LogicalComparisonJoin &)>;
 	//! The context is needed for the collations an EXCEPT / INTERSECT compares its columns with
-	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false, bool add_column = false)
-	    : context(context), can_pullup(pullup), can_add_column(add_column) {
+	explicit FilterPullup(optional_ptr<ClientContext> context = nullptr, bool pullup = false, bool add_column = false,
+	                      optional_ptr<const JoinDecomposition> on_decompose = nullptr)
+	    : FilterPullup(RewriteContext {context, on_decompose}, pullup, add_column) {
 	}
 
 	//! Perform filter pullup
 	unique_ptr<LogicalOperator> Rewrite(unique_ptr<LogicalOperator> op);
 
 private:
-	optional_ptr<ClientContext> context;
+	struct RewriteContext {
+		optional_ptr<ClientContext> client;
+		optional_ptr<const JoinDecomposition> on_decompose;
+	};
+	explicit FilterPullup(RewriteContext context, bool pullup = false, bool add_column = false)
+	    : context(context), can_pullup(pullup), can_add_column(add_column) {
+	}
+
+	RewriteContext context;
 	vector<unique_ptr<Expression>> filters_expr_pullup;
 
 	// only pull up filters when there is a fork

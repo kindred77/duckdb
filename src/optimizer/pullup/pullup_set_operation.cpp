@@ -23,7 +23,7 @@ static unique_ptr<Expression> BindSetConstraint(unique_ptr<Expression> filter, L
 
 unique_ptr<LogicalOperator> FilterPullup::PullupSetOperation(unique_ptr<LogicalOperator> op) {
 	D_ASSERT(op->type == LogicalOperatorType::LOGICAL_INTERSECT || op->type == LogicalOperatorType::LOGICAL_EXCEPT);
-	if (!context) {
+	if (!context.client) {
 		return FinishPullup(std::move(op));
 	}
 	auto &setop = op->Cast<LogicalSetOperation>();
@@ -31,7 +31,7 @@ unique_ptr<LogicalOperator> FilterPullup::PullupSetOperation(unique_ptr<LogicalO
 	FilterPullup right_pullup(context, op->type == LogicalOperatorType::LOGICAL_INTERSECT, false);
 	op->children[0] = left_pullup.Rewrite(std::move(op->children[0]));
 	op->children[1] = right_pullup.Rewrite(std::move(op->children[1]));
-	auto comparisons = setop.GetComparisons(*context);
+	auto comparisons = setop.GetComparisons(*context.client);
 	vector<reference<const Expression>> left_keys, right_keys;
 	for (auto &comparison : comparisons) {
 		left_keys.push_back(comparison.GetLHS());
@@ -86,8 +86,8 @@ unique_ptr<LogicalOperator> FilterPullup::PullupUnion(unique_ptr<LogicalOperator
 		for (idx_t i = 0; i < bindings.size(); i++) {
 			auto key = make_uniq<BoundColumnRefExpression>(child->types[i], bindings[i]);
 			key_expressions.push_back(std::move(key));
-			if (!setop.setop_all && context) {
-				ExpressionBinder::PushCollation(*context, key_expressions.back(), child->types[i]);
+			if (!setop.setop_all && context.client) {
+				ExpressionBinder::PushCollation(*context.client, key_expressions.back(), child->types[i]);
 			}
 			keys.push_back(*key_expressions.back());
 		}

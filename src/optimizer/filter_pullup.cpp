@@ -203,6 +203,9 @@ unique_ptr<LogicalOperator> FilterPullup::PullupInnerJoin(unique_ptr<LogicalOper
 	switch (op->type) {
 	case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
 		auto &comp_join = op->Cast<LogicalComparisonJoin>();
+		if (context.on_decompose) {
+			(*context.on_decompose)(comp_join);
+		}
 		for (auto &cond : comp_join.conditions) {
 			expressions.push_back(JoinCondition::CreateExpression(std::move(cond)));
 		}
