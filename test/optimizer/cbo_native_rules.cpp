@@ -8660,8 +8660,8 @@ TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabl
           "[cbo][cbo_native_rules][cbo_grouped_join_layout]") {
 	const auto disabled = GENERATE(string(""), string("statistics_propagation"), string("build_side_probe_side"),
 	                               string("filter_pushdown"));
-	enum class Input : uint8_t { GROUPED, FILTERED, OUTER };
-	const auto input = GENERATE(Input::GROUPED, Input::FILTERED, Input::OUTER);
+	enum class Input : uint8_t { GROUPED, FILTERED, OUTER, EIGHT, NINE };
+	const auto input = GENERATE(Input::GROUPED, Input::FILTERED, Input::OUTER, Input::EIGHT, Input::NINE);
 	auto run = [&](idx_t allowance) {
 		CAPTURE(disabled, input, allowance);
 		DuckDB db(nullptr);
@@ -8674,9 +8674,13 @@ TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabl
 		Parser parser(*con.context);
 		if (input == Input::OUTER) {
 			parser.ParseQuery("SELECT count(v) FROM d LEFT JOIN f ON d.k=f.k AND d.g=f.j WHERE v IS NULL OR v<10");
-		} else if (input == Input::FILTERED) {
-			parser.ParseQuery(
-			    "SELECT g,count(*) FROM f JOIN d USING(k) JOIN e USING(j) WHERE f.k>0 AND e.j>0 GROUP BY g");
+		} else if (input != Input::GROUPED) {
+			string sql = "SELECT d.g,count(*) FROM f JOIN d USING(k) JOIN e USING(j)";
+			const idx_t extra = input == Input::FILTERED ? 0 : input == Input::EIGHT ? 5 : 6;
+			for (idx_t i = 0; i < extra; i++) {
+				sql += " JOIN d d" + to_string(i) + " USING(k)";
+			}
+			parser.ParseQuery(sql + " WHERE f.k>0 AND e.j>0 GROUP BY d.g");
 		} else {
 			parser.ParseQuery("SELECT g,sum(v) FROM f JOIN d USING(k) JOIN e USING(j) GROUP BY g");
 		}
@@ -8703,21 +8707,21 @@ TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabl
 		jobs.ScheduleExploration(scheduler, root);
 		if (allowance) {
 			const auto revision = memo.GetRevision();
-			idx_t pauses = 0;
-			for (; pauses < 4096; pauses++) {
+			while (true) {
+				const auto before = budget.GetConsumedWork();
 				SearchBudget::WorkScope slice(budget, allowance, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
 				if (scheduler.ExecuteTasks() == SchedulerResult::COMPLETED) {
 					break;
 				}
+				REQUIRE(budget.GetConsumedWork() > before);
 				if (search.GetCandidateRecords().empty()) {
 					CHECK(memo.GetRevision() == revision);
 				}
 			}
-			REQUIRE(pauses < 4096);
 		} else {
 			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 		}
-		if (disabled.empty()) {
+		if (disabled.empty() && input != Input::NINE) {
 			REQUIRE(search.GetCandidateRecords().size() == 1);
 			auto &record = search.GetCandidateRecords().front();
 			REQUIRE(memo.GetLogicalGroupExpressions(record.target).size() == 2);
@@ -8732,7 +8736,7 @@ TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabl
 				REQUIRE(result->RowCount() == 2);
 				for (idx_t row = 0; row < 2; row++) {
 					auto group = result->Collection().GetValue(0, row).GetValue<int64_t>();
-					if (input == Input::FILTERED) {
+					if (input != Input::GROUPED) {
 						CHECK(result->Collection().GetValue(1, row) == Value::BIGINT(8));
 					} else {
 						CHECK(result->Collection().GetValue(1, row) == Value::DOUBLE(group == 0 ? 261 : 174));

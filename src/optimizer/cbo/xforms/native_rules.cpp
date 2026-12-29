@@ -2443,8 +2443,8 @@ struct JoinLayoutCheck {
 	bool scalar;
 	vector<reference<const MemoBinding>> pending;
 	bool entered = false;
-	idx_t leaves = 0;
-	idx_t splits = 1;
+	idx_t leaves = 1;
+	idx_t splits = 3;
 	idx_t nodes = 0;
 	idx_t paid = 0;
 
@@ -2455,9 +2455,10 @@ struct JoinLayoutCheck {
 		while (!pending.empty()) {
 			auto &current = pending.back().get();
 			if (!entered) {
-				if (!step() || !current.expression.IsValid() || ++nodes > 16) {
+				if (!step() || !current.expression.IsValid()) {
 					return false;
 				}
+				++nodes;
 				entered = true;
 			}
 			auto &snapshot = context.memo.GetOperatorSnapshot(current.expression);
@@ -2466,11 +2467,15 @@ struct JoinLayoutCheck {
 			}
 			auto &op = snapshot.GetOperator();
 			if (op.type == LogicalOperatorType::LOGICAL_GET) {
-				if (++leaves > 8 || op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+				if (op.Cast<LogicalGet>().function.stability == FunctionStability::VOLATILE) {
+					return false;
+				}
+			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+				// Each binary join adds one leaf. A filter adds work but no join inputs.
+				if (++leaves > 8) {
 					return false;
 				}
 				splits *= 3;
-			} else if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				auto &join = op.Cast<LogicalComparisonJoin>();
 				const bool allowed = scalar ? join.join_type == JoinType::LEFT || join.join_type == JoinType::RIGHT
 				                            : join.join_type == JoinType::INNER;
