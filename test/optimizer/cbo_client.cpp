@@ -377,6 +377,30 @@ TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
 	}
 }
 
+static void CheckFloatingGroup(Connection &con, const PlanningObservation &observed, const string &sql) {
+	CAPTURE(sql);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+	auto native = con.Query(sql);
+	REQUIRE_NO_FAIL(*native);
+	REQUIRE(native->Collection().Count() <= 1);
+	REQUIRE(observed.path == PlanningPath::NATIVE);
+	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+	for (auto setting : {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
+		CAPTURE(setting);
+		REQUIRE_NO_FAIL(con.Query(setting));
+		auto result = con.Query(sql);
+		REQUIRE_NO_FAIL(*result);
+		REQUIRE(observed.path == PlanningPath::CBO);
+		REQUIRE(result->GetTypes() == native->GetTypes());
+		CHECK(result->Collection().Count() == native->Collection().Count());
+		if (result->Collection().Count() && native->Collection().Count()) {
+			for (idx_t col = 0; col < native->ColumnCount(); col++) {
+				CHECK(result->Collection().GetValue(col, 0) == native->Collection().GetValue(col, 0));
+			}
+		}
+	}
+}
+
 TEST_CASE("CBO preserves floating group membership when aggregate states become identical",
           "[cbo][cbo_client][cbo_common_aggregate_state]") {
 	const auto disabled = GENERATE("", "common_aggregate", "statistics_propagation");
@@ -384,31 +408,32 @@ TEST_CASE("CBO preserves floating group membership when aggregate states become 
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT 0::INTEGER g,i FROM range(128) t(i)"));
 	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	CAPTURE(disabled);
 	auto observed = PlanningObservation::Register(*con.context);
 	for (string other : {"sum(0.1::DOUBLE)", "sum(0.2::DOUBLE/2)", "sum(0.1::DOUBLE) FILTER (WHERE true)",
 	                     "sum(0.1::DOUBLE) FILTER (WHERE i>=0)", "sum(0.1::DOUBLE) FILTER (WHERE i>0)"}) {
 		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
 			const auto sql = "SELECT g,sum(0.1::DOUBLE) s," + other + " t FROM m GROUP BY g" + suffix;
-			CAPTURE(disabled, sql);
-			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
-			auto native = con.Query(sql);
-			REQUIRE_NO_FAIL(*native);
-			REQUIRE(observed->path == PlanningPath::NATIVE);
-			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-			for (auto setting : {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
-				CAPTURE(setting);
-				REQUIRE_NO_FAIL(con.Query(setting));
-				auto result = con.Query(sql);
-				REQUIRE_NO_FAIL(*result);
-				REQUIRE(observed->path == PlanningPath::CBO);
-				REQUIRE(result->GetTypes() == native->GetTypes());
-				CHECK(result->Collection().Count() == native->Collection().Count());
-				if (result->Collection().Count() && native->Collection().Count()) {
-					for (idx_t col = 0; col < native->ColumnCount(); col++) {
-						CHECK(result->Collection().GetValue(col, 0) == native->Collection().GetValue(col, 0));
-					}
-				}
-			}
+			CheckFloatingGroup(con, *observed, sql);
+		}
+	}
+}
+
+TEST_CASE("Conditional aggregates preserve floating join group membership before exploration",
+          "[cbo][cbo_client][cbo_conditional_group_state]") {
+	const auto disabled = GENERATE("", "case_to_filter_aggregate", "partial_aggregate_pushdown");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (string other :
+	     {"count(CASE WHEN j=1 THEN 1 END)", "sum(CASE WHEN j=1 THEN i END)", "count(*) FILTER (WHERE j=1)"}) {
+		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			const auto sql = "SELECT g,sum(0.1::DOUBLE) s," + other + " FROM m JOIN d USING(i) GROUP BY g" + suffix;
+			CheckFloatingGroup(con, *observed, sql);
 		}
 	}
 }

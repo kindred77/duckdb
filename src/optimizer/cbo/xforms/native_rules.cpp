@@ -2414,11 +2414,6 @@ void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry) {
 	}
 }
 
-static bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
-	return bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT &&
-	       !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating();
-}
-
 static bool MatchesJoinLayout(const LogicalOperator &op, bool filtered) {
 	auto &aggr = op.Cast<LogicalAggregate>();
 	if (aggr.groups.empty()) {

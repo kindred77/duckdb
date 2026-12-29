@@ -5,6 +5,11 @@
 
 namespace duckdb {
 
+inline bool OrderSensitiveFloat(const BoundAggregateExpression &bound) {
+	return bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT &&
+	       !bound.GetChildren().empty() && bound.GetChildren().front()->GetReturnType().IsFloating();
+}
+
 inline bool HasCaseArgument(const BoundAggregateExpression &aggregate) {
 	auto &args = aggregate.GetChildren();
 	return args.size() == 1 && args.front()->GetExpressionClass() == ExpressionClass::BOUND_CASE;

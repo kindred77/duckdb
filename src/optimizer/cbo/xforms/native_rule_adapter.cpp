@@ -65,6 +65,25 @@
 namespace duckdb {
 
 namespace {
+// Clustered constant updates can combine a run at once instead of adding one row at a time.
+bool HasOrderSensitiveConstant(const BoundAggregateExpression &aggregate) {
+	return !aggregate.GetFilter() && !aggregate.GetOrderBys() && !aggregate.IsDistinct() &&
+	       aggregate.Function().HasStateClusterUpdateCallback() && OrderSensitiveFloat(aggregate) &&
+	       aggregate.GetChildren().size() == 1 && aggregate.GetChildren().front()->IsFoldable();
+}
+
+bool HasOrderSensitiveConstant(const LogicalAggregate &aggr) {
+	if (aggr.groups.empty()) {
+		return false;
+	}
+	for (auto &expr : aggr.expressions) {
+		if (HasOrderSensitiveConstant(expr->Cast<BoundAggregateExpression>())) {
+			return true;
+		}
+	}
+	return false;
+}
+
 bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	if (budget.GetRemainingWork() < nodes) {
 		return false;
@@ -547,6 +566,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_nested_projection = false;
 	bool projected_case = false;
 	bool has_conditional_aggregate = false;
+	bool requires_case_rewrite = false;
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool needs_output_pruning = false;
@@ -644,6 +664,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			aggregate_count++;
 			// Unused states can change how the remaining aggregates combine their inputs.
 			needs_output_pruning |= op.expressions.size() > 1;
+			bool conditional = false;
+			bool sensitive_constant = false;
 			idx_t order_dependent = 0;
 			bool filtered = false;
 			optional_ptr<const BoundColumnRefExpression> count_column;
@@ -652,6 +674,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 				auto &aggregate = expression->Cast<BoundAggregateExpression>();
 				if (aggregate.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
 					order_dependent++;
+					sensitive_constant |= HasOrderSensitiveConstant(aggregate);
 					filtered |= bool(aggregate.GetFilter());
 				}
 				auto &args = aggregate.GetChildren();
@@ -663,10 +686,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					other_input |= !count;
 				}
 				if (HasCaseArgument(aggregate)) {
-					has_conditional_aggregate |= !preserve_distinct || !aggregate.IsDistinct();
+					conditional |= !preserve_distinct || !aggregate.IsDistinct();
 					distinct_case |= aggregate.IsDistinct();
 				}
 			}
+			has_conditional_aggregate |= conditional;
+			requires_case_rewrite |= conditional && sensitive_constant && !op.Cast<LogicalAggregate>().groups.empty();
 			if (order_dependent > 1 && !optimizer.OptimizerDisabled(OptimizerType::COMMON_AGGREGATE)) {
 				share_aggregate_states = true;
 				simplify_aggregate_filters |= filtered;
@@ -852,12 +877,31 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		resolve_types();
 	}
 	// Keep DISTINCT CASE inputs available for the grouped alternative in Memo.
-	if (has_conditional_aggregate && reserve_pass(OptimizerType::CASE_TO_FILTER_AGGREGATE)) {
-		AggregateFunctionRewriter rewriter(optimizer);
-		auto defer =
-		    optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) ? nullptr : DeferJoinAggregate;
-		rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer);
-		resolve_types();
+	if (has_conditional_aggregate && read_only_ctes &&
+	    !optimizer.OptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE)) {
+		const bool reserved = ReserveInputPass(budget, nodes);
+		// Removing a clustered companion can change the result of an order-sensitive constant update.
+		if (reserved || requires_case_rewrite) {
+			if (!reserved) {
+				for (idx_t i = 0; i < nodes; i++) {
+					budget.RecordMandatoryWork();
+				}
+			}
+			AggregateFunctionRewriter rewriter(optimizer);
+			auto defer =
+			    optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) ? nullptr : DeferJoinAggregate;
+			if (!reserved) {
+				defer = [](const LogicalAggregate &aggr) {
+					return !HasOrderSensitiveConstant(aggr);
+				};
+			} else if (defer && requires_case_rewrite) {
+				defer = [](const LogicalAggregate &aggr) {
+					return DeferJoinAggregate(aggr) && !HasOrderSensitiveConstant(aggr);
+				};
+			}
+			rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer);
+			resolve_types();
+		}
 	}
 	bool removed_keys = false;
 	if (has_order_keys && reserve_pass(OptimizerType::REDUNDANT_ORDER_KEYS)) {

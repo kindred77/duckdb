@@ -110,7 +110,7 @@ public:
 	std::function<bool(OptimizerType)> disabled;
 };
 
-//! The rewrite of one aggregate, as an AggregateRewriteAnalyzer has planned it
+//! The planned rewrite of one aggregate
 struct AnalyzedAggregateRewrite {
 	virtual ~AnalyzedAggregateRewrite() = default;
 
@@ -127,15 +127,6 @@ struct AnalyzedAggregateRewrite {
 	virtual unique_ptr<Expression> CreateProjectionExpression(Optimizer &optimizer,
 	                                                          unique_ptr<Expression> aggregate_ref,
 	                                                          vector<unique_ptr<Expression>> helper_refs) const = 0;
-};
-
-//! Plans the rewrite of an aggregate in one step, instead of the matcher and the callbacks of an AggregateRewriteRule
-class AggregateRewriteAnalyzer {
-public:
-	virtual ~AggregateRewriteAnalyzer() = default;
-
-	//! Returns the rewrite of the aggregate, or nullptr if the aggregate stays as it is
-	virtual unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) = 0;
 };
 
 static unique_ptr<SetTypesMatcher> GetSmallIntegerTypesMatcher() {
@@ -614,7 +605,7 @@ struct CaseToFilterRewrite : public AnalyzedAggregateRewrite {
 	}
 };
 
-class CaseToFilterRule : public AggregateRewriteAnalyzer {
+class CaseToFilterRule {
 public:
 	CaseToFilterRule(Optimizer &optimizer_p, LogicalOperator &root, bool use_statistics_p, bool preserve_distinct_p)
 	    : optimizer(optimizer_p), nullability(optimizer_p.context, root),
@@ -869,10 +860,9 @@ public:
 	bool changed = false;
 	bool (*defer)(const LogicalAggregate &) = nullptr;
 
-	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) override {
+	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) {
 		ConditionalAggregate input;
-		if ((defer && defer(aggr)) || !MatchConditionalAggregate(expr, input) ||
-		    (preserve_distinct && input.aggregate->IsDistinct())) {
+		if (!MatchConditionalAggregate(expr, input) || (preserve_distinct && input.aggregate->IsDistinct())) {
 			return nullptr;
 		}
 		const auto kind = GetKind(aggr, input);
@@ -921,14 +911,13 @@ public:
 	                                  const std::function<void()> &checkpoint = {})
 	    : optimizer(optimizer), rule(rule), checkpoint(checkpoint) {
 	}
-	AggregateFunctionRewriterInternal(Optimizer &optimizer, AggregateRewriteAnalyzer &analyzer)
+	AggregateFunctionRewriterInternal(Optimizer &optimizer, CaseToFilterRule &analyzer)
 	    : optimizer(optimizer), analyzer(analyzer) {
 	}
 
 private:
 	AggregateFunctionRewriterInternal(Optimizer &optimizer, optional_ptr<AggregateRewriteRule> rule,
-	                                  optional_ptr<AggregateRewriteAnalyzer> analyzer,
-	                                  const std::function<void()> &checkpoint)
+	                                  optional_ptr<CaseToFilterRule> analyzer, const std::function<void()> &checkpoint)
 	    : optimizer(optimizer), rule(rule), analyzer(analyzer), checkpoint(checkpoint) {
 	}
 
@@ -1064,7 +1053,7 @@ private:
 
 	void RewriteAggregates(unique_ptr<LogicalOperator> &op, RewriteProgress &state) {
 		auto &aggr = op->Cast<LogicalAggregate>();
-		if (rule && rule->ShouldSkip(aggr)) {
+		if ((rule && rule->ShouldSkip(aggr)) || (analyzer && analyzer->defer && analyzer->defer(aggr))) {
 			return;
 		}
 		if (!state.next) {
@@ -1206,7 +1195,7 @@ private:
 	Optimizer &optimizer;
 	//! The rewrites are either those of a rule or those that an analyzer plans
 	optional_ptr<AggregateRewriteRule> rule;
-	optional_ptr<AggregateRewriteAnalyzer> analyzer;
+	optional_ptr<CaseToFilterRule> analyzer;
 	std::function<void()> checkpoint;
 	column_binding_map_t<ColumnBinding> &Bindings() {
 		return scope ? *scope : aggregate_map;
