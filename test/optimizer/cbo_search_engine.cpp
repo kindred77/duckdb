@@ -6756,8 +6756,11 @@ TEST_CASE("CBO stage rule policies reject invalid IDs and changes to a frozen id
 	}
 	SECTION("same identity with a different policy") {
 		REQUIRE(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {}}}).best);
+		const auto before = budget.GetMandatoryWorkCount();
 		CHECK_THROWS_MATCHES(engine.OptimizeStages(root, required, {{SearchStageId(1), vector<RuleId> {RuleId(0)}}}),
 		                     std::exception, ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("stage")));
+		// Validate the stage and its one rule before rejecting the policy change.
+		CHECK(budget.GetMandatoryWorkCount() - before == 2);
 	}
 	con.Rollback();
 }

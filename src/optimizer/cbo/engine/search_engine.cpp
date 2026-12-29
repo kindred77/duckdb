@@ -10,7 +10,8 @@
 
 namespace duckdb {
 
-bool SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget) {
+template <class F>
+static bool ValidateStages(const vector<SearchStage> &stages, SearchBudget &budget, F &&select_rules) {
 	if (stages.empty()) {
 		throw InvalidInputException("CBO search requires at least one stage");
 	}
@@ -29,17 +30,17 @@ bool SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, 
 			throw InvalidInputException("CBO pricing recovery stage requires an empty exploration rule set");
 		}
 		explore |= active;
-		if (stage.exploration_rules) {
-			unordered_set<idx_t> rules;
-			for (auto rule : *stage.exploration_rules) {
-				budget.RecordMandatoryWork();
-				if (!rule.IsValid() || rule.index >= rule_count || !rules.insert(rule.index).second) {
-					throw InvalidInputException("CBO stage requires valid unique exploration rule IDs");
-				}
-			}
-		}
+		select_rules(stage);
 	}
 	return explore;
+}
+
+bool SearchStage::Validate(const vector<SearchStage> &stages, idx_t rule_count, SearchBudget &budget) {
+	return ValidateStages(stages, budget, [&](const SearchStage &stage) {
+		if (stage.exploration_rules && !stage.exploration_rules->empty()) {
+			MemoSearch::RuleMask(*stage.exploration_rules, rule_count, budget);
+		}
+	});
 }
 
 ChildOptimizationRequest SearchCandidate::RequestChild(NativeStatisticsProvider &statistics, idx_t slot,
@@ -2251,14 +2252,13 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
                                           SearchEnvironment environment, OptimizationInputs inputs) {
 	return state->Run([&]() -> SearchResult {
 		auto sequence = stages;
-		SearchStage::Validate(sequence, state->jobs.GetExplorationRuleCount(), state->budget);
-		for (const auto &stage : sequence) {
+		ValidateStages(sequence, state->budget, [&](const SearchStage &stage) {
 			auto enabled = state->jobs.SelectExplorationRules(stage.exploration_rules);
 			auto entry = state->frozen_stage_rules.try_emplace(stage.id.index, std::move(enabled));
 			if (!entry.second && entry.first->second != enabled) {
 				throw InvalidInputException("Cannot change a frozen CBO stage rule policy");
 			}
-		}
+		});
 		state->stage_results.clear();
 		shared_ptr<const CostContext> best;
 		bool limited = false;

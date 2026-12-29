@@ -1040,18 +1040,23 @@ idx_t MemoSearch::GetExplorationRuleCount() const {
 	return state->rules ? state->rules->registry.GetRuleCount() : 0;
 }
 
-vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &selection) const {
-	if (!selection) {
-		return state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
-	}
-	vector<bool> selected(GetExplorationRuleCount(), false);
-	for (auto rule : *selection) {
-		state->budget.RecordMandatoryWork();
+vector<bool> MemoSearch::RuleMask(const vector<RuleId> &selection, idx_t rule_count, SearchBudget &budget) {
+	vector<bool> selected(rule_count, false);
+	for (auto rule : selection) {
+		budget.RecordMandatoryWork();
 		if (!rule.IsValid() || rule.index >= selected.size() || selected[rule.index]) {
 			throw InvalidInputException("CBO stage requires valid unique exploration rule IDs");
 		}
 		selected[rule.index] = true;
 	}
+	return selected;
+}
+
+vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &selection) const {
+	if (!selection) {
+		return state->rules ? state->rules->GetEnabledExplorationRules() : vector<bool>();
+	}
+	auto selected = RuleMask(*selection, GetExplorationRuleCount(), state->budget);
 	// Check duplicates before disabling any explicitly selected rule.
 	for (auto rule : *selection) {
 		selected[rule.index] = state->rules->IsRuleEnabled(state->rules->registry.GetExplorationRule(rule));

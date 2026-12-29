@@ -14,7 +14,7 @@ public:
 	~MemoSearch();
 	MemoSearch(const MemoSearch &) = delete;
 	MemoSearch &operator=(const MemoSearch &) = delete;
-	idx_t GetExplorationRuleCount() const;
+	static vector<bool> RuleMask(const vector<RuleId> &selection, idx_t rule_count, SearchBudget &budget);
 	vector<bool> SelectExplorationRules(const optional<vector<RuleId>> &selection) const;
 	void Prepare(idx_t stage = 0, optional<vector<bool>> exploration_rules = nullopt);
 	bool HasExplorationRules() const;
@@ -29,6 +29,7 @@ public:
 private:
 	friend class NativeRuleSearch;
 	idx_t GetExplorationStage() const;
+	idx_t GetExplorationRuleCount() const;
 
 	struct State;
 	unique_ptr<State> state;
