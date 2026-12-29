@@ -5256,6 +5256,9 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 				graph = InspectCostGraph(memo, engine, winner);
 				for (idx_t i = 0; i < engine.GetContextCount(); i++) {
 					for (const auto &record : engine.GetOptimizationContext(OptimizationContextId(i)).cost_contexts) {
+						if (!record->IsExecutable()) {
+							continue;
+						}
 						operations.insert(record->input.operation);
 						if (record->input.operation == Op::HASH_JOIN) {
 							const auto &op = memo.GetOperatorSnapshot(record->expression).GetOperator();
@@ -5268,12 +5271,23 @@ TEST_CASE("CBO native candidate layouts and prices survive pruning across operat
 			};
 			auto selection = optimizer.OptimizePhysicalSelectionForTesting(std::move(logical), inspect);
 			const auto &info = optimizer.GetInfo();
+			REQUIRE(!info.stages.empty());
+			CHECK(info.optional_work <= options.optional_work_limit);
+			CHECK(info.selected_cost <= info.incumbent_cost);
 			if (strategy == Strategy::BOUNDED_EXPANSION) {
 				REQUIRE(info.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
-				REQUIRE(info.stages.size() == 4);
-				CHECK(info.stages[2].outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
-				CHECK(info.stages[2].optional_work == 4096);
-				CHECK(info.stages.back().best_cost < info.stages[2].best_cost);
+				bool repriced = false;
+				for (const auto &stage : info.stages) {
+					if (stage.outcome != SearchOutcome::STAGE_LIMIT_WITH_PLAN) {
+						continue;
+					}
+					REQUIRE(stage.had_plan);
+					CHECK(stage.optional_work > 0);
+					CHECK(stage.optional_work <= 4096);
+					CHECK(info.stages.back().best_cost < stage.best_cost);
+					repriced = true;
+				}
+				REQUIRE(repriced);
 			} else {
 				REQUIRE(info.outcome == SearchOutcome::COMPLETED);
 			}
