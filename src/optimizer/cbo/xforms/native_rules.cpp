@@ -2953,6 +2953,7 @@ void RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 
 	NativeRuleDefinition layout;
 	layout.name = "grouped_join_layout";
+	layout.stage_independent = true;
 	layout.option = OptimizerType::JOIN_ORDER;
 	layout.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	layout.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,

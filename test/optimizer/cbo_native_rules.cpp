@@ -8721,6 +8721,12 @@ TEST_CASE("CBO aggregate join layouts retain scan occurrences and respect disabl
 		} else {
 			REQUIRE(scheduler.ExecuteTasks() == SchedulerResult::COMPLETED);
 		}
+		const auto triggers = search.GetRuleTriggers().size();
+		jobs.Prepare(1, jobs.SelectExplorationRules(selected));
+		SearchScheduler next(budget);
+		jobs.ScheduleExploration(next, root);
+		REQUIRE(next.ExecuteTasks() == SchedulerResult::COMPLETED);
+		CHECK(search.GetRuleTriggers().size() == triggers);
 		if (disabled.empty() && input != Input::NINE) {
 			REQUIRE(search.GetCandidateRecords().size() == 1);
 			auto &record = search.GetCandidateRecords().front();
