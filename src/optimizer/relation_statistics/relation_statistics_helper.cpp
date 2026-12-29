@@ -593,15 +593,13 @@ optional_idx RelationStatisticsHelper::JoinCardinalityBound(JoinType type, optio
 		if (right.IsValid() && right.GetIndex() == 0) {
 			return left;
 		}
-		return AddCardinalityBounds(MultiplyCardinalityBounds(left, right), left);
+		return MultiplyCardinalityBounds(left, right);
 	case JoinType::OUTER:
-		if (left.IsValid() && left.GetIndex() == 0) {
-			return right;
+		// With any match, each padded row fits in a distinct missing pair. Without matches we emit both inputs.
+		if (left.IsValid() && right.IsValid() && left.GetIndex() >= 2 && right.GetIndex() >= 2) {
+			return MultiplyCardinalityBounds(left, right);
 		}
-		if (right.IsValid() && right.GetIndex() == 0) {
-			return left;
-		}
-		return AddCardinalityBounds(AddCardinalityBounds(MultiplyCardinalityBounds(left, right), left), right);
+		return AddCardinalityBounds(left, right);
 	default:
 		return {};
 	}

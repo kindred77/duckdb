@@ -1402,6 +1402,25 @@ TEST_CASE("Row estimate floors never become emptiness proofs",
 	REQUIRE(RelationStatisticsHelper::MultiplyCardinalityBounds(optional_idx(), optional_idx(0)).GetIndex() == 0);
 }
 
+TEST_CASE("Outer join bounds account for mutually exclusive matches and padding",
+          "[optimizer][relation_statistics][outer_join_bounds]") {
+	auto bound = RelationStatisticsHelper::JoinCardinalityBound;
+	for (idx_t rows = 0; rows <= 3; rows++) {
+		REQUIRE(bound(JoinType::LEFT, rows, 0).GetIndex() == rows);
+		REQUIRE(bound(JoinType::LEFT, rows, 1).GetIndex() == rows);
+		REQUIRE(bound(JoinType::RIGHT, 2, rows).GetIndex() == 2 * rows);
+		REQUIRE(bound(JoinType::OUTER, rows, 0).GetIndex() == rows);
+		REQUIRE(bound(JoinType::OUTER, 1, rows).GetIndex() == rows + 1);
+	}
+	REQUIRE(bound(JoinType::OUTER, 3, 2).GetIndex() == 6);
+	REQUIRE(bound(JoinType::LEFT, 0, {}).GetIndex() == 0);
+	REQUIRE_FALSE(bound(JoinType::OUTER, 0, {}).IsValid());
+	const auto largest = NumericLimits<idx_t>::Maximum();
+	REQUIRE(bound(JoinType::LEFT, largest, 1).GetIndex() == largest);
+	REQUIRE_FALSE(bound(JoinType::OUTER, largest, 1).IsValid());
+	REQUIRE_FALSE(bound(JoinType::OUTER, largest, 2).IsValid());
+}
+
 TEST_CASE("Only uniquely owned column collections establish closed cardinality proofs",
           "[optimizer][relation_statistics][column_data_ownership]") {
 	DuckDB db;
