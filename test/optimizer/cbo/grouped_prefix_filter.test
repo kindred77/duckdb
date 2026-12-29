@@ -67,3 +67,37 @@ query II
 EXPLAIN ANALYZE SELECT count(*) FROM endpoints JOIN keys_to_match USING(k)
 ----
 analyzed_plan	<REGEX>:(?s).*IN BF\(k\).*
+
+# The grouped build permits one discarded bit. The competing Bloom bitmap fits
+# 2^25 bits at 384 MB and 2^26 bits at 768 MB, with the same 2.8 million keys.
+statement ok
+CREATE TABLE budget_probe AS SELECT (i*36)::INTEGER k FROM range(9000000) t(i)
+
+statement ok
+CREATE TABLE budget_build AS SELECT ((i%2800000)*36)::INTEGER k FROM range(11200000) t(i)
+
+statement ok
+SET memory_limit='384MB'
+
+query II
+EXPLAIN ANALYZE SELECT sum(n) FROM budget_probe JOIN (SELECT k,count(*) n FROM budget_build GROUP BY k) b USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN BF\(k\).*
+
+query I
+SELECT sum(n) FROM budget_probe JOIN (SELECT k,count(*) n FROM budget_build GROUP BY k) b USING(k)
+----
+11200000
+
+statement ok
+SET memory_limit='768MB'
+
+query II
+EXPLAIN ANALYZE SELECT sum(n) FROM budget_probe JOIN (SELECT k,count(*) n FROM budget_build GROUP BY k) b USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN PRF\(k\).*
+
+query I
+SELECT sum(n) FROM budget_probe JOIN (SELECT k,count(*) n FROM budget_build GROUP BY k) b USING(k)
+----
+11200000

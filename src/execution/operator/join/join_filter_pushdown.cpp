@@ -40,7 +40,6 @@ struct JoinFilterPushdownConfig {
 	static constexpr double MULTI_KEY_RATIO_THRESHOLD = 0.05;
 	//! A join is expected to stay in memory while its estimated build side is below this share of the memory budget
 	static constexpr idx_t LIKELY_IN_MEMORY_BUILD_MEMORY_FRACTION = 4;
-	static constexpr idx_t MAX_MEMORY_FRACTION = 64;
 	//! A build side with more rows than the threshold can still have few distinct values in one of its key columns,
 	//! e.g. the partition key of a multi-column join. Counting them requires a scan of the key column, so only build
 	//! sides up to this many rows are scanned.
@@ -49,7 +48,7 @@ struct JoinFilterPushdownConfig {
 };
 
 idx_t JoinFilterPushdownInfo::GetMemoryBudget(ClientContext &context) {
-	return BufferManager::GetBufferManager(context).GetMaxMemory() / JoinFilterPushdownConfig::MAX_MEMORY_FRACTION;
+	return BloomFilter::GetMaxBitmapBytes(context);
 }
 
 //! Whether the build side is expected to exceed the memory budget and spill
@@ -614,10 +613,6 @@ static void CreateDynamicMinMaxFilters(const PhysicalComparisonJoin &op, const J
 	}
 }
 
-static idx_t BloomFilterBitBudget(idx_t ht_count) {
-	return BloomFilter::GetNumberOfSectors(ht_count) * 64;
-}
-
 struct JoinFilterPushdownCandidate {
 	const JoinFilterPushdownFilter &info;
 	const JoinFilterPushdownColumn &column;
@@ -636,6 +631,7 @@ struct JoinFilterPushdownInfo::FilterFinalizer {
 	optional_ptr<JoinFilterGlobalState> gstate;
 	bool allow_bloom_filters;
 	bool allow_prefix_range_filters;
+	idx_t bloom_filter_bytes = 0;
 
 public:
 	vector<JoinFilterPushdownCandidate> PrepareCandidates() const;
@@ -702,7 +698,12 @@ vector<JoinFilterPushdownCandidate> JoinFilterPushdownInfo::FilterFinalizer::Pre
 
 idx_t JoinFilterPushdownInfo::FilterFinalizer::SetRuntimeFilterBudget(
     const vector<JoinFilterPushdownCandidate> &candidates) {
-	if (!ht || ht->HasSingleEqualityKey()) {
+	if (!ht) {
+		return 0;
+	}
+	const auto memory_budget = GetMemoryBudget(context);
+	if (ht->HasSingleEqualityKey()) {
+		bloom_filter_bytes = memory_budget;
 		return NumericLimits<idx_t>::Maximum();
 	}
 
@@ -716,8 +717,8 @@ idx_t JoinFilterPushdownInfo::FilterFinalizer::SetRuntimeFilterBudget(
 		}
 	}
 	const auto budget_share = MaxValue<idx_t>(runtime_filter_count, 1);
-	const auto memory_budget = GetMemoryBudget(context);
-	ht->SetBloomFilterBudget(memory_budget / budget_share);
+	bloom_filter_bytes = memory_budget / budget_share;
+	ht->SetBloomFilterBudget(bloom_filter_bytes);
 	// Leave room for at least one complete build lane as well as the published bitmaps.
 	const auto prefix_range_budget = MinValue(memory_budget, MAX_PREFIX_RANGE_BUILD_MEMORY);
 	const auto column_budget = prefix_range_budget / budget_share;
@@ -774,7 +775,8 @@ void JoinFilterPushdownInfo::FilterFinalizer::FinalizeCandidate(const JoinFilter
 		if (build_count == 0) {
 			build_count = ht->GetSinkCollection().Count();
 		}
-		const auto bloom_filter_bits = MinValue(BloomFilterBitBudget(build_count), prefix_range_bit_budget);
+		const auto sectors = BloomFilter::GetNumberOfSectors(build_count, bloom_filter_bytes);
+		const auto bloom_filter_bits = MinValue(sectors * 64, prefix_range_bit_budget);
 		// The shifted span is the last bucket index, including both endpoints.
 		registered_prf =
 		    (span >> pushdown.max_prefix_shift) < bloom_filter_bits &&

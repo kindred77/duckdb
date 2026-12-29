@@ -41,27 +41,26 @@ static_assert(MAX_NUM_SECTORS <= (1ULL << SECTOR_HASH_SHIFT) && N_BITS * 8 <= SE
               "sector and within-sector bits must use separate hash halves");
 
 //! A filter is sized from a cardinality estimate, so never let it claim more than this share of the memory budget
-static constexpr idx_t MAX_MEMORY_FRACTION = 64;
+idx_t BloomFilter::GetMaxBitmapBytes(ClientContext &context) {
+	static constexpr idx_t MAX_MEMORY_FRACTION = 64;
+	return BufferManager::GetBufferManager(context).GetMaxMemory() / MAX_MEMORY_FRACTION;
+}
 
 void BloomFilter::Initialize(ClientContext &context_p, idx_t number_of_rows, idx_t max_bitmap_bytes,
                              Initialization initialization_p) {
 	// a published filter is shared with probe-side consumers and must stay immutable
 	D_ASSERT(!published);
 	read_copy.Reset();
-	BufferManager &buffer_manager = BufferManager::GetBufferManager(context_p);
 
 	// a capped filter stays complete - fewer sectors only raise the false positive rate, and Seal drops a
 	// filter that ended up too dense to reject anything
-	const idx_t min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
-	const idx_t budget_bytes = MinValue(buffer_manager.GetMaxMemory() / MAX_MEMORY_FRACTION, max_bitmap_bytes);
-	memory_budget = budget_bytes;
-	const idx_t budget_sectors = MaxValue(PreviousPowerOfTwo(budget_bytes / sizeof(uint64_t)), min_sectors);
-	num_sectors = MinValue(GetNumberOfSectors(number_of_rows), budget_sectors);
+	memory_budget = MinValue(GetMaxBitmapBytes(context_p), max_bitmap_bytes);
+	num_sectors = GetNumberOfSectors(number_of_rows, memory_budget);
 	bitmask = num_sectors - 1;
 
 	const auto allocation_size = 64 + GetBitmapSize();
 	if (buf_.GetSize() < allocation_size) {
-		buf_ = buffer_manager.GetBufferAllocator().AllocateHuge(allocation_size);
+		buf_ = BufferManager::GetBufferManager(context_p).GetBufferAllocator().AllocateHuge(allocation_size);
 	}
 	// Reused read buffers need the same cache-line alignment as fresh build buffers.
 	bf = reinterpret_cast<uint64_t *>((64ULL + reinterpret_cast<uint64_t>(buf_.get())) & ~63ULL);
@@ -202,9 +201,11 @@ BloomFilter::ReadView GetBloomFilterReadView(const BloomFilter &filter, const Bl
 	return filter.GetReadView(group == locality.replica_group.GetIndex() ? 1 : 0);
 }
 
-idx_t BloomFilter::GetNumberOfSectors(idx_t number_of_rows) {
+idx_t BloomFilter::GetNumberOfSectors(idx_t number_of_rows, idx_t max_bitmap_bytes) {
+	const auto min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
+	const auto budget_sectors = MaxValue(PreviousPowerOfTwo(max_bitmap_bytes / sizeof(uint64_t)), min_sectors);
 	const idx_t min_bits = MaxValue(MIN_NUM_BITS, number_of_rows * MIN_NUM_BITS_PER_KEY);
-	return MinValue(NextPowerOfTwo(min_bits) >> LOG_SECTOR_SIZE, MAX_NUM_SECTORS);
+	return MinValue(NextPowerOfTwo(min_bits) >> LOG_SECTOR_SIZE, MinValue(MAX_NUM_SECTORS, budget_sectors));
 }
 
 static inline idx_t GetBloomSectorIndex(const hash_t hash, const uint64_t bitmask) {

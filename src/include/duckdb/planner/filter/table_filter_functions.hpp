@@ -172,7 +172,9 @@ public:
 		published = true;
 	}
 
-	static idx_t GetNumberOfSectors(idx_t number_of_rows);
+	//! Maximum bitmap bytes shared by runtime filters before splitting the budget among join keys.
+	static idx_t GetMaxBitmapBytes(ClientContext &context);
+	static idx_t GetNumberOfSectors(idx_t number_of_rows, idx_t max_bitmap_bytes);
 
 private:
 	//! Halves the filter until only new_num_sectors sectors remain. Bit-exact with a filter that was built at
