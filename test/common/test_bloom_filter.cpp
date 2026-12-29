@@ -29,6 +29,18 @@ static idx_t CountKeyRange(const BloomFilter &filter, idx_t start, idx_t count) 
 	return found;
 }
 
+TEST_CASE("Bloom filter estimates saturate at the bitmap budget", "[bloom_filter][runtime_filter_estimate]") {
+	const auto estimate = GENERATE(idx_t(1) << 60, idx_t(1) << 62, NumericLimits<idx_t>::Maximum());
+	DuckDB db;
+	Connection con(db);
+	BloomFilter filter;
+	filter.Initialize(*con.context, estimate, 513);
+	CHECK(filter.GetBitmapSize() == 512);
+	InsertKeyRange(filter, 0, 32);
+	filter.Seal(*con.context);
+	CHECK(CountKeyRange(filter, 0, 32) == 32);
+}
+
 TEST_CASE("Sealing an oversized bloom filter folds it without losing membership", "[bloom_filter]") {
 	DuckDB db;
 	Connection con(db);

@@ -204,8 +204,13 @@ BloomFilter::ReadView GetBloomFilterReadView(const BloomFilter &filter, const Bl
 idx_t BloomFilter::GetNumberOfSectors(idx_t number_of_rows, idx_t max_bitmap_bytes) {
 	const auto min_sectors = MIN_NUM_BITS >> LOG_SECTOR_SIZE;
 	const auto budget_sectors = MaxValue(PreviousPowerOfTwo(max_bitmap_bytes / sizeof(uint64_t)), min_sectors);
+	const auto max_sectors = MinValue(MAX_NUM_SECTORS, budget_sectors);
+	// Cardinality estimates can overflow both the bit count and its next power of two.
+	if (number_of_rows > max_sectors * BITS_PER_SECTOR / MIN_NUM_BITS_PER_KEY) {
+		return max_sectors;
+	}
 	const idx_t min_bits = MaxValue(MIN_NUM_BITS, number_of_rows * MIN_NUM_BITS_PER_KEY);
-	return MinValue(NextPowerOfTwo(min_bits) >> LOG_SECTOR_SIZE, MinValue(MAX_NUM_SECTORS, budget_sectors));
+	return NextPowerOfTwo(min_bits) >> LOG_SECTOR_SIZE;
 }
 
 static inline idx_t GetBloomSectorIndex(const hash_t hash, const uint64_t bitmask) {

@@ -410,6 +410,37 @@ TEST_CASE("Runtime optional IN retains static bounds when bypassing row filterin
 	REQUIRE(static_filters.Equals(*original));
 }
 
+TEST_CASE("Runtime filter sizing caps cardinality estimates before multiplication",
+          "[dynamic_filter_groups][runtime_filter_estimate]") {
+	FilterGroupTest test(LogicalType::BIGINT);
+	REQUIRE_NO_FAIL(test.con.Query("SET memory_limit='64MB'"));
+	auto &context = *test.con.context;
+	auto estimate = GENERATE(idx_t(1), idx_t(1) << 60, idx_t(1) << 62);
+	CAPTURE(estimate);
+	vector<LogicalType> types {LogicalType::BIGINT};
+	auto &probe = test.plan.Make<PhysicalDummyScan>(types, estimate);
+	auto &build = test.plan.Make<PhysicalDummyScan>(types, estimate);
+	LogicalComparisonJoin logical(JoinType::SEMI);
+	logical.types = types;
+	vector<JoinCondition> conditions;
+	conditions.emplace_back(make_uniq<BoundReferenceExpression>(types[0], 0),
+	                        make_uniq<BoundReferenceExpression>(types[0], 0), ExpressionType::COMPARE_EQUAL);
+	auto &join = test.plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 1)
+	                 .Cast<PhysicalHashJoin>();
+	join.filter_pushdown = make_uniq<JoinFilterPushdownInfo>();
+	join.filter_pushdown->build_side_has_filter = true;
+	join.filter_pushdown->probe_info.emplace_back();
+	auto ht = join.InitializeHashTable(context, 0);
+	JoinFilterPushdownInfo::InitializeBloomFilters(context, join, *ht);
+	auto bloom = ht->GetBloomFilter(0);
+	if (estimate == 1) {
+		CHECK_FALSE(bloom);
+	} else {
+		REQUIRE(bloom);
+		CHECK(bloom->GetBitmapSize() == PreviousPowerOfTwo(BloomFilter::GetMaxBitmapBytes(context)));
+	}
+}
+
 TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
 	const auto strings = GENERATE(false, true);
 	const auto eligible_targets = GENERATE(false, true);

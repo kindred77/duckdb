@@ -60,9 +60,9 @@ static bool JoinIsLikelyExternal(ClientContext &context, const PhysicalCompariso
 	for (auto &type : op.children[1].get().GetTypes()) {
 		row_width += GetTypeIdSize(type.InternalType());
 	}
-	const auto build_size = op.children[1].get().estimated_cardinality * row_width;
 	const auto memory_budget = BufferManager::GetBufferManager(context).GetMaxMemory();
-	return build_size > memory_budget / JoinFilterPushdownConfig::LIKELY_IN_MEMORY_BUILD_MEMORY_FRACTION;
+	const auto build_budget = memory_budget / JoinFilterPushdownConfig::LIKELY_IN_MEMORY_BUILD_MEMORY_FRACTION;
+	return op.children[1].get().estimated_cardinality > build_budget / row_width;
 }
 
 static bool IsEqualityComparison(ExpressionType cmp) {
