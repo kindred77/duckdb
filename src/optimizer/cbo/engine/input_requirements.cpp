@@ -39,9 +39,14 @@ public:
 		if (version != query.GetMemoVersion() || child >= children) {
 			throw InternalException("Stale or invalid native statistics child request");
 		}
-		auto inputs = result.inputs ? *result.inputs : parent.inputs;
+		const bool inherited = !result.inputs;
+		if (inherited) {
+			result.inputs = OptimizationInputs {
+			    {}, parent.inputs.outer_statistics, parent.inputs.cte_statistics, parent.inputs.cte_plans};
+		}
+		auto &inputs = *result.inputs;
 		// Only inherited bindings can be narrowed. A producer request owns its explicit scope.
-		if (dependencies && !result.inputs && !inputs.cte_plans.empty() &&
+		if (dependencies && inherited && !inputs.cte_plans.empty() &&
 		    inputs.cte_plans.size() == inputs.cte_statistics.size()) {
 			auto reader = query.statistics.GetSingleCTEReader(query.memo.GetChildGroups(expression).at(child));
 			if (reader) {
@@ -54,7 +59,7 @@ public:
 				stats.erase(std::remove_if(stats.begin(), stats.end(), discard), stats.end());
 			}
 		}
-		auto columns = result.inputs ? result.inputs->relational.statistics_columns : vector<PropertyColumn>();
+		auto &columns = inputs.relational.statistics_columns;
 		if (dependencies) {
 			const auto &local = dependencies->local[child];
 			columns.insert(columns.end(), local.begin(), local.end());
@@ -83,8 +88,6 @@ public:
 		std::sort(columns.begin(), columns.end(),
 		          [](const PropertyColumn &a, const PropertyColumn &b) { return a.slot < b.slot; });
 		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
-		inputs.relational.statistics_columns = std::move(columns);
-		result.inputs = std::move(inputs);
 	}
 
 private:

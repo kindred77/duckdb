@@ -2805,6 +2805,11 @@ TEST_CASE("CBO native child statistics requests include predicate inputs and inh
 	REQUIRE(filter_child.inputs->cte_statistics == key.inputs.cte_statistics);
 	REQUIRE(filter_child.inputs->relational.statistics_columns[0].slot !=
 	        filter_child.inputs->relational.statistics_columns[1].slot);
+	REQUIRE(key.inputs == *project_child.inputs);
+	auto repeated = filter_candidate->RequestChild(
+	    statistics, 0, key, vector<shared_ptr<const CostContext>>(filter_candidate->children.size()));
+	REQUIRE(repeated.inputs);
+	CHECK(*repeated.inputs == *filter_child.inputs);
 	con.Rollback();
 }
 
