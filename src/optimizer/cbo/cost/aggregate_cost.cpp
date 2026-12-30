@@ -288,6 +288,19 @@ struct AggregateEstimator {
 		}
 	};
 
+	static double ClusterSampleWork(const CostRelation &input) {
+		constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
+		if (input.pipelines) {
+			// Mixed widths can split a sample across chunks. Bound complete samples by both rows and chunks.
+			return sample * MinValue(input.pipelines->Chunks(), std::floor(input.local_rows / sample));
+		}
+		if (input.batch_rows < sample) {
+			return 0;
+		}
+		const auto full = std::floor(input.local_rows / input.batch_rows);
+		return sample * (full + (std::fmod(input.local_rows, input.batch_rows) >= sample));
+	}
+
 	static void AddClusterPermutationWork(CostInput &cost, const CostRelation &input, idx_t clustered_count,
 	                                      double groups) {
 		// Estimate a permutation write per row when each cursor can keep the key domain hot.
@@ -1084,10 +1097,7 @@ struct AggregateEstimator {
 			    cost.allocated_groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
 				// Larger domains need consecutive runs to amortize the permutation.
 				cursor.max_sample_runs = ClusteredAggr::SAMPLE_SIZE / ClusteredAggr::RUNLENGTH_THRESHOLD;
-				const auto batches = cost.inputs[0].Batches();
-				cost.extra_cpu_work = NativeCandidateAdd(
-				    cost.extra_cpu_work,
-				    MinValue(double(batches.rows), double(batches.chunks) * ClusteredAggr::SAMPLE_SIZE));
+				cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, ClusterSampleWork(cost.inputs[0]));
 			} else {
 				AddClusterPermutationWork(cost, cost.inputs[0], clustered, cost.allocated_groups);
 			}
