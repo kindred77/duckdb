@@ -1,6 +1,6 @@
 #include "duckdb/optimizer/partitioned_execution.hpp"
 #include "duckdb/optimizer/empty_result_pullup.hpp"
-#include "duckdb/planner/operator/logical_join.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/optimizer/group_by_top_key.hpp"
 #include "duckdb/optimizer/common_subplan_optimizer.hpp"
 #include "duckdb/catalog/catalog_entry/table_catalog_entry.hpp"
