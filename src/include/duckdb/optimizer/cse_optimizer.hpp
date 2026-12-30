@@ -62,6 +62,10 @@ public:
 	//! Conservative root test before binding a projection or aggregate in the Memo.
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
 
+	//! Count filters where sharing projects a conjunct but leaves the conjunction in the aggregate.
+	static idx_t CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
+	                                        const std::function<void()> &checkpoint);
+
 	//! Owned operator visibility and input index prefixes for one immutable operator.
 	class InputProgress {
 		friend class CommonSubExpressionOptimizer;

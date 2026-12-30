@@ -316,6 +316,16 @@ struct CSEReplacementState {
 	explicit CSEReplacementState(optional_ptr<CSEAnalysisState> analysis_p = nullptr) : analysis(analysis_p) {
 	}
 
+	optional_ptr<CSENode> Replacement(const Expression &expr) {
+		auto found = expression_count.find(expr);
+		if (found == expression_count.end() || found->second.count <= 1 ||
+		    BoundCaseOperandExpression::HasFreeReference(expr) || ExpressionBarrier::Contains(expr)) {
+			return nullptr;
+		}
+		return found->second;
+	}
+
+	optional_ptr<const std::function<void()>> checkpoint;
 	optional_ptr<CSEAnalysisState> analysis;
 	//! The projection index of the new projection
 	TableIndex projection_index;
@@ -363,6 +373,9 @@ bool SkipCSESubtree(ExpressionClass expression_class) {
 void CountExpressions(const Expression &expr, CSEReplacementState &state, bool nonvolatile_ancestor = false,
                       bool kept_filter = false, bool full_batch = false) {
 	const auto expression_class = expr.GetExpressionClass();
+	if (state.checkpoint) {
+		(*state.checkpoint)();
+	}
 	const auto index = state.analysis ? state.analysis->next++ : 0;
 	optional_ptr<CSETreeWork> work;
 	if (state.analysis) {
@@ -522,25 +535,21 @@ void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState
 		return;
 	}
 	// check if this child is eligible for CSE elimination
-	auto found =
-	    state.protected_input || kept_filter_root ? state.expression_count.end() : state.expression_count.find(expr);
-	if (found != state.expression_count.end()) {
-		auto &node = found->second;
-		if (node.count > 1 && !BoundCaseOperandExpression::HasFreeReference(expr) &&
-		    !ExpressionBarrier::Contains(expr)) {
+	if (!state.protected_input && !kept_filter_root) {
+		if (auto node = state.Replacement(expr)) {
 			// this expression occurs more than once! push it into the projection
 			// check if it has already been pushed into the projection
 			auto alias = expr.GetAlias();
 			auto type = expr.GetReturnType();
-			if (!node.column_index.IsValid()) {
+			if (!node->column_index.IsValid()) {
 				// has not been pushed yet: push it
-				node.column_index = ColumnBinding::PushExpression(state.expressions, std::move(expr_ptr));
+				node->column_index = ColumnBinding::PushExpression(state.expressions, std::move(expr_ptr));
 			} else {
 				state.cached_expressions.push_back(std::move(expr_ptr));
 			}
 			// replace the original expression with a bound column ref
 			expr_ptr = make_uniq<BoundColumnRefExpression>(alias, type,
-			                                               ColumnBinding(state.projection_index, node.column_index));
+			                                               ColumnBinding(state.projection_index, node->column_index));
 			return;
 		}
 	}
@@ -834,6 +843,27 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	result.input_slots = std::move(prefix.slots);
 	prefix = InputProgress();
 	return result;
+}
+
+idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
+                                                               const std::function<void()> &checkpoint) {
+	CSEReplacementState state;
+	state.checkpoint = checkpoint;
+	CountOperatorExpressions(op, state);
+	idx_t count = 0;
+	for (auto index : filters) {
+		auto &filter = *op.expressions[index]->Cast<BoundAggregateExpression>().GetFilter();
+		if (state.Replacement(filter)) {
+			continue;
+		}
+		for (auto &child : filter.Cast<BoundConjunctionExpression>().GetChildren()) {
+			if (state.Replacement(*child)) {
+				count++;
+				break;
+			}
+		}
+	}
+	return count;
 }
 
 void CommonSubExpressionOptimizer::VisitOperator(LogicalOperator &op) {

@@ -33,6 +33,7 @@ SearchSnapshot::SearchSnapshot(ClientContext &context, const Memo &memo, NativeS
                 sources,
                 force_external,
                 !Optimizer::OptimizerDisabled(context, OptimizerType::CASE_TO_FILTER_AGGREGATE),
+                !Optimizer::OptimizerDisabled(context, OptimizerType::COMMON_SUBEXPRESSIONS),
                 !Optimizer::OptimizerDisabled(context, OptimizerType::DISTINCT_AGGREGATE_REWRITE),
                 !Optimizer::OptimizerDisabled(context, OptimizerType::GROUPING_SETS),
                 {},
@@ -97,6 +98,8 @@ idx_t SearchSnapshot::GetVersion() const {
 	}
 	if (metadata.case_filter_enabled !=
 	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE)) ||
+	    metadata.common_subexpressions_enabled !=
+	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::COMMON_SUBEXPRESSIONS)) ||
 	    metadata.distinct_rewrite_enabled !=
 	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) ||
 	    metadata.grouping_sets_enabled !=

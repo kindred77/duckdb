@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/cbo/engine/selection_catalog.hpp"
 #include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/function/aggregate/update_cost.hpp"
@@ -941,6 +942,7 @@ struct AggregateEstimator {
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
 		idx_t filtered_clustered = 0;
+		vector<idx_t> removed_conjunctions;
 		idx_t regular_clustered = 0;
 		idx_t distinct_clustered = 0;
 		bool order_dependent = false;
@@ -1013,15 +1015,28 @@ struct AggregateEstimator {
 			cursor.has_distinct |= bound.IsDistinct();
 			if (!bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback()) {
 				(bound.IsDistinct() ? cursor.distinct_clustered : cursor.regular_clustered)++;
-				if (check_filters && !bound.IsDistinct()) {
-					auto &original = snapshot.GetOperator();
-					cursor.filtered_clustered +=
-					    AggregateFunctionRewriter::HasFilteredCaseUpdate(*original.expressions[i], bound);
+				if (!bound.IsDistinct()) {
+					auto &original = *snapshot.GetOperator().expressions[i];
+					auto &filter = original.Cast<BoundAggregateExpression>().GetFilter();
+					if (check_filters && AggregateFunctionRewriter::HasFilteredCaseUpdate(original, bound)) {
+						cursor.filtered_clustered++;
+					} else if (metadata.common_subexpressions_enabled && filter &&
+					           filter->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+						cursor.removed_conjunctions.push_back(i);
+					}
 				}
 			}
 			const auto &args = bound.GetChildren();
 			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
+		}
+		// Statistics can remove an all-true conjunction. A projected operand remains a column,
+		// so the conjunction cannot fold away as it would before common expression extraction.
+		if (cursor.order_dependent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
+		    SingleGroupingDomain(aggregate) && BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
+			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+			    snapshot.GetOperator(), cursor.removed_conjunctions, [&]() { work.budget.RecordMandatoryWork(); });
+			cursor.removed_conjunctions.clear();
 		}
 		cursor.scalar.Run(
 		    aggregate, [&]() { work.Step(); }, nullptr);
@@ -1142,7 +1157,7 @@ struct AggregateEstimator {
 			return *input_statistics;
 		};
 		// Keep order-sensitive updates independent of companions in the same physical hash table.
-		const bool separate_updates = hash && !ungrouped && SeparateUpdates(aggregate, cursor);
+		const bool separate_updates = (hash || perfect) && !ungrouped && SeparateUpdates(aggregate, cursor);
 		auto &distinct_filters = cursor.distinct_filters;
 		if (cursor.updates) {
 			state_work = *cursor.updates;

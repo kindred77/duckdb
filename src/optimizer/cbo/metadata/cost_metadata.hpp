@@ -77,6 +77,7 @@ struct CostMetadata {
 	SourceStatistics &sources;
 	bool force_external;
 	bool case_filter_enabled;
+	bool common_subexpressions_enabled;
 	bool distinct_rewrite_enabled;
 	bool grouping_sets_enabled;
 	optional<vector<column_t>> PartitionColumns(const CostContext &input, const vector<idx_t> &columns,
