@@ -16,6 +16,7 @@
 
 namespace duckdb {
 
+class BoundColumnRefExpression;
 class ClientContext;
 class Expression;
 struct JoinCondition;
@@ -51,6 +52,8 @@ public:
 
 public:
 	void Optimize(unique_ptr<LogicalOperator> &plan);
+	//! A non-NULL result requires this column to be non-NULL.
+	static optional_ptr<const BoundColumnRefExpression> GetNullPropagatingColumn(const Expression &expr);
 	//! A formerly null-extended side can now accept predicates from above the join.
 	bool ExposedFilterInput() const {
 		return exposed_filter_input;
@@ -94,7 +97,6 @@ private:
 	void AddRequiredColumns(const Expression &expr);
 	void AddRequiredColumns(const JoinCondition &condition);
 	void AddRequiredColumns(const vector<JoinCondition> &conditions);
-	bool GetColumnBinding(const Expression &expr, ColumnBinding &binding);
 	bool GetNullPreservingColumnBinding(const Expression &expr, ColumnBinding &binding);
 
 	//! Track predicates that require columns to be NULL or reject NULL values

@@ -122,22 +122,18 @@ void JoinSimplification::AddRequiredColumns(const vector<JoinCondition> &conditi
 	}
 }
 
-bool JoinSimplification::GetColumnBinding(const Expression &expr, ColumnBinding &binding) {
-	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-		if (!BoundCastExpression::IsCast(expr)) {
-			// a unary function that propagates NULLs (e.g. encode) is only non-NULL if its input is
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.PropagatesNullValues()) {
-				return false;
-			}
-			auto &func = expr.Cast<BoundFunctionExpression>();
-			return func.GetChildren().size() == 1 && GetColumnBinding(*func.GetChildren()[0], binding);
-		}
-		auto &cast = expr.Cast<BoundFunctionExpression>();
-		return GetColumnBinding(BoundCastExpression::Child(cast), binding);
+optional_ptr<const BoundColumnRefExpression> JoinSimplification::GetNullPropagatingColumn(const Expression &expr) {
+	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+		return expr.Cast<BoundColumnRefExpression>();
 	}
-	auto &colref = expr.Cast<BoundColumnRefExpression>();
-	binding = colref.Binding();
-	return true;
+	if (BoundCastExpression::IsCast(expr)) {
+		return GetNullPropagatingColumn(BoundCastExpression::Child(expr.Cast<BoundFunctionExpression>()));
+	}
+	if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || !expr.PropagatesNullValues()) {
+		return nullptr;
+	}
+	auto &children = expr.Cast<BoundFunctionExpression>().GetChildren();
+	return children.size() == 1 ? GetNullPropagatingColumn(*children.front()) : nullptr;
 }
 
 bool JoinSimplification::GetNullPreservingColumnBinding(const Expression &expr, ColumnBinding &binding) {
@@ -162,9 +158,8 @@ bool JoinSimplification::GetNullPreservingColumnBinding(const Expression &expr, 
 //===--------------------------------------------------------------------===//
 
 void JoinSimplification::HandleExpression(const Expression &expr) {
-	ColumnBinding binding;
-	if (GetColumnBinding(expr, binding)) {
-		null_filtered_columns.insert(binding);
+	if (auto column = GetNullPropagatingColumn(expr)) {
+		null_filtered_columns.insert(column->Binding());
 	}
 }
 
@@ -287,11 +282,9 @@ bool JoinSimplification::TryConvertLeftToAntiJoin(LogicalComparisonJoin &join) {
 		if (!condition.IsComparison() || !FiltersNulls(condition.GetComparisonType())) {
 			continue;
 		}
-		ColumnBinding rhs_binding;
-		if (!GetColumnBinding(condition.GetRHS(), rhs_binding)) {
-			continue;
+		if (auto column = GetNullPropagatingColumn(condition.GetRHS())) {
+			match_non_null_rhs.insert(column->Binding());
 		}
-		match_non_null_rhs.insert(rhs_binding);
 	}
 
 	for (const auto &binding : right_bindings) {

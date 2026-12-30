@@ -748,17 +748,22 @@ ScalarCountColumn(const LogicalOperator &op, optional_ptr<const LogicalCompariso
 	for (auto &expr : agg.expressions) {
 		auto &count = expr->Cast<BoundAggregateExpression>();
 		auto &args = count.GetChildren();
-		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    (count.GetFilter() && !CanRestrictAggregateInput(*count.GetFilter())) || count.GetOrderBys() ||
-		    count.StateExportMode() != AggregateStateExportMode::NONE || count.Function().GetName() != "count" ||
+		if (args.size() != 1 || (count.GetFilter() && !CanRestrictAggregateInput(*count.GetFilter())) ||
+		    count.GetOrderBys() || count.StateExportMode() != AggregateStateExportMode::NONE ||
+		    count.Function().GetName() != "count" ||
 		    !(count.Function().GetCallbacks() == CountFunctionBase::GetFunction().GetCallbacks())) {
 			return nullptr;
 		}
-		auto &column = args.front()->Cast<BoundColumnRefExpression>();
-		if (column.Depth() || (input && input->Binding().table_index != column.Binding().table_index)) {
+		auto &argument = *args.front();
+		if (argument.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+		    (!CanRestrictAggregateInput(argument) || !argument.PropagatesNullValues())) {
 			return nullptr;
 		}
-		if (input && input->Binding() != column.Binding()) {
+		auto column = JoinSimplification::GetNullPropagatingColumn(argument);
+		if (!column || column->Depth() || (input && input->Binding().table_index != column->Binding().table_index)) {
+			return nullptr;
+		}
+		if (input && input->Binding() != column->Binding()) {
 			same_column = false;
 		}
 		input = column;
