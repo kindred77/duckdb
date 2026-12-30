@@ -580,7 +580,7 @@ cbo::LocalCost cbo::PipelineCostModel::Estimate(const LocalCostInput &input) con
 		break;
 	case CostOperation::FOLDED_VALUES:
 		quote.cpu_work = AddCost(quote.cpu_work, rows);
-		quote.read_bytes = quote.write_bytes = quote.startup_bytes = quote.state_bytes = bytes;
+		quote.read_bytes = quote.write_bytes = quote.startup_bytes = bytes;
 		quote.startup_cpu = quote.cpu_work;
 		break;
 	case CostOperation::RUNTIME_VALUES:
@@ -878,7 +878,7 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 		const auto &block = *input.column_data_block;
 		if ((!cache_delim && !recursive && input.operation != CostOperation::CTE &&
 		     input.operation != CostOperation::NESTED_LOOP_JOIN && input.operation != CostOperation::POSITIONAL_JOIN &&
-		     input.operation != CostOperation::ASOF_LOOP_JOIN) ||
+		     input.operation != CostOperation::ASOF_LOOP_JOIN && input.operation != CostOperation::FOLDED_VALUES) ||
 		    !block.column_count || !block.payload_bytes || block.payload_bytes > block.allocation_bytes) {
 			throw InvalidInputException("Invalid CBO column data block layout");
 		}
@@ -1339,6 +1339,10 @@ CostEstimate NativeCostModel::EstimateInternal(const CostInput &input, const Cos
 	case CostOperation::FOLDED_VALUES:
 	case CostOperation::RUNTIME_VALUES:
 		apply_local_cost(cbo::PipelineCostModel(input.operation));
+		if (!lower_bound && input.operation == CostOperation::FOLDED_VALUES) {
+			memory = AddCost(memory, ColumnDataBytes(input.output.local_rows, input.output.width_bytes,
+			                                         input.column_data_block, poll));
+		}
 		break;
 	case CostOperation::ASOF_LOOP_JOIN: {
 		if (input.build_child != 0) {

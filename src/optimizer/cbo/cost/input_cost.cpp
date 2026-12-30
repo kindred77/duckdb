@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/cbo/cost/pipeline_cost.hpp"
 #include "../metadata/source_statistics.hpp"
+#include "column_data_cost.hpp"
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/optimizer/cbo/operators/family_parameters.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
@@ -48,6 +49,11 @@ private:
 class ValuesRequest final : public RequestCostTask {
 public:
 	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
+		if (cost.operation == CostOperation::FOLDED_VALUES) {
+			collection.Prepare(inputs.metadata, inputs.expression, 0, nullptr, inputs.work);
+			cost.column_data_block = std::move(collection.block);
+			return true;
+		}
 		const auto &memo = inputs.memo;
 		auto child = memo.GetChildGroups(inputs.expression).at(0);
 		if (memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(child)).GetOperator().type !=
@@ -57,6 +63,9 @@ public:
 		}
 		return true;
 	}
+
+private:
+	ColumnDataProgress collection;
 };
 class PivotRequest final : public RequestCostTask {
 public:
@@ -107,7 +116,7 @@ private:
 shared_ptr<const CostProgram> TableInputCost(const NativeScalarProperties &scalar) {
 	return make_shared_ptr<const InputPricing<TableInputRequest>>(scalar.node_count);
 }
-shared_ptr<const CostProgram> RuntimeValuesCost(const NativeScalarProperties &scalar) {
+shared_ptr<const CostProgram> ValuesCost(const NativeScalarProperties &scalar) {
 	return make_shared_ptr<const InputPricing<ValuesRequest>>(scalar.node_count);
 }
 shared_ptr<const CostProgram> PivotCost(const NativeScalarProperties &scalar) {

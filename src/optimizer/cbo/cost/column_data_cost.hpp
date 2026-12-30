@@ -3,8 +3,8 @@
 namespace duckdb {
 namespace cbo {
 struct ColumnDataProgress {
-	void Prepare(CostMetadata &metadata, GroupExpressionId expression, idx_t child_index, const CostContext &producer,
-	             NativeCandidateWork &work);
+	void Prepare(CostMetadata &metadata, GroupExpressionId expression, idx_t child_index,
+	             optional_ptr<const CostContext> producer, NativeCandidateWork &work);
 	void Materialize(const SelectedCostInputs &inputs, CostInput &cost, idx_t slot);
 	optional<CostColumnDataBlock> block;
 	optional<NativeStatisticsColumns> columns;

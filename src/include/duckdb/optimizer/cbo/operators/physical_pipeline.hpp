@@ -26,11 +26,7 @@ public:
 
 	LocalCost Estimate(const LocalCostInput &input) const override;
 	LocalCost LowerBound(const LocalCostInput &input) const override {
-		auto quote = Estimate(input);
-		if (operation == CostOperation::FOLDED_VALUES) {
-			quote.state_bytes = 0;
-		}
-		return quote;
+		return Estimate(input);
 	}
 
 private:
@@ -93,8 +89,8 @@ public:
 		if constexpr (OPERATION == CostOperation::TABLE_IN_OUT) {
 			return TableInputCost(scalar);
 		}
-		if constexpr (OPERATION == CostOperation::RUNTIME_VALUES) {
-			return RuntimeValuesCost(scalar);
+		if constexpr (OPERATION == CostOperation::FOLDED_VALUES || OPERATION == CostOperation::RUNTIME_VALUES) {
+			return ValuesCost(scalar);
 		}
 		if constexpr (OPERATION == CostOperation::PIVOT) {
 			return PivotCost(scalar);

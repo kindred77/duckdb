@@ -4,6 +4,7 @@
 #include "duckdb/common/types/column/column_data_collection_segment.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
 namespace duckdb {
@@ -30,15 +31,16 @@ static bool PreservesScanPopulation(const Memo &memo, const CostContext &produce
 }
 
 void ColumnDataProgress::Prepare(CostMetadata &metadata, GroupExpressionId expression, idx_t child_index,
-                                 const CostContext &producer, NativeCandidateWork &work) {
+                                 optional_ptr<const CostContext> producer, NativeCandidateWork &work) {
 	auto &cursor = *this;
 	auto &memo = metadata.memo;
 	auto &context = metadata.context;
 	const auto &snapshot = memo.GetOperatorSnapshot(expression);
 	const auto &op = snapshot.GetOperator();
 	const bool recursive = op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE;
-	const auto &types =
-	    recursive ? op.Cast<LogicalRecursiveCTE>().ReferenceTypes(false) : snapshot.GetChildOutputTypes()[child_index];
+	const auto &types = !producer   ? op.Cast<LogicalExpressionGet>().expr_types
+	                    : recursive ? op.Cast<LogicalRecursiveCTE>().ReferenceTypes(false)
+	                                : snapshot.GetChildOutputTypes()[child_index];
 	if (types.empty()) {
 		return;
 	}
@@ -89,7 +91,7 @@ void ColumnDataProgress::Prepare(CostMetadata &metadata, GroupExpressionId expre
 			cursor.descriptor = true;
 		}
 		// A later frontier can contain values outside the first step's string statistics.
-		if (type != PhysicalType::VARCHAR || recursive) {
+		if (type != PhysicalType::VARCHAR || recursive || !producer) {
 			continue;
 		}
 		if (!columns) {
@@ -114,7 +116,7 @@ void ColumnDataProgress::Prepare(CostMetadata &metadata, GroupExpressionId expre
 		const auto rows = columns->rows;
 		if ((shortest != maximum || stats->CanHaveNull()) && total.IsValid() && rows.IsValid() && rows.GetIndex() &&
 		    !use_totals) {
-			use_totals = PreservesScanPopulation(memo, producer, work, cursor.scan);
+			use_totals = PreservesScanPopulation(memo, *producer, work, cursor.scan);
 		}
 		const bool full_scan = total.IsValid() && rows.IsValid() && rows.GetIndex() && use_totals && *use_totals;
 		if (shortest == maximum) {

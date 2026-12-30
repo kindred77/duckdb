@@ -278,6 +278,32 @@ TEST_CASE("CBO folded VALUES costs the materialized rows and their scan",
 	CHECK(model.Estimate(values, resources, {CostEstimate()}).rejection == CostRejection::UNKNOWN_MEMORY);
 }
 
+TEST_CASE("CBO folded VALUES reserves whole column blocks without padding scan work",
+          "[cbo][cbo_cost_search][cbo_literal_values]") {
+	NativeCostModel model;
+	CostResources resources;
+	CostInput values;
+	values.operation = CostOperation::FOLDED_VALUES;
+	values.inputs = {CostRows(1)};
+	values.memory_check_deferred = true;
+	values.can_spill = true;
+	values.fixed_memory_bytes = 2 * STANDARD_VECTOR_SIZE * sizeof(int32_t);
+	const idx_t bytes = STANDARD_VECTOR_SIZE * sizeof(int32_t) + ValidityMask::STANDARD_MASK_SIZE;
+	const idx_t block = 2 * bytes + 8;
+	values.column_data_block = CostColumnDataBlock {2 * bytes, block, {bytes}};
+	for (idx_t rows : {idx_t(8), idx_t(2 * STANDARD_VECTOR_SIZE), idx_t(2 * STANDARD_VECTOR_SIZE + 1)}) {
+		CAPTURE(rows);
+		values.output = CostRows(rows, sizeof(int32_t));
+		auto cost = model.Estimate(values, resources, {CostEstimate()});
+		REQUIRE(cost.feasible);
+		CHECK(cost.deferred_admission);
+		CHECK(cost.read_bytes == rows * sizeof(int32_t));
+		CHECK(cost.write_bytes == cost.read_bytes);
+		CHECK(cost.peak_memory_bytes == values.fixed_memory_bytes + block * (rows > 2 * STANDARD_VECTOR_SIZE ? 2 : 1));
+		CHECK(model.GetLowerBound(values, resources).total <= cost.total);
+	}
+}
+
 TEST_CASE("CBO runtime VALUES prices batches without materializing rows",
           "[cbo][cbo_cost_search][cbo_dynamic_values]") {
 	NativeCostModel model;
