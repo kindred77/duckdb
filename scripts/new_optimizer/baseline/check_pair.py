@@ -27,6 +27,19 @@ def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=N
         raise RuntimeError(run.stdout or f"{name} failed with exit {run.returncode}")
 
 
+# Mutating statements must run exactly once on each independent database.
+def before_after(index, setup, checks, change):
+    for statements, orders in [
+        (setup, ("AB",)),
+        (checks, ("AABB", "BBAA")),
+        ([change], ("AB",)),
+        (checks, ("AABB", "BBAA")),
+    ]:
+        for sql in statements:
+            yield f"Q{index}", sql, orders
+            index += 1
+
+
 def float_joins(args, root, composite=False):
     def inputs(f, d, e, value="(i%37)*0.1::double"):
         return (
@@ -138,18 +151,6 @@ def float_joins(args, root, composite=False):
     ]
     for key, sql in cases.items():
         yield key, sql, repeat
-
-    # Mutating statements must run exactly once on each independent database.
-    def before_after(index, setup, checks, change):
-        for statements, orders in [
-            (setup, ("AB",)),
-            (checks, repeat),
-            ([change], ("AB",)),
-            (checks, repeat),
-        ]:
-            for sql in statements:
-                yield f"Q{index}", sql, orders
-                index += 1
 
     yield from before_after(94001, setup, checks, "ANALYZE t2;")
 
@@ -296,16 +297,22 @@ def unmatched_float_joins():
 
 def split_outer_float_joins():
     # A right hash join can emit the 128 unmatched rows in a separate pipeline.
-    yield "Q99201", "CREATE TABLE m AS SELECT i, 0::INTEGER g FROM range(256) t(i);", ("AB",)
+    left = "CREATE OR REPLACE TABLE m AS SELECT i, 0::INTEGER g FROM range(256) t(i);"
+    yield "Q99201", left, ("AB",)
     yield "Q99202", "CREATE TABLE d AS SELECT i, CASE WHEN i%2=0 THEN i END u FROM range(512) t(i);", ("AB",)
     total = (
         "SELECT g, sum(0.1::DOUBLE) s, "
         "count(*) FILTER (WHERE d.i IS NULL) "
         "FROM m LEFT JOIN d ON m.i=d.u GROUP BY g"
     )
-    for index, suffix in enumerate(("", " HAVING s>25.6::DOUBLE", " HAVING s<=25.6::DOUBLE"), 99203):
-        yield f"Q{index}", total + suffix + ";", ("AABB", "BBAA")
-    yield "Q99206", total.replace("0.1::DOUBLE", "0.1::DECIMAL(3,1)") + ";", ("AABB", "BBAA")
+    checks = [total + suffix + ";" for suffix in ("", " HAVING s>25.6::DOUBLE", " HAVING s<=25.6::DOUBLE")]
+    checks.append(total.replace("0.1::DOUBLE", "0.1::DECIMAL(3,1)") + ";")
+    for index, sql in enumerate(checks, 99203):
+        yield f"Q{index}", sql, ("AABB", "BBAA")
+
+    # One extra NULL key changes the native join orientation without changing any match.
+    right = "CREATE OR REPLACE TABLE d AS SELECT i, CASE WHEN i<128 THEN 2*i END u FROM range(237) t(i);"
+    yield from before_after(99401, [left, right], checks, "INSERT INTO d VALUES (237,NULL);")
 
 
 def main():
