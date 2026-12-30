@@ -94,6 +94,13 @@ public:
 	void Serialize(Serializer &serializer) const override;
 	static unique_ptr<Expression> Deserialize(Deserializer &deserializer);
 
+	optional<bool> DeferredCaseNeedsRowCount() const {
+		return deferred_case_needs_row_count;
+	}
+	void SetDeferredCaseNeedsRowCount(bool required) {
+		deferred_case_needs_row_count = required;
+	}
+
 private:
 	//! The bound function expression
 	BoundAggregateFunction function;
@@ -105,6 +112,8 @@ private:
 	AggregateType aggr_type;
 	//! Whether or not we are exporting state in this aggregate
 	AggregateStateExportMode state_export_mode;
+	//! Planning only. Equal arguments after join key substitution can have different original nullability.
+	optional<bool> deferred_case_needs_row_count;
 
 	//! Filter for this aggregate
 	unique_ptr<Expression> filter;

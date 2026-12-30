@@ -1,6 +1,7 @@
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
 
 #include "duckdb/parser/expression_map.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
@@ -104,6 +105,12 @@ void CommonAggregateOptimizer::ExtractCommonAggregates(LogicalAggregate &aggr, E
 				expressions[i].swap(expressions[state.retained]);
 			}
 			state.retained++;
+		} else {
+			auto &source = expressions[i]->Cast<BoundAggregateExpression>();
+			auto &shared = expressions[target.GetIndex()]->Cast<BoundAggregateExpression>();
+			if (source.DeferredCaseNeedsRowCount().value_or(false)) {
+				shared.SetDeferredCaseNeedsRowCount(true);
+			}
 		}
 	}
 	changed |= state.retained != expressions.size();

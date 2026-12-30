@@ -136,6 +136,7 @@ unique_ptr<Expression> BoundAggregateExpression::Copy() const {
 	                                                std::move(new_bind_info), aggr_type);
 	copy->CopyProperties(*this);
 	copy->state_export_mode = state_export_mode;
+	copy->deferred_case_needs_row_count = deferred_case_needs_row_count;
 	copy->order_bys = order_bys ? order_bys->Copy() : nullptr;
 	return std::move(copy);
 }

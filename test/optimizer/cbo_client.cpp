@@ -449,7 +449,26 @@ TEST_CASE("Conditional sums use the same nullability proof before and during exp
 		                   value + " ELSE 0 END) FROM m JOIN d USING(i) GROUP BY g";
 		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
 			CheckFloatingGroup(con, *observed, sql + suffix, 1,
-			                   {"RESET debug_cbo_budget", "SET debug_cbo_budget=4096", "SET debug_cbo_budget=0"});
+			                   {"RESET debug_cbo_budget", "SET debug_cbo_budget=4096", "SET debug_cbo_budget=8",
+			                    "SET debug_cbo_budget=0"});
+		}
+	}
+}
+
+TEST_CASE("Substituting equal join keys preserves conditional sum updates",
+          "[cbo][cbo_client][cbo_conditional_nullability]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(256) t(i);"
+	                          "CREATE TABLE d AS SELECT i%2 j,CASE WHEN i%2=0 THEN i END u FROM range(512) t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string left = "sum(CASE WHEN j=1 THEN m.i ELSE 0 END)";
+	const string right = "sum(CASE WHEN j=1 THEN d.u ELSE 0 END)";
+	for (const auto &sums : {right, left + "," + right, right + "," + left}) {
+		for (string extra : {"", ",sum(m.i*0.2::DOUBLE)"}) {
+			const string sql = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END)" + extra + "," + sums +
+			                   " FROM m JOIN d ON m.i=d.u GROUP BY g";
+			CheckFloatingGroup(con, *observed, sql, 1, {"SET debug_cbo_budget=8", "SET debug_cbo_budget=4096"});
 		}
 	}
 }

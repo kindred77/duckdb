@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/common/types/decimal.hpp"
+#include "duckdb/execution/base_aggregate_hashtable.hpp"
 
 #include "duckdb/function/aggregate/distributive_function_utils.hpp"
 #include "duckdb/function/function_binder.hpp"
@@ -795,16 +796,43 @@ private:
 		return nullopt;
 	}
 
+	// Only ordinary updates that survive CASE conversion can keep a companion on the clustered path.
+	static bool NeedsClusteredCompanion(const LogicalAggregate &aggr) {
+		idx_t remaining = 0;
+		bool sensitive = false;
+		for (auto &expr : aggr.expressions) {
+			auto &state = expr->Cast<BoundAggregateExpression>();
+			ConditionalAggregate input;
+			if (state.GetFilter() || state.IsDistinct() || !state.Function().HasStateClusterUpdateCallback() ||
+			    MatchConditionalAggregate(state, input)) {
+				continue;
+			}
+			remaining++;
+			sensitive |= state.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
+		}
+		return sensitive && !BaseAggregateHashTable::CanCluster(remaining);
+	}
+
+	optional<bool> needs_clustered_companion;
+
 	CaseToFilterKind GetKind(LogicalAggregate &aggr, const ConditionalAggregate &input) {
 		auto kind = GetIndependentKind(input);
 		if (kind) {
 			return *kind;
 		}
 		auto &value = *input.value;
-		if (IsNotNull(*aggr.children[0], value)) {
-			return CaseToFilterKind::COALESCED_SUM;
+		if (!IsNotNull(*aggr.children[0], value)) {
+			return CaseToFilterKind::NULLABLE_SUM;
 		}
-		return CaseToFilterKind::NULLABLE_SUM;
+		if (input.aggregate->DeferredCaseNeedsRowCount().value_or(false)) {
+			if (!needs_clustered_companion) {
+				needs_clustered_companion = NeedsClusteredCompanion(aggr);
+			}
+			if (*needs_clustered_companion) {
+				return CaseToFilterKind::NULLABLE_SUM;
+			}
+		}
+		return CaseToFilterKind::COALESCED_SUM;
 	}
 
 	//! Binds count(*), with an optional filter
@@ -866,6 +894,22 @@ private:
 	}
 
 public:
+	bool BeginAggregate(LogicalAggregate &aggr) {
+		needs_clustered_companion.reset();
+		if (!defer || !defer(aggr)) {
+			return true;
+		}
+		// Column pruning can replace a nullable join key by its non-null equal before the rule runs.
+		for (auto &expr : aggr.expressions) {
+			ConditionalAggregate input;
+			if (MatchConditionalAggregate(*expr, input) && !GetIndependentKind(input)) {
+				expr->Cast<BoundAggregateExpression>().SetDeferredCaseNeedsRowCount(GetKind(aggr, input) ==
+				                                                                    CaseToFilterKind::NULLABLE_SUM);
+			}
+		}
+		return false;
+	}
+
 	static bool HasFilteredUpdate(const Expression &original, const BoundAggregateExpression &prepared) {
 		auto &args = prepared.GetChildren();
 		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
@@ -873,7 +917,8 @@ public:
 		}
 		// Match before statistics can specialize the function, but use the propagated predicate.
 		ConditionalAggregate input;
-		if (!MatchConditionalAggregate(original, input) || !GetIndependentKind(input)) {
+		if (!MatchConditionalAggregate(original, input) ||
+		    (!GetIndependentKind(input) && input.aggregate->DeferredCaseNeedsRowCount().value_or(true))) {
 			return false;
 		}
 		auto &checks = args.front()->Cast<BoundCaseExpression>().CaseChecks();
@@ -1081,7 +1126,7 @@ private:
 
 	void RewriteAggregates(unique_ptr<LogicalOperator> &op, RewriteProgress &state) {
 		auto &aggr = op->Cast<LogicalAggregate>();
-		if ((rule && rule->ShouldSkip(aggr)) || (analyzer && analyzer->defer && analyzer->defer(aggr))) {
+		if ((rule && rule->ShouldSkip(aggr)) || (analyzer && !analyzer->BeginAggregate(aggr))) {
 			return;
 		}
 		if (!state.next) {
