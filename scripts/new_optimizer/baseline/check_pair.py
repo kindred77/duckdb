@@ -221,6 +221,18 @@ def float_joins(args, root, composite=False):
     yield "Q99318", f"SELECT sum(s)>=10.8 FROM ({grouped}) t;", repeat
     yield "Q99319", f"SELECT sum(s) FROM ({grouped}) t HAVING sum(s)>=10.8;", repeat
 
+    # Even exact child counts can change the batch sizes seen by a constant SUM.
+    index = 99320
+    for copies in (7, 8):
+        sets = ", ".join(["(h)"] + ["()"] * copies)
+        counts = f"SELECT grouping(h) k, count(*) c FROM levels GROUP BY GROUPING SETS ({sets})"
+        total = f"SELECT sum(0.1::DOUBLE) s, count(*), sum(c) FROM ({counts}) t WHERE k=1"
+        for suffix in ("", " HAVING s>=0.8::DOUBLE", " HAVING s<0.8::DOUBLE"):
+            yield f"Q{index}", total + suffix + ";", repeat
+            index += 1
+        yield f"Q{index}", total.replace("0.1::DOUBLE", "0.125::DOUBLE") + ";", repeat
+        index += 1
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
