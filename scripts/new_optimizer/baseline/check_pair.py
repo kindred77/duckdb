@@ -260,6 +260,20 @@ def unmatched_float_joins():
         yield f"Q{index}", total + suffix + ";", ("AABB", "BBAA")
 
 
+def split_outer_float_joins():
+    # A right hash join can emit the 128 unmatched rows in a separate pipeline.
+    yield "Q99201", "CREATE TABLE m AS SELECT i, 0::INTEGER g FROM range(256) t(i);", ("AB",)
+    yield "Q99202", "CREATE TABLE d AS SELECT i, CASE WHEN i%2=0 THEN i END u FROM range(512) t(i);", ("AB",)
+    total = (
+        "SELECT g, sum(0.1::DOUBLE) s, "
+        "count(*) FILTER (WHERE d.i IS NULL) "
+        "FROM m LEFT JOIN d ON m.i=d.u GROUP BY g"
+    )
+    for index, suffix in enumerate(("", " HAVING s>25.6::DOUBLE", " HAVING s<=25.6::DOUBLE"), 99203):
+        yield f"Q{index}", total + suffix + ";", ("AABB", "BBAA")
+    yield "Q99206", total.replace("0.1::DOUBLE", "0.1::DECIMAL(3,1)") + ";", ("AABB", "BBAA")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("driver", "yihudb", "extension", "scratch"):
@@ -318,6 +332,7 @@ def main():
                 (float_joins(args, root), (("observe", None), ("observe-seed", None))),
                 (float_joins(args, root, composite=True), (("observe", 37500),)),
                 (unmatched_float_joins(), (("observe", 512),)),
+                (split_outer_float_joins(), (("observe", 4096),)),
                 # Input normalization can reserve a pass but leave the deferred rewrite unfinished.
                 (conditional_float_joins(), (("observe", 8),)),
             ):
