@@ -240,6 +240,24 @@ def float_joins(args, root, composite=False):
         yield f"Q{index}", total.replace("0.1::DOUBLE", "0.125::DOUBLE") + ";", repeat
         index += 1
 
+    # Disabling buffering can change the sum when one grouping set spans several input batches.
+    for index, groups, predicate, boundary in (
+        (99328, 2049, "k>0", "409.8"),
+        (99332, 4097, "k>0 AND coalesce(h,0)%127=0", "6.6"),
+    ):
+        yield f"Q{index}", (
+            f"CREATE OR REPLACE TABLE batches AS SELECT (i%{groups})::INTEGER h,(i%7)::INTEGER g "
+            f"FROM range({2 * groups}) t(i);"
+        ), ("AB",)
+        total = (
+            "SELECT sum(0.1::DOUBLE) s, sum(0.125::DOUBLE), sum(c), count(*) FROM "
+            "(SELECT g,h,grouping(g,h) k,count(*) c FROM batches GROUP BY GROUPING SETS ((g,h),(h),(h))) u "
+            f"WHERE {predicate}"
+        )
+        for offset, op in enumerate(("", ">", "<="), 1):
+            having = f" HAVING s{op}{boundary}::DOUBLE" if op else ""
+            yield f"Q{index + offset}", total + having + ";", repeat
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
