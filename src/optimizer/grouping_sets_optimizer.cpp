@@ -50,8 +50,10 @@ struct GroupingSetLevel {
 
 } // namespace
 
-//! The maximum number of grouping sets that are rewritten into separate aggregates
-static constexpr idx_t MAX_REWRITE_GROUPING_SETS = 1024;
+bool GroupingSetsOptimizer::CanExpandGroupingSets(idx_t count) {
+	static constexpr idx_t MAX_REWRITE_GROUPING_SETS = 1024;
+	return count >= 2 && count <= MAX_REWRITE_GROUPING_SETS;
+}
 
 static bool CanRewriteAggregate(const BoundAggregateExpression &aggregate) {
 	if (aggregate.IsDistinct() || aggregate.GetOrderBys()) {
@@ -261,7 +263,7 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 			can_cascade = false;
 		}
 	}
-	if (aggr.grouping_sets.size() > MAX_REWRITE_GROUPING_SETS) {
+	if (!CanExpandGroupingSets(aggr.grouping_sets.size())) {
 		// the rewritten plan nests a materialized CTE per grouping set - leave large grouping sets to the aggregate
 		return false;
 	}

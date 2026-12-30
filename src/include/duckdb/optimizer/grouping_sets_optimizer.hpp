@@ -22,6 +22,7 @@ public:
 	explicit GroupingSetsOptimizer(Optimizer &optimizer, bool mandatory_aggregate_lowering = false);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
+	static bool CanExpandGroupingSets(idx_t count);
 
 private:
 	bool TryRewriteGroupingSets(unique_ptr<LogicalOperator> &op);

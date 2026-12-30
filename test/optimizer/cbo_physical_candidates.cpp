@@ -7133,6 +7133,26 @@ TEST_CASE("Native SYSTEM scan recipes preserve fixed execution and sampling poli
 	}
 }
 
+TEST_CASE("Aggregate update policies invalidate frozen provider metadata", "[cbo][cbo_distinct_updates]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	BindCandidateQuery(con, memo, "SELECT sum(0.1::DOUBLE),count(DISTINCT i) FROM range(128) t(i) GROUP BY i%2");
+	SearchBudget budget(*con.context, 0);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	auto version = provider.GetVersion();
+	for (string disabled : {"distinct_aggregate_rewrite", "grouping_sets"}) {
+		CAPTURE(disabled);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='" + disabled + "'"));
+		CHECK_THROWS_WITH(provider.GetVersion(), Catch::Contains("aggregate update policy"));
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers=''"));
+		CHECK(provider.GetVersion() == version);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("Native SYSTEM scan sampling policy invalidates frozen provider metadata", "[cbo][cbo_sample_scan]") {
 	DuckDB db(nullptr);
 	Connection con(db);

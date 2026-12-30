@@ -378,12 +378,13 @@ TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
 	}
 }
 
-static void CheckFloatingGroup(Connection &con, const PlanningObservation &observed, const string &sql) {
+static void CheckFloatingGroup(Connection &con, const PlanningObservation &observed, const string &sql,
+                               idx_t max_rows = 1) {
 	CAPTURE(sql);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	auto native = con.Query(sql);
 	REQUIRE_NO_FAIL(*native);
-	REQUIRE(native->Collection().Count() <= 1);
+	REQUIRE(native->Collection().Count() <= max_rows);
 	REQUIRE(observed.path == PlanningPath::NATIVE);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
 	for (auto setting : {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
@@ -393,12 +394,33 @@ static void CheckFloatingGroup(Connection &con, const PlanningObservation &obser
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(observed.path == PlanningPath::CBO);
 		REQUIRE(result->GetTypes() == native->GetTypes());
-		CHECK(result->Collection().Count() == native->Collection().Count());
-		if (result->Collection().Count() && native->Collection().Count()) {
+		REQUIRE(result->Collection().Count() == native->Collection().Count());
+		for (idx_t row = 0; row < native->Collection().Count(); row++) {
 			for (idx_t col = 0; col < native->ColumnCount(); col++) {
-				CHECK(result->Collection().GetValue(col, 0) == native->Collection().GetValue(col, 0));
+				CHECK(result->Collection().GetValue(col, row) == native->Collection().GetValue(col, row));
 			}
 		}
+	}
+}
+
+TEST_CASE("Distinct replay cannot change the update order of an independent floating sum",
+          "[cbo][cbo_client][cbo_distinct_updates]") {
+	const auto disabled = GENERATE("", "distinct_aggregate_rewrite", "grouping_sets");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT 0::INTEGER g,i,i%2 j FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+		const string prefix = "SELECT g,sum(0.1::DOUBLE) s,count(DISTINCT j)";
+		for (string other : {"", ",sum(DISTINCT i)", ",count(*)"}) {
+			CheckFloatingGroup(con, *observed, prefix + other + " FROM m GROUP BY g" + suffix);
+		}
+		CheckFloatingGroup(con, *observed,
+		                   "SELECT grouping(g),sum(0.1::DOUBLE) s,count(DISTINCT j) FROM m GROUP BY ROLLUP(g)" +
+		                       suffix + " ORDER BY 1",
+		                   2);
 	}
 }
 

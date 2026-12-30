@@ -27,7 +27,18 @@ SearchSnapshot::SearchSnapshot(ClientContext &context, const Memo &memo, NativeS
       verify_parallelism(ClientConfig::GetConfig(context).verify_parallelism),
       native_threads(TaskScheduler::GetScheduler(context).NumberOfThreads()),
       sources(context, native_threads, verify_parallelism, statistics_enabled),
-      metadata {context, memo, statistics, sources, force_external, {}, {}, [this]() { return GetVersion(); }},
+      metadata {context,
+                memo,
+                statistics,
+                sources,
+                force_external,
+                !Optimizer::OptimizerDisabled(context, OptimizerType::DISTINCT_AGGREGATE_REWRITE),
+                !Optimizer::OptimizerDisabled(context, OptimizerType::GROUPING_SETS),
+                {},
+                {},
+                [this]() {
+	                return GetVersion();
+                }},
       observed_memo_version(GetMemoVersion()), provider_version(NextSearchVersion()) {
 }
 
@@ -82,6 +93,12 @@ idx_t SearchSnapshot::GetVersion() const {
 	if (sample_pushdown_enabled !=
 	    (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::SAMPLING_PUSHDOWN))) {
 		throw InternalException("Native sampling pushdown policy changed during planning");
+	}
+	if (metadata.distinct_rewrite_enabled !=
+	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) ||
+	    metadata.grouping_sets_enabled !=
+	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::GROUPING_SETS))) {
+		throw InternalException("Native aggregate update policy changed during planning");
 	}
 	if (observed_memo_version != GetMemoVersion()) {
 		metadata.unique_sets_cache.clear();

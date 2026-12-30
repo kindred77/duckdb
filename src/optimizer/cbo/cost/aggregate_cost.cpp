@@ -1,5 +1,6 @@
 #include "duckdb/execution/perfect_hash_group.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
+#include "duckdb/optimizer/grouping_sets_optimizer.hpp"
 #include "../metadata/cost_metadata.hpp"
 #include "duckdb/optimizer/cbo/base/native_type_width.hpp"
 #include "duckdb/optimizer/cbo/base/native_scalar_walk.hpp"
@@ -938,6 +939,8 @@ struct AggregateEstimator {
 
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
+		idx_t regular_clustered = 0;
+		idx_t distinct_clustered = 0;
 		bool order_dependent = false;
 		bool integral_inputs = true;
 		idx_t max_sample_runs = 0;
@@ -953,6 +956,19 @@ struct AggregateEstimator {
 		optional<CostAggregateStateWork> updates;
 		double group_state_bytes = 0;
 	};
+
+	bool SeparateDistinctUpdates(const LogicalAggregate &aggregate, const AggregateCostProgress &cursor) const {
+		if (!metadata.distinct_rewrite_enabled || !cursor.order_dependent ||
+		    BaseAggregateHashTable::CanCluster(cursor.regular_clustered) ||
+		    !BaseAggregateHashTable::CanCluster(cursor.regular_clustered + cursor.distinct_clustered)) {
+			return false;
+		}
+		const auto &sets = aggregate.grouping_sets;
+		if (sets.size() <= 1) {
+			return sets.empty() || sets.front().size() == aggregate.groups.size();
+		}
+		return metadata.grouping_sets_enabled && GroupingSetsOptimizer::CanExpandGroupingSets(sets.size());
+	}
 
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, CostOperation implementation,
@@ -981,6 +997,9 @@ struct AggregateEstimator {
 				work.budget.CheckInterrupt();
 			}
 			cursor.has_distinct |= bound.IsDistinct();
+			if (!bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback()) {
+				(bound.IsDistinct() ? cursor.distinct_clustered : cursor.regular_clustered)++;
+			}
 			const auto &args = bound.GetChildren();
 			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
@@ -1103,6 +1122,9 @@ struct AggregateEstimator {
 			}
 			return *input_statistics;
 		};
+		// DISTINCT replay does not participate in the ordinary sink. Its callbacks must not change
+		// how an independent order-sensitive state combines a run of constant values.
+		const bool separate_updates = hash && !ungrouped && has_distinct && SeparateDistinctUpdates(aggregate, cursor);
 		auto &distinct_filters = cursor.distinct_filters;
 		if (cursor.updates) {
 			state_work = *cursor.updates;
@@ -1116,6 +1138,11 @@ struct AggregateEstimator {
 			auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
 			optional<RelationStats> filtered;
 			const auto &filter = bound.GetFilter();
+			if (separate_updates && !bound.IsDistinct() && !filter &&
+			    bound.Function().HasStateClusterUpdateCallback() && bound.Function().HasStateUpdateCallback() &&
+			    bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+				bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+			}
 			if (filter && input_rows > 0 && !cost.inputs[0].has_unknown_rows && !filter->IsVolatile() &&
 			    !filter->CanThrow() && !filter->HasParameter()) {
 				const auto &input = get_input_statistics();

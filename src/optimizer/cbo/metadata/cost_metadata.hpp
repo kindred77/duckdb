@@ -76,6 +76,8 @@ struct CostMetadata {
 	NativeStatisticsProvider &statistics;
 	SourceStatistics &sources;
 	bool force_external;
+	bool distinct_rewrite_enabled;
+	bool grouping_sets_enabled;
 	optional<vector<column_t>> PartitionColumns(const CostContext &input, const vector<idx_t> &columns,
 	                                            SearchBudget &budget);
 	mutable unordered_map<idx_t, vector<vector<idx_t>>> unique_sets_cache;
