@@ -97,7 +97,7 @@ public:
 	optional<bool> DeferredCaseNeedsRowCount() const {
 		return deferred_case_needs_row_count;
 	}
-	void SetDeferredCaseNeedsRowCount(bool required) {
+	void SetDeferredCaseNeedsRowCount(optional<bool> required) {
 		deferred_case_needs_row_count = required;
 	}
 
@@ -112,7 +112,7 @@ private:
 	AggregateType aggr_type;
 	//! Whether or not we are exporting state in this aggregate
 	AggregateStateExportMode state_export_mode;
-	//! Planning only. Equal arguments after join key substitution can have different original nullability.
+	//! Planning only. Unset without a deferred CASE proof. True if any shared call needs a row count.
 	optional<bool> deferred_case_needs_row_count;
 
 	//! Filter for this aggregate

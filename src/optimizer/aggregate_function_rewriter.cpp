@@ -899,10 +899,10 @@ public:
 		if (!defer || !defer(aggr)) {
 			return true;
 		}
-		// Column pruning can replace a nullable join key by its non-null equal before the rule runs.
+		// Record the input decision before key substitution or aggregate splitting changes the available evidence.
 		for (auto &expr : aggr.expressions) {
 			ConditionalAggregate input;
-			if (MatchConditionalAggregate(*expr, input) && !GetIndependentKind(input)) {
+			if (MatchConditionalAggregate(*expr, input)) {
 				expr->Cast<BoundAggregateExpression>().SetDeferredCaseNeedsRowCount(GetKind(aggr, input) ==
 				                                                                    CaseToFilterKind::NULLABLE_SUM);
 			}
@@ -919,7 +919,7 @@ public:
 		// Match before statistics can specialize the function, but use the propagated predicate.
 		ConditionalAggregate input;
 		if (!MatchConditionalAggregate(original, input) ||
-		    (!GetIndependentKind(input) && input.aggregate->DeferredCaseNeedsRowCount().value_or(true))) {
+		    input.aggregate->DeferredCaseNeedsRowCount().value_or(true)) {
 			return false;
 		}
 		auto &checks = args.front()->Cast<BoundCaseExpression>().CaseChecks();

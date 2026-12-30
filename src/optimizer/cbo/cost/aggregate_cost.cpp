@@ -713,10 +713,18 @@ struct AggregateEstimator {
 		return cursor.sample_work;
 	}
 
+	static void DisableOrderSensitiveClustering(BoundAggregateExpression &bound) {
+		if (!bound.IsDistinct() && !bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback() &&
+		    bound.Function().HasStateUpdateCallback() &&
+		    bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+			bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+		}
+	}
+
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
 	                                 CostInput &cost, optional<NativeStatisticsColumns> &child_columns,
-	                                 PerfectHashProgress &cursor) {
+	                                 PerfectHashProgress &cursor, bool separate_updates) {
 		aggregate.group_stats.resize(aggregate.groups.size());
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		const auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
@@ -778,6 +786,9 @@ struct AggregateEstimator {
 				auto &bound = aggregate.expressions[cursor.objects.size()]->Cast<BoundAggregateExpression>();
 				if (!bound.Function().HasStateSizeCallback()) {
 					return false;
+				}
+				if (separate_updates) {
+					DisableOrderSensitiveClustering(bound);
 				}
 				cursor.objects.emplace_back(bound);
 			}
@@ -1038,8 +1049,9 @@ struct AggregateEstimator {
 		auto &aggregate = PrepareAggregateInput(expression, selected_input, work, cursor, std::move(representative));
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
 		// Collect deferred filters before the full set of DISTINCT states is known.
-		const bool check_filters = metadata.case_filter_enabled && implementation == CostOperation::HASH_AGGREGATE &&
-		                           !memo.GetExpressionOrigin(expression);
+		const bool perfect = implementation == CostOperation::PERFECT_HASH_AGGREGATE;
+		const bool grouped_hash = implementation == CostOperation::HASH_AGGREGATE || perfect;
+		const bool check_filters = metadata.case_filter_enabled && grouped_hash;
 		for (auto &i = cursor.sorted; i < aggregate.expressions.size(); i++) {
 			work.Step();
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
@@ -1105,13 +1117,13 @@ struct AggregateEstimator {
 			cost.extra_cpu_work = NativeCandidateAdd(
 			    cost.extra_cpu_work, double(cursor.projection.string_keys * extra_words) * (input_rows + hits));
 		}
-		const bool perfect = implementation == CostOperation::PERFECT_HASH_AGGREGATE;
+		const bool separate_updates = grouped_hash && independent && SeparateUpdates(cursor);
 		if (perfect) {
 			if (!cursor.perfect) {
 				cursor.perfect = make_uniq<PerfectHashProgress>();
 			}
 			if (!PreparePerfectHashAggregate(expression, aggregate, selected_input, work, cost, child_columns,
-			                                 *cursor.perfect)) {
+			                                 *cursor.perfect, separate_updates)) {
 				return nullptr;
 			}
 			const auto clustered = cursor.perfect->clustered_count;
@@ -1199,8 +1211,6 @@ struct AggregateEstimator {
 			}
 			return *input_statistics;
 		};
-		// Keep order-sensitive updates independent of companions in the same physical hash table.
-		const bool separate_updates = (hash || perfect) && !ungrouped && independent && SeparateUpdates(cursor);
 		auto &distinct_filters = cursor.distinct_filters;
 		if (cursor.updates) {
 			state_work = *cursor.updates;
@@ -1214,10 +1224,8 @@ struct AggregateEstimator {
 			auto &bound = aggregate.expressions[index]->Cast<BoundAggregateExpression>();
 			optional<RelationStats> filtered;
 			const auto &filter = bound.GetFilter();
-			if (separate_updates && !bound.IsDistinct() && !filter &&
-			    bound.Function().HasStateClusterUpdateCallback() && bound.Function().HasStateUpdateCallback() &&
-			    bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
-				bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+			if (!perfect && separate_updates) {
+				DisableOrderSensitiveClustering(bound);
 			}
 			if (filter && input_rows > 0 && !cost.inputs[0].has_unknown_rows && !filter->IsVolatile() &&
 			    !filter->CanThrow() && !filter->HasParameter()) {
@@ -1303,7 +1311,7 @@ struct AggregateEstimator {
 			}
 			CostInput dense;
 			if (PreparePerfectHashAggregate(expression, aggregate, *owner.children[0], work, dense, cursor.columns,
-			                                *cursor.perfect) &&
+			                                *cursor.perfect, false) &&
 			    dense.allocated_groups <= double(program.limit)) {
 				return false;
 			}

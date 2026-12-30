@@ -478,6 +478,29 @@ TEST_CASE("Deferred aggregate filters preserve floating updates when exploration
 	}
 }
 
+TEST_CASE("Deferred CASE updates survive DISTINCT splitting and shared aggregate inputs",
+          "[cbo][cbo_client][cbo_deferred_case_state]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(128) t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string total = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,";
+	const string direct = "count(CASE WHEN j=1 THEN 1 END)";
+	const string wrapped = "count(coalesce(CASE WHEN j=1 THEN 1 END,NULL))";
+	const string source = " FROM m JOIN d USING(i) GROUP BY ";
+	for (string keys : {"g", "GROUPING SETS ((g),())"}) {
+		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed,
+			                   total + direct + ",count(DISTINCT j)" + source + keys + suffix + " ORDER BY g", 2,
+			                   {"RESET debug_cbo_budget"});
+		}
+	}
+	for (auto &pair : {direct + "," + wrapped, wrapped + "," + direct}) {
+		CheckFloatingGroup(con, *observed, total + pair + source + "g ORDER BY g");
+	}
+}
+
 TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
           "[cbo][cbo_client][cbo_conditional_nullability]") {
 	const auto disabled = GENERATE("", "statistics_propagation", "case_to_filter_aggregate");

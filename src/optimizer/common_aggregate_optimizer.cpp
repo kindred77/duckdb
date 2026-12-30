@@ -108,8 +108,10 @@ void CommonAggregateOptimizer::ExtractCommonAggregates(LogicalAggregate &aggr, E
 		} else {
 			auto &source = expressions[i]->Cast<BoundAggregateExpression>();
 			auto &shared = expressions[target.GetIndex()]->Cast<BoundAggregateExpression>();
-			if (source.DeferredCaseNeedsRowCount().value_or(false)) {
-				shared.SetDeferredCaseNeedsRowCount(true);
+			// Any need for a row count wins. Omitting it requires proof from every shared call.
+			const auto requirement = source.DeferredCaseNeedsRowCount();
+			if (requirement.value_or(false) || (!requirement && !shared.DeferredCaseNeedsRowCount().value_or(false))) {
+				shared.SetDeferredCaseNeedsRowCount(requirement);
 			}
 		}
 	}
