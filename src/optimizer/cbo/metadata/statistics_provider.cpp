@@ -2165,7 +2165,7 @@ static void DeriveExtremumDomains(const LogicalAggregate &aggregate, const Relat
 static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId input,
                              const vector<ColumnBinding> &bindings, const LogicalAggregate &aggregate,
                              RelationStats &relation, vector<CardinalityValue> &set_rows, SearchBudget &budget) {
-	if (aggregate.groups.size() < 2 || aggregate.groups.size() > 8 || aggregate.grouping_sets.size() > 1 ||
+	if (aggregate.groups.size() < 2 || aggregate.grouping_sets.size() > 1 ||
 	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().size() != aggregate.groups.size()) ||
 	    Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
 		return;
@@ -2174,11 +2174,17 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 	keys.reserve(aggregate.groups.size());
 	for (auto &key : aggregate.groups) {
 		budget.RecordMandatoryWork();
+		if (key->IsFoldable()) {
+			continue;
+		}
 		if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
 		    key->Cast<BoundColumnRefExpression>().Depth()) {
 			return;
 		}
 		keys.push_back(key->Cast<BoundColumnRefExpression>().Binding());
+	}
+	if (keys.empty()) {
+		return;
 	}
 	auto source = memo.GetRepresentativeExpressionId(input);
 	if (memo.GetExpressionGroup(source) != input || memo.GetOperatorSnapshot(source).GetOutputBindings() != bindings) {
@@ -2233,6 +2239,8 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 	if (!get.bind_data || !TableFunctionMultiFileWrapper::SupportsBindDataCopy(get.function, *get.bind_data)) {
 		return;
 	}
+	// Aliases and deterministic casts can refer to the same physical dictionary.
+	unordered_set<idx_t> seen;
 	vector<idx_t> indices;
 	for (auto &binding : keys) {
 		if (binding.table_index != get.table_index || binding.column_index.GetIndex() >= get.GetColumnIds().size()) {
@@ -2242,7 +2250,9 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 		if (!column.HasPrimaryIndex() || column.HasChildren() || IsVirtualColumn(column.GetPrimaryIndex())) {
 			return;
 		}
-		indices.push_back(column.GetPrimaryIndex());
+		if (seen.insert(column.GetPrimaryIndex()).second) {
+			indices.push_back(column.GetPrimaryIndex());
+		}
 	}
 	auto data = get.bind_data->Copy();
 	auto upper = TableFunctionMultiFileWrapper::DistinctUpperBound(context, get.function, *data, indices,

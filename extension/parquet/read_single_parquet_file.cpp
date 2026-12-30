@@ -448,6 +448,14 @@ static optional_idx ParquetDistinctUpperBound(ClientContext &context, const Func
 	if (!reader.can_use_metadata_statistics) {
 		return optional_idx();
 	}
+	auto &metadata = *reader.GetFileMetadata();
+	// Bound both per-column and total footer work without sampling a prefix.
+	static constexpr idx_t MAX_DOMAIN_ROW_GROUPS = 4096;
+	static constexpr idx_t MAX_DOMAIN_CHUNKS = 32768;
+	if (metadata.num_rows <= 0 || metadata.row_groups.size() > MAX_DOMAIN_ROW_GROUPS ||
+	    metadata.row_groups.size() > MAX_DOMAIN_CHUNKS / indices.size()) {
+		return optional_idx();
+	}
 	vector<idx_t> chunks;
 	for (auto index : indices) {
 		if (file.projection_expressions.count(index) || index >= reader.root_schema->children.size()) {
@@ -458,12 +466,6 @@ static optional_idx ParquetDistinctUpperBound(ClientContext &context, const Func
 			return optional_idx();
 		}
 		chunks.push_back(column.column_index);
-	}
-	auto &metadata = *reader.GetFileMetadata();
-	// Bound the extra footer walk per projected column, without sampling a prefix.
-	static constexpr idx_t MAX_DOMAIN_ROW_GROUPS = 4096;
-	if (metadata.num_rows <= 0 || metadata.row_groups.size() > MAX_DOMAIN_ROW_GROUPS) {
-		return optional_idx();
 	}
 	auto remaining = metadata.num_rows;
 	idx_t upper = 0;
