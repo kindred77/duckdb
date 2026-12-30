@@ -431,6 +431,25 @@ TEST_CASE("Sharing a filter operand preserves floating group updates", "[cbo][cb
 	}
 }
 
+TEST_CASE("Shared conditions survive a deferred CASE filter", "[cbo][cbo_client][cbo_shared_case_update]") {
+	const auto disabled = GENERATE("", "common_subexpressions", "case_to_filter_aggregate");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(256) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(512) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (string other : {"count(CASE WHEN j>=0 THEN 1 END) FILTER (WHERE j>=0)",
+	                     "count(CASE WHEN j>=0 AND j<2 THEN 1 END) FILTER (WHERE j>=0)",
+	                     "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0 AND j<2),bool_or(j>=0)"}) {
+		const string sql =
+		    "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s," + other + " FROM m JOIN d USING(i) GROUP BY g";
+		CheckFloatingGroup(con, *observed, sql, 1, {"SET debug_cbo_budget=8", "RESET debug_cbo_budget"});
+		CheckFloatingGroup(con, *observed, sql + " HAVING s>25.6::DOUBLE", 1, {"SET debug_cbo_budget=8"});
+	}
+}
+
 TEST_CASE("Deferred aggregate filters preserve floating updates when exploration stops",
           "[cbo][cbo_client][cbo_deferred_updates]") {
 	const auto disabled = GENERATE("", "case_to_filter_aggregate");

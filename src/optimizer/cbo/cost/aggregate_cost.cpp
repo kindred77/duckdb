@@ -943,6 +943,7 @@ struct AggregateEstimator {
 		idx_t sorted = 0;
 		idx_t filtered_clustered = 0;
 		vector<idx_t> removed_conjunctions;
+		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
 		idx_t distinct_clustered = 0;
 		bool order_dependent = false;
@@ -1017,12 +1018,19 @@ struct AggregateEstimator {
 				(bound.IsDistinct() ? cursor.distinct_clustered : cursor.regular_clustered)++;
 				if (!bound.IsDistinct()) {
 					auto &original = *snapshot.GetOperator().expressions[i];
-					auto &filter = original.Cast<BoundAggregateExpression>().GetFilter();
-					if (check_filters && AggregateFunctionRewriter::HasFilteredCaseUpdate(original, bound)) {
+					unique_ptr<Expression> sharing_input;
+					if (check_filters &&
+					    AggregateFunctionRewriter::AnalyzeCaseUpdate(
+					        original, bound, metadata.common_subexpressions_enabled ? &sharing_input : nullptr)) {
 						cursor.filtered_clustered++;
-					} else if (metadata.common_subexpressions_enabled && filter &&
-					           filter->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+					} else if (sharing_input) {
+						cursor.sharing_inputs.emplace(original, std::move(sharing_input));
 						cursor.removed_conjunctions.push_back(i);
+					} else if (metadata.common_subexpressions_enabled) {
+						auto &filter = original.Cast<BoundAggregateExpression>().GetFilter();
+						if (filter && filter->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+							cursor.removed_conjunctions.push_back(i);
+						}
 					}
 				}
 			}
@@ -1035,8 +1043,10 @@ struct AggregateEstimator {
 		if (cursor.order_dependent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
 		    SingleGroupingDomain(aggregate) && BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
 			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
-			    snapshot.GetOperator(), cursor.removed_conjunctions, [&]() { work.budget.RecordMandatoryWork(); });
+			    snapshot.GetOperator(), cursor.removed_conjunctions, cursor.sharing_inputs,
+			    [&]() { work.budget.RecordMandatoryWork(); });
 			cursor.removed_conjunctions.clear();
+			cursor.sharing_inputs.clear();
 		}
 		cursor.scalar.Run(
 		    aggregate, [&]() { work.Step(); }, nullptr);

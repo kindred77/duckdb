@@ -45,7 +45,9 @@ public:
 	                         bool (*defer)(const LogicalAggregate &) = nullptr);
 
 	//! Whether the deferred CASE rewrite has only a filtered update for a nonempty grouping key.
-	static bool HasFilteredCaseUpdate(const Expression &original, const BoundAggregateExpression &prepared);
+	//! For an all-true condition, expose the scalar inputs of a combined filter for sharing analysis only.
+	static bool AnalyzeCaseUpdate(const Expression &original, const BoundAggregateExpression &prepared,
+	                              optional_ptr<unique_ptr<Expression>> sharing_input);
 
 private:
 	Optimizer &optimizer;

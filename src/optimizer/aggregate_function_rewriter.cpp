@@ -910,7 +910,8 @@ public:
 		return false;
 	}
 
-	static bool HasFilteredUpdate(const Expression &original, const BoundAggregateExpression &prepared) {
+	static bool AnalyzeUpdate(const Expression &original, const BoundAggregateExpression &prepared,
+	                          optional_ptr<unique_ptr<Expression>> sharing_input) {
 		auto &args = prepared.GetChildren();
 		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
 			return false;
@@ -926,8 +927,17 @@ public:
 			return false;
 		}
 		auto &condition = *checks.front().when_expr;
-		return !IsNonNullConstant(condition) ||
-		       !BooleanValue::Get(condition.Cast<BoundConstantExpression>().GetValue());
+		if (!IsNonNullConstant(condition) || !BooleanValue::Get(condition.Cast<BoundConstantExpression>().GetValue())) {
+			return true;
+		}
+		if (sharing_input &&
+		    (input.filter || input.condition->GetExpressionType() == ExpressionType::CONJUNCTION_AND)) {
+			*sharing_input = original.Copy();
+			auto &copy = (*sharing_input)->Cast<BoundAggregateExpression>();
+			copy.GetFilterMutable() = GetFilter(input);
+			copy.GetChildrenMutable()[0] = input.value->Copy();
+		}
+		return false;
 	}
 
 	bool changed = false;
@@ -1322,9 +1332,9 @@ void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const 
 	}
 }
 
-bool AggregateFunctionRewriter::HasFilteredCaseUpdate(const Expression &original,
-                                                      const BoundAggregateExpression &prepared) {
-	return CaseToFilterRule::HasFilteredUpdate(original, prepared);
+bool AggregateFunctionRewriter::AnalyzeCaseUpdate(const Expression &original, const BoundAggregateExpression &prepared,
+                                                  optional_ptr<unique_ptr<Expression>> sharing_input) {
+	return CaseToFilterRule::AnalyzeUpdate(original, prepared, sharing_input);
 }
 
 bool AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,

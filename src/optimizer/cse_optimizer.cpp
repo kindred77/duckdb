@@ -576,10 +576,11 @@ static bool KeepAggregateFilters(const LogicalOperator &op) {
 	return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
 }
 
-void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &state) {
+template <class INPUT>
+void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &state, INPUT input) {
 	state.keep_aggregate_filters = KeepAggregateFilters(op);
 	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](const unique_ptr<Expression> *child) { CountExpressions(**child, state); });
+	    op, [&](const unique_ptr<Expression> *child) { CountExpressions(input(**child), state); });
 }
 
 bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx_t &candidates,
@@ -845,21 +846,37 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	return result;
 }
 
-idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
-                                                               const std::function<void()> &checkpoint) {
+idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+    const LogicalOperator &op, const vector<idx_t> &filters,
+    const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
+    const std::function<void()> &checkpoint) {
 	CSEReplacementState state;
 	state.checkpoint = checkpoint;
-	CountOperatorExpressions(op, state);
+	auto input = [&](const Expression &expr) -> const Expression & {
+		auto entry = sharing_inputs.find(expr);
+		return entry == sharing_inputs.end() ? expr : *entry->second;
+	};
+	CountOperatorExpressions(op, state, input);
 	idx_t count = 0;
 	for (auto index : filters) {
-		auto &filter = *op.expressions[index]->Cast<BoundAggregateExpression>().GetFilter();
+		auto &filter = *input(*op.expressions[index]).Cast<BoundAggregateExpression>().GetFilter();
 		if (state.Replacement(filter)) {
 			continue;
 		}
-		for (auto &child : filter.Cast<BoundConjunctionExpression>().GetChildren()) {
-			if (state.Replacement(*child)) {
-				count++;
-				break;
+		// A shared operand stays non-foldable through nested ANDs. An OR can fold to true independently.
+		vector<reference<const Expression>> pending {filter};
+		while (!pending.empty()) {
+			auto &current = pending.back().get();
+			pending.pop_back();
+			for (auto &child : current.Cast<BoundConjunctionExpression>().GetChildren()) {
+				if (state.Replacement(*child)) {
+					count++;
+					pending.clear();
+					break;
+				}
+				if (child->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+					pending.emplace_back(*child);
+				}
 			}
 		}
 	}
@@ -883,7 +900,7 @@ void CommonSubExpressionOptimizer::ExtractCommonSubExpressions(LogicalOperator &
 
 	// first we count for each expression with children how many types it occurs
 	CSEReplacementState state;
-	CountOperatorExpressions(op, state);
+	CountOperatorExpressions(op, state, [](const Expression &expr) -> const Expression & { return expr; });
 	// check if there are any expressions to extract
 	bool perform_replacement = false;
 	for (auto &expr : state.expression_count) {

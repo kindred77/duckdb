@@ -9,6 +9,7 @@
 #pragma once
 
 #include "duckdb/planner/column_binding_map.hpp"
+#include "duckdb/common/reference_map.hpp"
 #include "duckdb/optimizer/rule.hpp"
 #include "duckdb/common/map.hpp"
 #include "duckdb/parser/expression_map.hpp"
@@ -63,8 +64,10 @@ public:
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
 
 	//! Count filters where sharing projects a conjunct but leaves the conjunction in the aggregate.
-	static idx_t CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
-	                                        const std::function<void()> &checkpoint);
+	static idx_t
+	CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
+	                           const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
+	                           const std::function<void()> &checkpoint);
 
 	//! Owned operator visibility and input index prefixes for one immutable operator.
 	class InputProgress {
