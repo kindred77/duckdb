@@ -27,6 +27,10 @@ private:
 template <class LOGICAL, CostOperation OPERATION>
 class PhysicalBinaryJoin final : public SnapshotOperator<PhysicalBinaryJoin<LOGICAL, OPERATION>, LOGICAL> {
 public:
+	bool ReusesSeed() const override {
+		return true;
+	}
+
 	ExchangeFlow ExchangeInput() const override {
 		return OPERATION == CostOperation::POSITIONAL_JOIN || OPERATION == CostOperation::PIECEWISE_MERGE_JOIN ||
 		               OPERATION == CostOperation::NESTED_LOOP_JOIN

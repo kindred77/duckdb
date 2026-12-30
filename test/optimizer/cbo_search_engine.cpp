@@ -4576,21 +4576,24 @@ TEST_CASE("CBO implementation walks a template once when its original input slot
 	con.Rollback();
 }
 
-TEST_CASE("CBO reuses the prepared comparison join without suppressing other implementations",
+TEST_CASE("CBO reuses prepared joins without suppressing other implementations",
           "[cbo][cbo_implementation_jobs][cbo_comparison_seed]") {
 	const bool equality = GENERATE(false, true);
+	const bool product = !equality && GENERATE(false, true);
 	const bool routed = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
-	CAPTURE(equality, routed, pruning);
+	CAPTURE(equality, product, routed, pruning);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	const string comparison = equality ? "=" : "<>";
-	parser.ParseQuery("SELECT * FROM range(32) a(i) JOIN range(7) b(j) ON i " + comparison + " j");
+	parser.ParseQuery(product ? "SELECT * FROM range(32) a(i) CROSS JOIN range(7) b(j)"
+	                          : "SELECT * FROM range(32) a(i) JOIN range(7) b(j) ON i " + comparison + " j");
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
-	REQUIRE(planner.plan->children.at(0)->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	REQUIRE(planner.plan->children.at(0)->type ==
+	        (product ? LogicalOperatorType::LOGICAL_CROSS_PRODUCT : LogicalOperatorType::LOGICAL_COMPARISON_JOIN));
 	Memo memo;
 	auto root = memo.InsertLogicalPlan(std::move(planner.plan->children[0]));
 	SearchBudget budget(*con.context, 100000);
