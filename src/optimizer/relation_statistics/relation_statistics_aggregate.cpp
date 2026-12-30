@@ -84,12 +84,17 @@ static CardinalityValue CapGroupingEstimate(const LogicalAggregate &aggregate, c
 	const bool has_stats = aggregate.group_stats.size() == aggregate.groups.size();
 	CardinalityValue bound(1);
 	for (auto group : groups) {
+		const auto &key = aggregate.GetGroupExpression(group);
+		// A fixed key, including NULL, contributes one value to every nonempty group domain.
+		if (key.IsFoldable()) {
+			continue;
+		}
 		const auto index = group.GetIndex();
 		optional_ptr<const BaseStatistics> stats = has_stats ? aggregate.group_stats[index].get() : nullptr;
 		auto range = stats ? RelationStatisticsHelper::NumericStatsDistinctCount(*stats) : optional_idx();
 		if (!range.IsValid()) {
 			// A predicate has at most two non-null values even without propagated statistics.
-			if (aggregate.GetGroupExpression(group).GetReturnType().id() != LogicalTypeId::BOOLEAN) {
+			if (key.GetReturnType().id() != LogicalTypeId::BOOLEAN) {
 				return estimate;
 			}
 			range = 2;

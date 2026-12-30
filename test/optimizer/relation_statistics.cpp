@@ -4998,6 +4998,16 @@ TEST_CASE("Boolean grouping expressions have a finite domain without propagated 
 		CHECK(estimate(200000) == (limit == 10 ? 3 : 9));
 		CHECK(estimate(0) == 0);
 	}
+	aggregate.groups.push_back(make_uniq<BoundConstantExpression>(Value(true)));
+	aggregate.groups.push_back(make_uniq<BoundConstantExpression>(Value(LogicalType::INTEGER)));
+	CHECK(estimate(200000) == 9);
+	CHECK(estimate(0) == 0);
+	aggregate.grouping_sets.push_back({ProjectionIndex(2), ProjectionIndex(0)});
+	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(3)});
+	aggregate.grouping_sets.emplace_back();
+	CHECK(estimate(200000) == 7);
+	CHECK(estimate(0) == 1);
+	aggregate.grouping_sets.clear();
 	aggregate.grouping_sets.push_back({ProjectionIndex(0)});
 	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(1)});
 	aggregate.grouping_sets.emplace_back();
