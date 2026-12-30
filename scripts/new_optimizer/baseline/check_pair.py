@@ -235,6 +235,23 @@ def conditional_float_joins(*, extra_controls=False):
             f"FROM measures m JOIN labels d ON m.i=d.{key} GROUP BY g;"
         ), repeat
 
+    # Share a whole filter or one of its operands with another aggregate before statistics propagation.
+    amount = "sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END)"
+    shared = ", min(j>=0) FILTER (WHERE j=1)"
+    for number, (predicate, extra, having) in enumerate(
+        (
+            ("j>=0", shared, ""),
+            ("j>=0 AND j<2", "", ""),
+            ("j>=0 AND j<2", shared, ""),
+            ("j>=0 AND j<2", shared, f" HAVING {amount}>25.6::DOUBLE"),
+        ),
+        98032,
+    ):
+        yield f"Q{number}", (
+            f"SELECT g, {amount}, count(*) FILTER (WHERE {predicate}){extra} "
+            f"FROM measures m JOIN labels d ON m.i=d.i GROUP BY g{having};"
+        ), repeat
+
 
 def unmatched_float_joins():
     yield "Q99101", "CREATE TABLE l AS SELECT i, (i*79)%3000 k, i%7 j, (i%37)*0.1::DOUBLE v FROM range(3000)t(i);", (
