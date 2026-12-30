@@ -214,6 +214,7 @@ struct AggregateEstimator {
 		vector<idx_t> state_sizes;
 		vector<AggregateObject> objects;
 		bool has_filters = false;
+		idx_t clustered_count = 0;
 		bool has_non_distinct = false;
 		bool has_distinct = false;
 		GroupingSet all;
@@ -284,12 +285,13 @@ struct AggregateEstimator {
 		}
 	};
 
-	static void AddClusterPermutationWork(CostInput &cost, idx_t clustered_count, double groups) {
+	static void AddClusterPermutationWork(CostInput &cost, const CostRelation &input, idx_t clustered_count,
+	                                      double groups) {
 		// Estimate a permutation write per row when each cursor can keep the key domain hot.
 		if (!BaseAggregateHashTable::CanCluster(clustered_count) || groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
 			return;
 		}
-		const auto batches = cost.inputs[0].Batches();
+		const auto batches = input.Batches();
 		if (batches.rows >= batches.chunks * ClusteredAggr::SAMPLE_SIZE) {
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, batches.rows);
 		}
@@ -310,9 +312,8 @@ struct AggregateEstimator {
 		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == count);
 		if (!cursor.cost) {
 			cursor.PrepareBindings(aggregate, work);
-			if (!ungrouped && !cursor.has_distinct && count == 1) {
-				AddClusterPermutationWork(output, BaseAggregateHashTable::CountAggregatesClustered(cursor.objects),
-				                          output.groups);
+			if (!ungrouped) {
+				cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(cursor.objects);
 			}
 			cursor.info = DistinctAggregateCollectionInfo::Create(cursor.expressions);
 			work.budget.CheckInterrupt();
@@ -485,7 +486,9 @@ struct AggregateEstimator {
 		auto &distinct_info = cursor.info;
 		const auto skip_regular_sink = CanSkipRegularHashAggregateSink(!aggregate.expressions.empty(),
 		                                                               cursor.has_non_distinct, cursor.has_filters);
-		auto add_group_key_work = [&](const GroupingSet &set, const CostRelation &input) {
+		auto add_group_work = [&](const GroupingSet &set, const CostRelation &input, double groups) {
+			// The regular sink and each DISTINCT replay build their own permutation for the same state layout.
+			AddClusterPermutationWork(cost, input, cursor.clustered_count, set.empty() ? 1 : groups);
 			// The synthetic key for the empty grouping set is constant within each chunk.
 			const auto key_work = set.empty() ? input.Batches().chunks : double(set.size()) * input.local_rows;
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, key_work);
@@ -519,6 +522,7 @@ struct AggregateEstimator {
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
 				                                                       cursor.group_validity);
 			}
+			const auto set_groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
 			if (!group.regular_done) {
 				if (ungrouped) {
 					const auto state = AggregateStateSpilling::DescribeStateMemory(*group.layout);
@@ -526,14 +530,12 @@ struct AggregateEstimator {
 					cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
 					cost.can_spill_while_scanning = false;
 				} else {
-					const auto groups =
-					    grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
-					const auto first_output = cursor.awaiting_first_output && (set.empty() || groups > 0);
-					describe(*group.layout, set.empty() ? 1 : groups, false, set.empty(), first_output);
+					const auto first_output = cursor.awaiting_first_output && (set.empty() || set_groups > 0);
+					describe(*group.layout, set.empty() ? 1 : set_groups, false, set.empty(), first_output);
 					cursor.state.reset();
 					cursor.awaiting_first_output = cursor.awaiting_first_output && !first_output;
 					if (!skip_regular_sink) {
-						add_group_key_work(set, cost.inputs[0]);
+						add_group_work(set, cost.inputs[0], set_groups);
 					}
 				}
 				group.regular_done = true;
@@ -602,7 +604,7 @@ struct AggregateEstimator {
 					// Each aggregate replays its input groups after FILTER and deduplication.
 					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, cost.operation);
 					if (!ungrouped) {
-						add_group_key_work(set, cost.distinct_inputs.back());
+						add_group_work(set, cost.distinct_inputs.back(), set_groups);
 					}
 					if (!group.priced.insert(table).second) {
 						continue;
@@ -1024,7 +1026,7 @@ struct AggregateEstimator {
 				    cost.extra_cpu_work,
 				    MinValue(double(batches.rows), double(batches.chunks) * ClusteredAggr::SAMPLE_SIZE));
 			} else {
-				AddClusterPermutationWork(cost, clustered, cost.allocated_groups);
+				AddClusterPermutationWork(cost, cost.inputs[0], clustered, cost.allocated_groups);
 			}
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();

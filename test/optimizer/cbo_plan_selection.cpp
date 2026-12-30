@@ -10604,6 +10604,72 @@ TEST_CASE("CBO hash table memory uses each grouping set's own cardinality",
 	con.Commit();
 }
 
+TEST_CASE("CBO prices clustered permutations for regular and DISTINCT hash inputs",
+          "[cbo][cbo_plan_selection][cbo_cluster_permutation]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=0; "
+	                          "CREATE TABLE perm AS SELECT i, i%3 j, 0 g FROM range(2048) t(i); ANALYZE perm"));
+	struct Query {
+		string sql;
+		idx_t regular_batches;
+		bool large_replay;
+	};
+	const Query queries[] = {
+	    {"SELECT count(i), count(DISTINCT j) FROM perm GROUP BY g", 1, false},
+	    {"SELECT count(DISTINCT i), count(DISTINCT j) FROM perm GROUP BY g", 0, true},
+	    {"SELECT count(i), count(DISTINCT i) FROM perm GROUP BY g", 1, true},
+	    {"SELECT count(j), count(DISTINCT i) FROM perm GROUP BY i", 0, false},
+	    {"SELECT count(i), count(DISTINCT j) FROM perm GROUP BY GROUPING SETS ((g), ())", 2, false}};
+	for (auto &query : queries) {
+		auto &sql = query.sql;
+		CAPTURE(sql);
+		double work[2];
+		double permutation = 0;
+		for (bool clustered : {false, true}) {
+			con.BeginTransaction();
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			auto &node = planner.plan->children[0]->Cast<LogicalAggregate>();
+			for (auto &expression : node.expressions) {
+				auto &bound = expression->Cast<BoundAggregateExpression>();
+				REQUIRE(bound.Function().HasStateClusterUpdateCallback());
+				if (!clustered) {
+					bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+				}
+			}
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, 10000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
+			auto aggregate = result.best;
+			while (aggregate->input.operation != CostOperation::HASH_AGGREGATE) {
+				REQUIRE(aggregate->children.size() == 1);
+				aggregate = aggregate->children[0];
+			}
+			const auto &input = aggregate->input;
+			work[clustered] = input.extra_cpu_work;
+			REQUIRE(input.inputs[0].local_rows == 2048);
+			REQUIRE_FALSE(input.distinct_inputs.empty());
+			permutation = query.regular_batches * input.inputs[0].local_rows;
+			if (query.large_replay) {
+				REQUIRE(input.distinct_inputs.front().local_rows > 1024);
+				permutation += input.distinct_inputs.front().local_rows;
+			}
+			con.Commit();
+		}
+		CHECK(work[1] - work[0] == Approx(permutation));
+	}
+}
+
 TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and DISTINCT replay",
           "[cbo][cbo_plan_selection][cbo_aggregate_filter_work]") {
 	const bool grouped = GENERATE(false, true);
