@@ -11,6 +11,7 @@
 #include "duckdb/optimizer/optimizer.hpp"
 #include "duckdb/optimizer/partition_filter_statistics.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/common/uhugeint.hpp"
 #include "duckdb/common/types/validity_mask.hpp"
 #include "duckdb/common/types/hash.hpp"
@@ -2170,18 +2171,53 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 	    Optimizer::OptimizerDisabled(context, OptimizerType::STATISTICS_PROPAGATION)) {
 		return;
 	}
-	vector<ColumnBinding> keys;
-	keys.reserve(aggregate.groups.size());
-	for (auto &key : aggregate.groups) {
-		budget.RecordMandatoryWork();
-		if (key->IsFoldable()) {
-			continue;
+	// A deterministic tuple cannot have more values than its combined input columns.
+	vector<reference<const Expression>> pending;
+	auto collect = [&](const Expression &root, column_binding_set_t &inputs) {
+		pending.emplace_back(root);
+		while (!pending.empty()) {
+			budget.RecordMandatoryWork();
+			auto &expr = pending.back().get();
+			pending.pop_back();
+			if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
+				auto &ref = expr.Cast<BoundColumnRefExpression>();
+				if (ref.Depth()) {
+					return false;
+				}
+				inputs.insert(ref.Binding());
+				continue;
+			}
+			if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				continue;
+			}
+			if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || ExpressionBarrier::IsBarrier(expr)) {
+				return false;
+			}
+			auto &function = expr.Cast<BoundFunctionExpression>();
+			auto &bound = function.Function();
+			if (bound.GetStability() != FunctionStability::CONSISTENT || bound.RequiresOrderedExecution() ||
+			    bound.HasBindLambdaCallback()) {
+				return false;
+			}
+			if (BoundCastExpression::IsCast(expr)) {
+				auto from = BoundCastExpression::SourceType(function);
+				auto &to = expr.GetReturnType();
+				if (!from.IsIntegral() || !to.IsIntegral() || BoundCastExpression::IsTryCast(function) ||
+				    CastFunctionSet::Get(context).CanOverrideDefaultCast(from, to)) {
+					return false;
+				}
+			}
+			for (auto &child : function.GetChildren()) {
+				pending.emplace_back(*child);
+			}
 		}
-		if (key->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-		    key->Cast<BoundColumnRefExpression>().Depth()) {
+		return true;
+	};
+	column_binding_set_t keys;
+	for (auto &key : aggregate.groups) {
+		if (!collect(*key, keys)) {
 			return;
 		}
-		keys.push_back(key->Cast<BoundColumnRefExpression>().Binding());
 	}
 	if (keys.empty()) {
 		return;
@@ -2200,30 +2236,18 @@ static void RefineScanGroups(ClientContext &context, const Memo &memo, GroupId i
 		if (memo.GetChildGroups(source).size() != 1) {
 			return;
 		}
+		column_binding_set_t inputs;
 		for (auto &binding : keys) {
-			budget.RecordMandatoryWork();
 			auto index = binding.column_index.GetIndex();
-			if (binding.table_index != project.table_index || index >= project.expressions.size()) {
+			if (binding.table_index != project.table_index || index >= project.expressions.size() ||
+			    !collect(*project.expressions[index], inputs)) {
 				return;
 			}
-			optional_ptr<const Expression> expr = *project.expressions[index];
-			// A deterministic conversion cannot increase the number of distinct tuples.
-			if (BoundCastExpression::IsCast(*expr)) {
-				auto &cast = expr->Cast<BoundFunctionExpression>();
-				auto from = BoundCastExpression::SourceType(cast);
-				auto &to = cast.GetReturnType();
-				if (!from.IsIntegral() || !to.IsIntegral() || BoundCastExpression::IsTryCast(cast) ||
-				    CastFunctionSet::Get(context).CanOverrideDefaultCast(from, to)) {
-					return;
-				}
-				expr = BoundCastExpression::Child(cast);
-			}
-			if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-			    expr->Cast<BoundColumnRefExpression>().Depth()) {
-				return;
-			}
-			binding = expr->Cast<BoundColumnRefExpression>().Binding();
 		}
+		if (inputs.empty()) {
+			return;
+		}
+		keys = std::move(inputs);
 		auto child = memo.GetChildGroups(source).front();
 		source = memo.GetRepresentativeExpressionId(child);
 		if (memo.GetExpressionGroup(source) != child ||
