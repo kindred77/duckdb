@@ -1338,6 +1338,35 @@ TEST_CASE("CBO caps a grouping CASE only for constant results", "[cbo][cbo_stati
 	con.Rollback();
 }
 
+TEST_CASE("CBO bounds grouped rows by complete integer key domains", "[cbo][cbo_statistics][cbo_group_domain_bound]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("CREATE TABLE domain_keys AS SELECT i%10 k, if(i=20,NULL,i%2=1) b, "
+	              "if(i=0,4294967295,0)::BIGINT u, if(i=1,4294967295,0)::BIGINT v, "
+	              "if(i=0,9223372036854775807,-9223372036854775808)::BIGINT z, "
+	              "if(i=0,NULL,if(i=1,9223372036854775807,-9223372036854775807))::BIGINT w FROM range(10000) t(i)"));
+	con.BeginTransaction();
+	auto maximum = [&](const string &keys) {
+		Memo memo;
+		auto root =
+		    memo.InsertLogicalPlan(BindStatisticsQuery(con, "SELECT count(*) FROM domain_keys GROUP BY " + keys));
+		SearchBudget budget(*con.context, 100000);
+		NativeStatisticsProvider provider(*con.context, memo, budget);
+		return provider.GetGroupStatisticsSnapshot(root)->max_cardinality;
+	};
+	CHECK(maximum("k") == optional_idx(10));
+	CHECK(maximum("b") == optional_idx(3));
+	CHECK(maximum("k,b") == optional_idx(30));
+	CHECK(maximum("u") == optional_idx(10000));
+	CHECK(maximum("u,v") == optional_idx(10000));
+	CHECK(maximum("z") == optional_idx(10000));
+	CHECK(maximum("w") == optional_idx(10000));
+	CHECK(maximum("()") == optional_idx(1));
+	CHECK(maximum("GROUPING SETS ((k),(k),())") == optional_idx(20001));
+	con.Rollback();
+}
+
 TEST_CASE("CBO bounds grouped estimates by the selected key domain", "[cbo][cbo_statistics][cbo_group_key_bound]") {
 	const bool grouping_sets = GENERATE(false, true);
 	DuckDB db(nullptr);

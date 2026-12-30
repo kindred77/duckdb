@@ -2867,8 +2867,32 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 			}
 			DeriveExtremumDomains(aggregate, children[0].relation, *relation, budget);
 		}
+		// Only a complete, global grouping can use the product of key ranges as a row bound.
+		const auto &sets = aggregate.grouping_sets;
+		const bool complete = sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size());
+		optional_idx bound;
+		if (!partition && complete && !aggregate.groups.empty() &&
+		    aggregate.groups.size() == aggregate.group_stats.size()) {
+			bound = 1;
+		}
 		for (auto &metadata : aggregate.group_stats) {
+			if (bound.IsValid()) {
+				auto &key = *aggregate.groups[group_metadata.size()];
+				if (!metadata || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					bound.SetInvalid();
+				} else {
+					auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*metadata);
+					if (metadata->CanHaveNull()) {
+						range = RelationStatisticsHelper::AddCardinalityBounds(range, 1);
+					}
+					bound = RelationStatisticsHelper::MultiplyCardinalityBounds(bound, range);
+				}
+			}
 			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
+		}
+		if (relation && bound.IsValid() &&
+		    (!relation->max_cardinality.IsValid() || bound.GetIndex() < relation->max_cardinality.GetIndex())) {
+			relation->max_cardinality = bound;
 		}
 	} else if (bound_outer && (shape.type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
