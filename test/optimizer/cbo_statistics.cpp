@@ -1358,6 +1358,9 @@ TEST_CASE("CBO bounds grouped rows by complete integer key domains", "[cbo][cbo_
 	CHECK(maximum("k") == optional_idx(10));
 	CHECK(maximum("b") == optional_idx(3));
 	CHECK(maximum("k,b") == optional_idx(30));
+	CHECK(maximum("b, CASE WHEN k<5 THEN 'low' ELSE 'high' END") == optional_idx(6));
+	CHECK(maximum("CASE WHEN k<5 THEN 1 ELSE NULL END, b") == optional_idx(6));
+	CHECK(maximum("b, CASE WHEN k<5 THEN 1 ELSE k END") == optional_idx(10000));
 	CHECK(maximum("u") == optional_idx(10000));
 	CHECK(maximum("u,v") == optional_idx(10000));
 	CHECK(maximum("z") == optional_idx(10000));

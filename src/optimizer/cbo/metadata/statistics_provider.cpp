@@ -2315,24 +2315,12 @@ static optional_idx CaseResultBound(const Expression &key, SearchBudget &budget)
 	return branch.CaseChecks().size() + 1;
 }
 
-static void RefineCaseGroups(const LogicalAggregate &aggregate, RelationStats &relation, SearchBudget &budget) {
-	if (aggregate.groups.empty() || aggregate.grouping_sets.size() > 1 ||
-	    (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())) {
-		return;
+static optional_idx GroupKeyBound(const Expression &key, optional_ptr<BaseStatistics> metadata, SearchBudget &budget) {
+	if (key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF || !metadata) {
+		return CaseResultBound(key, budget);
 	}
-	CardinalityValue bound(1);
-	for (auto &key : aggregate.groups) {
-		budget.RecordMandatoryWork();
-		auto arms = CaseResultBound(*key, budget);
-		if (!arms.IsValid()) {
-			return;
-		}
-		bound *= CardinalityValue(arms.GetIndex());
-		if (bound >= relation.cardinality) {
-			return;
-		}
-	}
-	RelationStatisticsHelper::ApplyCardinality(relation, bound);
+	auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*metadata);
+	return metadata->CanHaveNull() ? RelationStatisticsHelper::AddCardinalityBounds(range, 1) : range;
 }
 
 static vector<unique_ptr<BaseStatistics>>
@@ -2859,40 +2847,40 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 		node->children.clear();
 		relation = RelationStatisticsHelper::ExtractAggregationStats(aggregate, child_stats[0], context,
 		                                                             &result.grouping_set_rows, group_key_nullable);
+		// A complete key domain bounds global rows, but partial groups can recur across partitions.
+		const auto &sets = aggregate.grouping_sets;
+		const bool complete = sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size());
+		optional_idx bound;
+		if (complete && !aggregate.groups.empty() && aggregate.groups.size() == aggregate.group_stats.size()) {
+			bound = 1;
+		}
+		for (auto &metadata : aggregate.group_stats) {
+			if (bound.IsValid()) {
+				budget.RecordMandatoryWork();
+				auto &key = *aggregate.groups[group_metadata.size()];
+				bound = RelationStatisticsHelper::MultiplyCardinalityBounds(bound,
+				                                                            GroupKeyBound(key, metadata.get(), budget));
+			}
+			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
+		}
 		if (relation) {
-			RefineCaseGroups(aggregate, *relation, budget);
+			if (bound.IsValid()) {
+				if (!partition &&
+				    (!relation->max_cardinality.IsValid() || bound.GetIndex() < relation->max_cardinality.GetIndex())) {
+					relation->max_cardinality = bound;
+				}
+				if (relation->cardinality > bound.GetIndex()) {
+					RelationStatisticsHelper::ApplyCardinality(*relation, bound.GetIndex());
+					if (result.grouping_set_rows.size() == 1) {
+						result.grouping_set_rows.front() = relation->cardinality;
+					}
+				}
+			}
 			if (!partition) {
 				RefineScanGroups(context, memo, groups.front(), snapshot.GetChildOutputBindings().front(), aggregate,
 				                 *relation, result.grouping_set_rows, budget);
 			}
 			DeriveExtremumDomains(aggregate, children[0].relation, *relation, budget);
-		}
-		// Only a complete, global grouping can use the product of key ranges as a row bound.
-		const auto &sets = aggregate.grouping_sets;
-		const bool complete = sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size());
-		optional_idx bound;
-		if (!partition && complete && !aggregate.groups.empty() &&
-		    aggregate.groups.size() == aggregate.group_stats.size()) {
-			bound = 1;
-		}
-		for (auto &metadata : aggregate.group_stats) {
-			if (bound.IsValid()) {
-				auto &key = *aggregate.groups[group_metadata.size()];
-				if (!metadata || key.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-					bound.SetInvalid();
-				} else {
-					auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*metadata);
-					if (metadata->CanHaveNull()) {
-						range = RelationStatisticsHelper::AddCardinalityBounds(range, 1);
-					}
-					bound = RelationStatisticsHelper::MultiplyCardinalityBounds(bound, range);
-				}
-			}
-			group_metadata.push_back(metadata ? make_shared_ptr<BaseStatistics>(std::move(*metadata)) : nullptr);
-		}
-		if (relation && bound.IsValid() &&
-		    (!relation->max_cardinality.IsValid() || bound.GetIndex() < relation->max_cardinality.GetIndex())) {
-			relation->max_cardinality = bound;
 		}
 	} else if (bound_outer && (shape.type == LogicalOperatorType::LOGICAL_FILTER || !scoped_join.expressions.empty())) {
 		vector<optional_ptr<const BaseStatistics>> metadata;
