@@ -48,3 +48,24 @@ SELECT 42 UNION ALL SELECT 42 WHERE 1=0
 query I
 SELECT 42 WHERE 1=0 UNION ALL SELECT 42 WHERE 1=0
 ----
+
+# Removing empty inputs must preserve the multiplicity of the surviving input.
+query I rowsort
+SELECT NULL::INTEGER WHERE false
+UNION ALL
+SELECT * FROM (VALUES (1), (1), (NULL), (NULL)) t(i)
+UNION ALL
+SELECT 2 WHERE false
+----
+1
+1
+NULL
+NULL
+
+query I rowsort
+SELECT * FROM (VALUES (1), (1), (NULL), (NULL)) t(i)
+UNION
+SELECT 2 WHERE false
+----
+1
+NULL

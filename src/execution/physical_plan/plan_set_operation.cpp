@@ -122,8 +122,9 @@ PhysicalOperator &PhysicalPlanGenerator::CreatePlan(LogicalSetOperation &op) {
 PreparedSetOperation::PreparedSetOperation(ClientContext &context, const LogicalSetOperation &op,
                                            const InputTypes &inputs)
     : distinct(!op.setop_all), allow_out_of_order(op.allow_out_of_order) {
-	if (inputs.size() < 2) {
-		throw InternalException("Set operation requires two or more inputs");
+	// Filter pushdown can leave a UNION with one nonempty input.
+	if (inputs.empty()) {
+		throw InternalException("Set operation requires at least one input");
 	}
 	for (auto &types : inputs) {
 		if (types.get() != inputs[0].get()) {
