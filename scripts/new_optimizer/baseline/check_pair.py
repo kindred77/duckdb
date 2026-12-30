@@ -207,6 +207,19 @@ def float_joins(args, root, composite=False):
         yield f"Q{index}", total.replace("sum(v)", "sum(x)") + " ORDER BY h;", repeat
         index += 1
 
+    # Equal bags of repeated groups can feed different floating-point addition orders to a parent.
+    yield "Q99314", "CREATE TABLE pairs AS SELECT (i%2)::INTEGER g, (i%3)::INTEGER h FROM range(6) t(i);", ("AB",)
+    sets = ", ".join(["(g,h)"] + ["(h)"] * 8)
+    grouped = (
+        "SELECT g,h,grouping(g,h) k,sum(CASE h WHEN 0 THEN 1e-1 WHEN 1 THEN 2e-1 ELSE 3e-1 END) s "
+        f"FROM pairs GROUP BY GROUPING SETS ({sets})"
+    )
+    yield "Q99315", grouped + " ORDER BY ALL;", repeat
+    yield "Q99316", f"SELECT sum(s) FROM ({grouped}) t;", repeat
+    yield "Q99317", f"SELECT sum(s) FILTER (WHERE k>0) FROM ({grouped}) t;", repeat
+    yield "Q99318", f"SELECT sum(s)>=10.8 FROM ({grouped}) t;", repeat
+    yield "Q99319", f"SELECT sum(s) FROM ({grouped}) t HAVING sum(s)>=10.8;", repeat
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
