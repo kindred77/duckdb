@@ -155,8 +155,9 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		return Expand(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget));
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		return Expand(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous));
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
@@ -2428,8 +2429,9 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto candidates = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		auto candidates = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous);
 		if (group == target) {
 			for (auto &candidate : candidates) {
 				auto finalize = std::move(candidate.pricing);
@@ -2673,8 +2675,9 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget), true);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous), true);
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
@@ -7996,8 +7999,9 @@ public:
 	    : PhysicalSearchSession(context, memo, statistics), memo(memo), require_batch(require_batch) {
 	}
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto result = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		auto result = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous);
 		Restrict(result);
 		return result;
 	}
@@ -10625,8 +10629,9 @@ public:
 	vector<CostInput> mark_inputs;
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget));
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous));
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,

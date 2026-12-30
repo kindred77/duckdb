@@ -21,7 +21,8 @@ struct CandidatePreparation {
 	SelectedCost cost {query, recipes};
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          PhysicalOperatorId preferred);
 	SearchCandidateBatch Prepare(GroupId group, GroupExpressionId physical_expression,
 	                             const RequiredProperties &required, const SearchEnvironment &environment,
 	                             SearchBudget &budget, optional_ptr<RequestCursor> cursor);
@@ -44,7 +45,8 @@ private:
 	unordered_map<idx_t, unique_ptr<PreparedTemplate>> seeds;
 	unordered_map<idx_t, unique_ptr<PreparedTemplate>> templates;
 	vector<SearchCandidate> BuildSeeds(GroupId group, const RequiredProperties &required,
-	                                   const SearchEnvironment &environment, SearchBudget &budget);
+	                                   const SearchEnvironment &environment, SearchBudget &budget,
+	                                   PhysicalOperatorId preferred = PhysicalOperatorId());
 
 	struct EnforcementProgress {
 		OrderEnforcement sort;

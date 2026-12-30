@@ -52,8 +52,17 @@ const NativeCandidateParameters &PhysicalSearchSession::GetParameters(const Cost
 
 vector<SearchCandidate> PhysicalSearchSession::GetSeedCandidates(GroupId group, const RequiredProperties &required,
                                                                  const SearchEnvironment &environment,
-                                                                 SearchBudget &budget) {
-	return state->GetSeedCandidates(group, required, environment, budget);
+                                                                 SearchBudget &budget,
+                                                                 optional_ptr<const cbo::PhysicalBinding> previous) {
+	PhysicalOperatorId preferred;
+	if (previous) {
+		// Only the family is a hint. Bind and cost the implementation against the current Memo.
+		auto prior = previous->TryGet<NativeCandidateParameters>();
+		if (prior) {
+			preferred = prior->physical_operator;
+		}
+	}
+	return state->GetSeedCandidates(group, required, environment, budget, preferred);
 }
 bool PhysicalSearchSession::AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
                                                           ImplementationTemplateCursor &cursor) {

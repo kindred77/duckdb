@@ -27,7 +27,8 @@ public:
 	PhysicalSourceCapabilities GetSourceCapabilities(const CostContext &input, SearchBudget &budget,
 	                                                 bool initial = true) const;
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override;
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override;
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                   ImplementationTemplateCursor &cursor) override;
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,

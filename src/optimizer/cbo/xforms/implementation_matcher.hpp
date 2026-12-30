@@ -11,7 +11,8 @@ struct ImplementationMatcher {
 	optional_ptr<SearchTaskProfile> profile;
 	bool MatchesInputs(const cbo::ImplementationRule &rule, GroupExpressionId expression, NativeCandidateWork &work);
 	using SeedVisitor = std::function<bool(const vector<ImplementationTemplate> &)>;
-	void VisitSeeds(GroupExpressionId expression, NativeCandidateWork &work, const SeedVisitor &visit);
+	void VisitSeeds(GroupExpressionId expression, NativeCandidateWork &work, const SeedVisitor &visit,
+	                PhysicalOperatorId preferred = PhysicalOperatorId());
 	bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                   ImplementationTemplateCursor &cursor);
 

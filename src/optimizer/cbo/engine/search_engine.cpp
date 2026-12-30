@@ -616,14 +616,19 @@ struct SearchEngine::State {
 		return true;
 	}
 
-	void RebindRoot() {
+	void RebindRoot(bool exhausted = false) {
 		// A merge can remap the old canonical group's slots. Keep the immutable key across invalidation.
 		auto key = contexts[root_context.index]->key;
+		optional_ptr<const CostContext> previous;
 		if (SynchronizeInputs(true)) {
+			// Without another pricing pass, rebuild the previous choice where the request still matches.
+			if (exhausted && !stage_results.empty()) {
+				previous = stage_results.back().result.best.get();
+			}
 			root_context = *FindOrCreateContext(
 			    MakeContextKey(key->group, key->required, key->environment, key->stage, key->inputs), true);
 		}
-		SeedRoot(root_context);
+		SeedRoot(root_context, previous);
 	}
 
 	class MainJob final : public SearchJob {
@@ -1383,6 +1388,7 @@ struct SearchEngine::State {
 		}
 		OptimizationContextId id;
 		vector<SearchCandidate> candidates;
+		optional_ptr<const CostContext> previous;
 		idx_t next = 0;
 		vector<idx_t> order;
 		vector<shared_ptr<const CostContext>> children;
@@ -1407,7 +1413,7 @@ struct SearchEngine::State {
 		FrontierCursor frontier;
 	};
 
-	void StartSeed(OptimizationContextId id, SeedProgress &progress) {
+	void StartSeed(OptimizationContextId id, SeedProgress &progress, optional_ptr<const CostContext> previous) {
 		CheckStable();
 		budget.RecordMandatoryWork();
 		if (progress.frames.size() >= 1000) {
@@ -1420,10 +1426,18 @@ struct SearchEngine::State {
 		if (!progress.active.insert(id.index).second) {
 			throw InternalException("CBO incumbent has cyclic child contexts");
 		}
-		auto candidates = implementations.GetSeedCandidates(context.key->group, context.key->required,
-		                                                    context.key->environment, budget);
+		if (previous &&
+		    (previous->enforcer || previous->expression != memo.GetRepresentativeExpressionId(context.key->group) ||
+		     !(previous->key->required == context.key->required) ||
+		     !(previous->key->environment == context.key->environment))) {
+			previous = nullptr;
+		}
+		auto candidates =
+		    implementations.GetSeedCandidates(context.key->group, context.key->required, context.key->environment,
+		                                      budget, previous ? previous->parameters.get() : nullptr);
 		CheckStable();
 		progress.frames.emplace_back(id, std::move(candidates));
+		progress.frames.back().previous = previous;
 	}
 
 	OptimizationContextKey MakeChildContextKey(const SearchCandidate &candidate, GroupId group, idx_t index,
@@ -1436,9 +1450,9 @@ struct SearchEngine::State {
 		                      ChildInputs(parent, request, candidate.enforcer));
 	}
 
-	void SeedRoot(OptimizationContextId id) {
+	void SeedRoot(OptimizationContextId id, optional_ptr<const CostContext> previous = nullptr) {
 		SeedProgress progress;
-		ContinueSeed(id, progress, true);
+		ContinueSeed(id, progress, true, previous);
 	}
 
 	// Keep the unfinished path with the requesting job. A different stage can abandon it safely.
@@ -1454,10 +1468,11 @@ struct SearchEngine::State {
 		return false;
 	}
 
-	bool ContinueSeed(OptimizationContextId id, SeedProgress &progress, bool mandatory) {
+	bool ContinueSeed(OptimizationContextId id, SeedProgress &progress, bool mandatory,
+	                  optional_ptr<const CostContext> previous = nullptr) {
 		auto &frames = progress.frames;
 		if (frames.empty()) {
-			StartSeed(id, progress);
+			StartSeed(id, progress, previous);
 		}
 		while (!frames.empty()) {
 			if (!mandatory && budget.DeadlineReached()) {
@@ -1502,7 +1517,12 @@ struct SearchEngine::State {
 						return false;
 					}
 					frame.pending_key.reset();
-					StartSeed(*frame.child, progress);
+					optional_ptr<const CostContext> prior_child;
+					if (frame.previous && candidate.expression == frame.previous->expression &&
+					    frame.children.size() == frame.previous->children.size()) {
+						prior_child = frame.previous->children[index].get();
+					}
+					StartSeed(*frame.child, progress, prior_child);
 					continue;
 				}
 				auto &child = *contexts[frame.child->index];
@@ -2170,7 +2190,7 @@ struct SearchEngine::State {
 			auto result = scheduler->ExecuteTasks();
 			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
 				if (!optimization_started) {
-					RebindRoot();
+					RebindRoot(!work.IsSearchStopped());
 				}
 				if (work.IsSearchStopped()) {
 					suspended_revision = memo.GetRevision();

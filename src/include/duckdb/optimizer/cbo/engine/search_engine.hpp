@@ -379,9 +379,10 @@ public:
 	}
 	//! Changes when the available implementations or their semantics change, not for cache population.
 	virtual idx_t GetVersion() const = 0;
-	//! Bounded native incumbent choices, independent of optional exploration.
+	//! Bounded incumbent choices. A previous binding identifies a family only, never reusable prices or parameters.
 	virtual vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                                  const SearchEnvironment &environment, SearchBudget &budget) = 0;
+	                                                  const SearchEnvironment &environment, SearchBudget &budget,
+	                                                  optional_ptr<const cbo::PhysicalBinding> previous = nullptr) = 0;
 	//! Return false at a budget stop. Consume and release a completed batch before continuing with more rules.
 	virtual bool AppendImplementationTemplates(GroupExpressionId expression, SearchBudget &budget,
 	                                           ImplementationTemplateCursor &cursor) = 0;

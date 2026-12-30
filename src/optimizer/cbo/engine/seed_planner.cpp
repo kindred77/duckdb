@@ -94,7 +94,10 @@ vector<SearchCandidate> CandidatePreparation::SourceSeedCandidates(GroupId group
 
 vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, const RequiredProperties &required,
                                                                 const SearchEnvironment &environment,
-                                                                SearchBudget &budget) {
+                                                                SearchBudget &budget, PhysicalOperatorId preferred) {
+	if (preferred.IsValid()) {
+		return BuildSeeds(group, required, environment, budget, preferred);
+	}
 	// Different producer bindings can require the same seed. Price each copy in its own context.
 	auto slot = seeds.try_emplace(group.index);
 	if (slot.second) {
@@ -117,7 +120,8 @@ vector<SearchCandidate> CandidatePreparation::GetSeedCandidates(GroupId group, c
 }
 
 vector<SearchCandidate> CandidatePreparation::BuildSeeds(GroupId group, const RequiredProperties &required,
-                                                         const SearchEnvironment &environment, SearchBudget &budget) {
+                                                         const SearchEnvironment &environment, SearchBudget &budget,
+                                                         PhysicalOperatorId preferred) {
 	NativeCandidateWork work {budget, true};
 	group = query.memo.ResolveGroup(group);
 	if (!inputs.SupportsRequest(group, required, environment, work)) {
@@ -128,7 +132,7 @@ vector<SearchCandidate> CandidatePreparation::BuildSeeds(GroupId group, const Re
 	}
 	vector<SearchCandidate> result;
 	const auto expression = query.memo.GetRepresentativeExpressionId(group);
-	rules.VisitSeeds(expression, work, [&](const vector<ImplementationTemplate> &batch) {
+	auto visit = [&](const vector<ImplementationTemplate> &batch) {
 		const auto append = [&](const ImplementationTemplate &entry) {
 			auto candidate = Build(entry.physical, entry.children, required, environment, work);
 			if (!candidate ||
@@ -156,7 +160,8 @@ vector<SearchCandidate> CandidatePreparation::BuildSeeds(GroupId group, const Re
 			}
 		}
 		return false;
-	});
+	};
+	rules.VisitSeeds(expression, work, visit, preferred);
 	if (result.empty() || result.front().op->HasContextualOrder()) {
 		auto sort = Sort(group, required, environment, work);
 		if (sort) {

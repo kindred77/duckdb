@@ -112,8 +112,9 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		auto candidates = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		auto candidates = PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous);
 		for (auto &candidate : candidates) {
 			Wrap(candidate);
 		}

@@ -1,6 +1,7 @@
 #include "implementation_matcher.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_access.hpp"
 #include "duckdb/optimizer/cbo/operators/published.hpp"
+#include <algorithm>
 
 namespace duckdb {
 namespace cbo {
@@ -88,11 +89,21 @@ struct ImplementationMatcher::Traversal final : ImplementationTemplateCursor::St
 };
 
 void ImplementationMatcher::VisitSeeds(GroupExpressionId expression, NativeCandidateWork &work,
-                                       const SeedVisitor &visit) {
+                                       const SeedVisitor &visit, PhysicalOperatorId preferred) {
 	D_ASSERT(work.mandatory);
 	ImplementationTemplateCursor batch;
 	const auto &op = query.memo.GetOperatorSnapshot(expression).GetOperator();
-	for (auto entry : query.registry.ImplementationCandidates(op.type)) {
+	auto entries = query.registry.ImplementationCandidates(op.type);
+	if (preferred.IsValid() && entries.size() > 1) {
+		for (auto it = entries.begin(); it != entries.end(); ++it) {
+			work.Step();
+			if (it->get().Produces(preferred)) {
+				std::rotate(entries.begin(), it, it + 1);
+				break;
+			}
+		}
+	}
+	for (auto entry : entries) {
 		const auto &rule = entry.get();
 		if (rule.publication) {
 			continue;

@@ -98,7 +98,8 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
 		const auto &topology = multiple_seed_alternatives ? environment.topology : LocalTopology();
 		vector<SearchCandidate> result;
 		for (auto id : seeds) {
@@ -4410,9 +4411,10 @@ public:
 	      exhaust(exhaust) {
 	}
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
 		seed_versions[group.index].push_back(memo.GetVersion());
-		return PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget);
+		return PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous);
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,
@@ -5304,8 +5306,9 @@ public:
 	}
 
 	vector<SearchCandidate> GetSeedCandidates(GroupId group, const RequiredProperties &required,
-	                                          const SearchEnvironment &environment, SearchBudget &budget) override {
-		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget), true);
+	                                          const SearchEnvironment &environment, SearchBudget &budget,
+	                                          optional_ptr<const cbo::PhysicalBinding> previous = nullptr) override {
+		return Observe(PhysicalSearchSession::GetSeedCandidates(group, required, environment, budget, previous), true);
 	}
 
 	SearchCandidateBatch PrepareCandidate(GroupExpressionId physical, const RequiredProperties &required,

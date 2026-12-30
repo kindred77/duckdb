@@ -2476,6 +2476,39 @@ TEST_CASE("CBO preserves floating sums over unmatched rows under limited search"
 	}
 }
 
+TEST_CASE("CBO recosts a winning implementation after exploration invalidates the incumbent",
+          "[cbo][cbo_incumbent_rebind]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE items AS SELECT i, i%4 g FROM range(100) t(i); ANALYZE"));
+	const auto quota = GENERATE(4096, 8192);
+	const bool pruning = GENERATE(false, true);
+	CAPTURE(quota, pruning);
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery("SELECT a.i, count(b.i) FROM items a LEFT JOIN items b ON a.i=b.i "
+		                  "WHERE b.i IS NULL OR b.i<0 GROUP BY a.i ORDER BY a.i");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = quota;
+		options.enable_pruning = pruning;
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &best) {
+			    REQUIRE(best.IsExecutable());
+			    REQUIRE_FALSE(engine.GetStageResults().empty());
+			    auto &first = engine.GetStageResults().front().result.best;
+			    REQUIRE(first);
+			    REQUIRE_FALSE(first->cost.deferred_admission);
+			    CHECK_FALSE(best.cost.deferred_admission);
+			    CHECK(best.cost.total <= first->cost.total);
+			    CHECK(best.cost.peak_memory_bytes <= first->cost.peak_memory_bytes);
+		    });
+		CHECK(optimizer.GetInfo().optional_work <= options.optional_work_limit);
+	});
+}
+
 TEST_CASE("CBO prices both join orientations after simplifying filtered outer aggregates", "[cbo][cbo_small_outer]") {
 	DuckDB db(nullptr);
 	Connection con(db);
