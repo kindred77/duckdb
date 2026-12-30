@@ -4665,16 +4665,18 @@ TEST_CASE("CBO reuses ordinary aggregate preparation and still prices competing 
 	con.Rollback();
 }
 
-TEST_CASE("CBO reuses ordinary scan, filter and projection seeds but prepares source-routed templates independently",
+TEST_CASE("CBO reuses ordinary unary and scan seeds but prepares source-routed templates independently",
           "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
 	const bool routed = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
-	CAPTURE(routed, pruning);
+	const bool ordered = !routed && GENERATE(false, true);
+	CAPTURE(routed, pruning, ordered);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT i + 1 FROM range(32) t(i) WHERE i > 7");
+	string sql = "SELECT i + 1 FROM range(32) t(i) WHERE i > 7";
+	parser.ParseQuery(ordered ? sql + " ORDER BY 1 LIMIT 5" : sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Memo memo;
@@ -4691,8 +4693,14 @@ TEST_CASE("CBO reuses ordinary scan, filter and projection seeds but prepares so
 	REQUIRE(result.best);
 	auto group = root;
 	auto selected = result.best;
-	for (auto type : {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER,
-	                  LogicalOperatorType::LOGICAL_GET}) {
+	vector<LogicalOperatorType> types;
+	if (ordered) {
+		types.push_back(LogicalOperatorType::LOGICAL_LIMIT);
+		types.push_back(LogicalOperatorType::LOGICAL_ORDER_BY);
+	}
+	types.insert(types.end(), {LogicalOperatorType::LOGICAL_PROJECTION, LogicalOperatorType::LOGICAL_FILTER,
+	                           LogicalOperatorType::LOGICAL_GET});
+	for (auto type : types) {
 		auto expression = memo.GetRepresentativeExpressionId(group);
 		REQUIRE(memo.GetOperatorSnapshot(expression).GetOperator().type == type);
 		CAPTURE(type);

@@ -198,6 +198,9 @@ const LocalCostModel &BucketTopNCost();
 template <class LOGICAL, CostOperation OPERATION, bool BUCKET = false>
 class PhysicalOrdering final : public SnapshotOperator<PhysicalOrdering<LOGICAL, OPERATION, BUCKET>, LOGICAL> {
 public:
+	bool ReusesSeed() const override {
+		return true;
+	}
 	ExchangeFlow ExchangeInput() const override {
 		return OPERATION == CostOperation::SORT    ? ExchangeFlow::BARRIER
 		       : OPERATION == CostOperation::LIMIT ? ExchangeFlow::PREFIX
