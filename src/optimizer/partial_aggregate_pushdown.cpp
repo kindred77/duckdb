@@ -714,7 +714,7 @@ struct DoubleEagerSide {
 	TableIndex group_index;
 	TableIndex aggregate_index;
 	vector<unique_ptr<Expression>> groups;
-	vector<unique_ptr<Expression>> aggregates;     // always starts with count_star() at position 0
+	vector<unique_ptr<Expression>> aggregates;
 	column_binding_map_t<ColumnBinding> group_map; // original group/key binding -> lower group binding
 	column_binding_map_t<LogicalType> group_types;
 };
@@ -910,6 +910,12 @@ static bool DEBuildLowerSides(Optimizer &optimizer, const LogicalAggregate &aggr
                               vector<DoubleEagerAggregate> &aggregates, DoubleEagerSide (&sides)[2]) {
 	for (idx_t s = 0; s < 2; s++) {
 		sides[s].aggregate_index = optimizer.binder.GenerateTableIndex();
+		// Only partial states on the opposite side consume this multiplicity.
+		if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
+		    std::all_of(aggregates.begin(), aggregates.end(),
+		                [s](const DoubleEagerAggregate &de) { return de.side == s; })) {
+			continue;
+		}
 		auto count_star = DEBindAggregate(optimizer.context, "count_star", {});
 		if (!count_star) {
 			return false;
@@ -946,16 +952,6 @@ static void DECreateLowerAggregates(LogicalComparisonJoin &join, DoubleEagerSide
 	}
 }
 
-static void DEGetCountBindings(const DoubleEagerSide (&sides)[2], const unique_ptr<LogicalAggregate> (&lower)[2],
-                               ColumnBinding (&cnt_binding)[2], LogicalType (&cnt_type)[2],
-                               idx_t (&lower_group_count)[2]) {
-	for (idx_t s = 0; s < 2; s++) {
-		lower_group_count[s] = lower[s]->groups.size();
-		cnt_binding[s] = ColumnBinding(sides[s].aggregate_index, ProjectionIndex(0));
-		cnt_type[s] = lower[s]->types[lower_group_count[s]];
-	}
-}
-
 static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2],
                                                       const vector<ColumnBinding> (&join_keys)[2],
                                                       const vector<LogicalType> (&join_key_types)[2],
@@ -979,22 +975,16 @@ static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2
 }
 
 static bool DECreateUpperAggregates(Optimizer &optimizer, const vector<DoubleEagerAggregate> &aggregates,
-                                    const DoubleEagerSide (&sides)[2], LogicalComparisonJoin &new_join,
-                                    const ColumnBinding (&cnt_binding)[2], const LogicalType (&cnt_type)[2],
-                                    const idx_t (&lower_group_count)[2],
-                                    vector<unique_ptr<Expression>> &upper_aggregates) {
-	auto partial_ref = [&](const DoubleEagerAggregate &de) {
-		auto binding = ColumnBinding(sides[de.side].aggregate_index, ProjectionIndex(de.partial_pos));
-		auto type = new_join.children[de.side]->types[lower_group_count[de.side] + de.partial_pos];
-		return make_uniq<BoundColumnRefExpression>(type, binding);
-	};
-	auto cnt_ref = [&](idx_t s) -> unique_ptr<Expression> {
-		return make_uniq<BoundColumnRefExpression>(cnt_type[s], cnt_binding[s]);
+                                    LogicalComparisonJoin &new_join, vector<unique_ptr<Expression>> &upper_aggregates) {
+	auto lower_ref = [&](idx_t side, idx_t position) {
+		auto &lower = new_join.children[side]->Cast<LogicalAggregate>();
+		auto binding = ColumnBinding(lower.aggregate_index, ProjectionIndex(position));
+		return make_uniq<BoundColumnRefExpression>(lower.types[lower.groups.size() + position], binding);
 	};
 	for (auto &de : aggregates) {
 		vector<unique_ptr<Expression>> arg;
-		arg.push_back(partial_ref(de));
-		arg.push_back(cnt_ref(1 - de.side));
+		arg.push_back(lower_ref(de.side, de.partial_pos));
+		arg.push_back(lower_ref(1 - de.side, 0));
 		auto upper = DEBindCombineAggr(optimizer.context, std::move(arg));
 		if (!upper) {
 			return false;
@@ -1087,16 +1077,10 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	unique_ptr<LogicalAggregate> lower[2];
 	DECreateLowerAggregates(join, sides, apply_heuristics ? &estimates : nullptr, lower);
 
-	ColumnBinding cnt_binding[2];
-	LogicalType cnt_type[2];
-	idx_t lower_group_count[2];
-	DEGetCountBindings(sides, lower, cnt_binding, cnt_type, lower_group_count);
-
 	auto new_join = DECreateJoin(sides, join_keys, join_key_types, lower, apply_heuristics ? &estimates : nullptr);
 
 	vector<unique_ptr<Expression>> upper_aggregates;
-	if (!DECreateUpperAggregates(optimizer, aggregates, sides, *new_join, cnt_binding, cnt_type, lower_group_count,
-	                             upper_aggregates)) {
+	if (!DECreateUpperAggregates(optimizer, aggregates, *new_join, upper_aggregates)) {
 		return false;
 	}
 

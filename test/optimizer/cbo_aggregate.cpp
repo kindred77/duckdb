@@ -43,6 +43,46 @@ void CreateAggregateCandidateTables(Connection &con) {
 }
 } // namespace
 
+TEST_CASE("Double eager aggregation counts only inputs that repeat opposite states",
+          "[cbo][cbo_aggregate][cbo_double_eager][cbo_eager_counts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	con.BeginTransaction();
+	const string measures = GENERATE("sum(f.v)", "sum(d.k)", "count(*)", "sum(f.v),sum(d.k)");
+	CAPTURE(measures);
+	auto input = BindAggregateCandidate(con, measures);
+	Optimizer optimizer(*input.binder, *con.context);
+	PartialAggregatePushdown generator(optimizer);
+	REQUIRE(generator.TryGenerateDoubleEagerCandidate(input.plan));
+	auto &upper = input.plan->children.at(0)->Cast<LogicalAggregate>();
+	auto &join = *upper.children.at(0);
+	REQUIRE(join.children.size() == 2);
+	const idx_t expected = measures == "sum(f.v),sum(d.k)" ? 2 : 1;
+	for (auto &child : join.children) {
+		auto &lower = child->Cast<LogicalAggregate>();
+		CHECK(lower.expressions.size() == expected);
+	}
+	con.Rollback();
+}
+
+TEST_CASE("Partial aggregate multiplicity respects disabled column pruning", "[cbo][cbo_aggregate][cbo_eager_counts]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=false;"
+	                          "CREATE TABLE facts AS SELECT 0 k, 0 g, 1 i FROM range(128);"
+	                          "CREATE TABLE copies AS SELECT 0 k FROM range(3)"));
+	// The extra COUNT enables clustered updates when the CASE folds to a constant.
+	for (bool prune : {true, false}) {
+		CAPTURE(prune);
+		REQUIRE_NO_FAIL(con.Query(prune ? "SET disabled_optimizers=''" : "SET disabled_optimizers='unused_columns'"));
+		auto result = con.Query("SELECT g, sum(CASE WHEN i=1 THEN 0.1::DOUBLE ELSE 0.2::DOUBLE END) s "
+		                        "FROM facts JOIN copies USING(k) GROUP BY g HAVING s>38.4::DOUBLE");
+		REQUIRE_NO_FAIL(*result);
+		CHECK(result->RowCount() == (prune ? 0 : 1));
+	}
+}
+
 TEST_CASE("CBO one-sided aggregate generation bypasses only profitability thresholds", "[cbo][cbo_aggregate]") {
 	DuckDB db(nullptr);
 	Connection con(db);
