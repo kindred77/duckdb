@@ -114,11 +114,19 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	const auto has_multiple_grouping_sets = aggregate.grouping_sets.size() > 1;
 	vector<CardinalityValue> set_rows;
 	CardinalityValue grouping_sets_cardinality(0);
-	auto add_group = [&](const Expression &group, vector<DistinctCount> &counts) {
+	column_binding_set_t set_keys;
+	bool all_columns = true;
+	auto add_group = [&](const Expression &group) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			all_columns = false;
 			return true;
 		}
-		auto column = child_columns.Find(group.Cast<BoundColumnRefExpression>().Binding());
+		// Repeated positions share a domain even when there is no input tree for alias analysis.
+		auto binding = group.Cast<BoundColumnRefExpression>().Binding();
+		if ((has_multiple_grouping_sets || aggregate.groups.size() > 1) && !set_keys.insert(binding).second) {
+			return true;
+		}
+		auto column = child_columns.Find(binding);
 		if (!column) {
 			return false;
 		}
@@ -126,27 +134,24 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		if (count.distinct_count.IsZero()) {
 			count.distinct_count = CardinalityValue(1);
 		}
-		counts.push_back(count);
+		cardinality_counts.push_back(count);
 		return true;
 	};
 	// An absent grouping-set list denotes the single set containing all groups.
 	if (aggregate.grouping_sets.empty()) {
 		for (auto &group : aggregate.groups) {
-			if (!add_group(*group, cardinality_counts)) {
+			if (!add_group(*group)) {
 				return {};
 			}
 		}
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
-		vector<DistinctCount> set_counts;
-		column_binding_set_t set_keys;
+		cardinality_counts.clear();
+		set_keys.clear();
 		for (auto group_idx : grouping_set) {
 			auto &group = aggregate.GetGroupExpression(group_idx);
-			if (!add_group(group, set_counts)) {
+			if (!add_group(group)) {
 				return {};
-			}
-			if (has_multiple_grouping_sets && group.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-				set_keys.insert(group.Cast<BoundColumnRefExpression>().Binding());
 			}
 		}
 		if (has_multiple_grouping_sets) {
@@ -155,15 +160,14 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				const auto estimate =
 				    aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)
 				        ? child_stats.cardinality
-				        : RelationStatisticsHelper::EstimateDistinctCardinality(set_counts, child_stats.cardinality);
+				        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts,
+				                                                                child_stats.cardinality);
 				rows = CapGroupingEstimate(aggregate, grouping_set, estimate, group_key_nullable);
 			}
 			grouping_sets_cardinality += rows;
 			if (grouping_set_rows) {
 				set_rows.push_back(grouping_set.empty() ? rows : MinValue(rows, child_stats.GetCardinality()));
 			}
-		} else {
-			cardinality_counts = std::move(set_counts);
 		}
 	}
 
@@ -185,8 +189,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
 	if (has_multiple_grouping_sets) {
 		result.cardinality = grouping_sets_cardinality;
-	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 &&
-	           cardinality_counts.size() == aggregate.groups.size()) {
+	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 && all_columns) {
 		column_binding_map_t<idx_t> positions;
 		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
 			positions.emplace(child_stats.columns[index].binding, index);

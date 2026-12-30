@@ -2520,6 +2520,33 @@ TEST_CASE("Complete group counts retain marginal domains", "[optimizer][relation
 	}
 }
 
+TEST_CASE("Grouping domains count a binding once per set without removing output positions",
+          "[optimizer][relation_statistics][group_binding_domain]") {
+	DuckDB db;
+	Connection connection(db);
+	ColumnBinding key(TableIndex(10), ProjectionIndex(0));
+	ColumnBinding other(TableIndex(11), ProjectionIndex(0));
+	auto stats = CreateStats({key, other}, {5, 5}, 5000);
+	LogicalAggregate aggregate(TableIndex(20), TableIndex(30), vector<unique_ptr<Expression>>());
+	aggregate.groups.push_back(make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, key));
+	aggregate.groups.push_back(aggregate.groups.front()->Copy());
+	auto estimate = [&]() {
+		auto result = RelationStatisticsHelper::ExtractAggregationStats(aggregate, stats, *connection.context);
+		REQUIRE(result);
+		REQUIRE(result->columns.size() == 2);
+		return result->cardinality.GetDouble();
+	};
+	CHECK(estimate() == 5);
+	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(1)});
+	CHECK(estimate() == 5);
+	aggregate.grouping_sets.push_back({ProjectionIndex(0)});
+	CHECK(estimate() == 10);
+	aggregate.grouping_sets.emplace_back();
+	CHECK(estimate() == 11);
+	aggregate.groups[1] = make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, other);
+	CHECK(estimate() > 11);
+}
+
 TEST_CASE("Implicit full grouping sets preserve complete group statistics", "[optimizer][relation_statistics]") {
 	DuckDB db;
 	Connection connection(db);
