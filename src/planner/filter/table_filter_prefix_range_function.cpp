@@ -79,8 +79,8 @@ public:
 			shift++;
 		}
 
-		const idx_t buckets = UnsafeNumericCast<idx_t>((span >> shift) + 1);
-		word_count = buckets == 0 ? 1 : (buckets + 63) >> WORD_SHIFT;
+		const auto last_bucket = UnsafeNumericCast<idx_t>(span >> shift);
+		word_count = (last_bucket >> WORD_SHIFT) + 1;
 
 		buf_.Reset();
 		bitmap = nullptr;

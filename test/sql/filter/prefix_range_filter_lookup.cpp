@@ -433,3 +433,20 @@ TEST_CASE("Dense numeric prefix filters prune only contained non-NULL ranges", "
 	stats.SetHasNull();
 	REQUIRE(PrefixRangeScalarFun::FilterPrune(input) == FilterPropagateResult::NO_PRUNING_POSSIBLE);
 }
+
+TEST_CASE("Prefix range sizing includes both endpoints of the full 32-bit domain",
+          "[filter][prefix_range][prefix_size]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	constexpr idx_t bits = 1ULL << 32;
+	auto control = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
+	for (auto type : {LogicalType::INTEGER, LogicalType::UINTEGER}) {
+		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+		for (auto budget : {bits / 2, bits}) {
+			filter->Initialize(*con.context, 2, Value::MinimumValue(type), Value::MaximumValue(type), budget);
+			control->Initialize(*con.context, 2, Value::BIGINT(0), Value::BIGINT(bits - 1), budget);
+			REQUIRE(filter->GetBuildStateSize() == control->GetBuildStateSize());
+			REQUIRE(filter->GetBuildStateSize() >= budget / 8);
+		}
+	}
+}
