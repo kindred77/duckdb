@@ -7,6 +7,7 @@
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
+#include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 namespace duckdb {
 namespace cbo {
@@ -15,7 +16,7 @@ struct ProjectionCostInputs {
 	double fixed_result_bytes = 0;
 	bool integer_finalize = false;
 	idx_t vector_expressions = 0;
-	bool column_references_only = true;
+	bool can_omit_projection = true;
 	vector<idx_t> scans;
 	vector<idx_t> materializations;
 
@@ -46,8 +47,8 @@ struct ProjectionCostInputs {
 	}
 
 	void AddExpression(const Expression &expression) {
-		column_references_only =
-		    column_references_only && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+		can_omit_projection =
+		    can_omit_projection && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
 		if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
 			return;
 		}
@@ -363,7 +364,7 @@ public:
 				cost.output.uncached_pipelines = child.uncached_pipelines;
 				cost.output.pipelines = child.pipelines;
 			}
-			if (projection->column_references_only) {
+			if (projection->can_omit_projection) {
 				LayoutReader reader {inputs.memo, inputs.layouts};
 				if (reader.OmitsSelectedProjection(inputs.owner, *projection, inputs.work, layout)) {
 					cost.operation = CostOperation::PASS_THROUGH;
@@ -427,7 +428,15 @@ public:
 				projection->materializations.push_back(slot.GetIndex());
 			}
 		}
-		if (!filter) {
+		if (snapshot.GetOperator().type == LogicalFilter::TYPE && snapshot.GetOperator().expressions.empty()) {
+			// PrepareNativeFilter emits only the output mapping when no predicate remains.
+			const auto &op = snapshot.GetOperator().Cast<LogicalFilter>();
+			pass_through = !op.HasProjectionMap();
+			nodes = op.projection_map.size();
+			projection->vector_expressions = nodes;
+			projection->can_omit_projection = false;
+			filter.reset();
+		} else if (!filter) {
 			const auto &expressions = snapshot.GetOperator().expressions;
 			for (; next < expressions.size(); ++next) {
 				work.Step();
@@ -442,7 +451,9 @@ public:
 		return !projection->scans.empty();
 	}
 	bool Quote(const RequestCostInputs &inputs, CostInput &cost, shared_ptr<const FamilyParameters> &) override {
-		if (!filter) {
+		if (pass_through) {
+			cost.operation = CostOperation::PASS_THROUGH;
+		} else if (!filter) {
 			cost.operation =
 			    projection->vector_expressions == nodes ? CostOperation::VECTOR_PROJECTION : CostOperation::PROJECTION;
 		}
@@ -457,7 +468,8 @@ public:
 	}
 
 private:
-	const idx_t nodes;
+	idx_t nodes;
+	bool pass_through = false;
 	shared_ptr<const CostProgram> filter;
 	BindingPrefixIndex index;
 	idx_t next = 0;

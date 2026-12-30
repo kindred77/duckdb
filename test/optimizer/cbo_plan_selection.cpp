@@ -217,6 +217,52 @@ TEST_CASE("CBO retains column data through extraction and rescans live shared in
 	}
 }
 
+TEST_CASE("CBO prices only the output mapping of a predicate-free filter",
+          "[cbo][cbo_plan_selection][cbo_filter_map]") {
+	enum class Mapping { IDENTITY, ONE, NONE };
+	const auto mapping = GENERATE(Mapping::IDENTITY, Mapping::ONE, Mapping::NONE);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i, i+1 j FROM range(" +
+	                          to_string(STANDARD_VECTOR_SIZE + 1) + ") t(i)"));
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT i,j FROM t");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION);
+	auto filter = make_uniq<LogicalFilter>();
+	filter->children.push_back(std::move(planner.plan->children.at(0)));
+	REQUIRE(filter->children[0]->type == LogicalOperatorType::LOGICAL_GET);
+	if (mapping == Mapping::ONE) {
+		filter->projection_map.emplace_back(1);
+	}
+	filter->project_none = mapping == Mapping::NONE;
+	filter->ResolveOperatorTypes();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(filter));
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	const auto &selected = *result.best;
+	const bool project = mapping != Mapping::IDENTITY;
+	CHECK(selected.input.operation == (project ? CostOperation::VECTOR_PROJECTION : CostOperation::PASS_THROUGH));
+	const auto batches = selected.input.inputs.at(0).Batches().chunks;
+	REQUIRE(batches == 2);
+	const auto work = project ? batches * (mapping == Mapping::ONE ? 2 : 1) : 0;
+	CHECK(selected.cost.total == selected.children.at(0)->cost.total + work);
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, selected, provider, budget, *planner.binder);
+	auto plan = SealAndTranslate(*con.context, std::move(tree));
+	CHECK(plan->Root().type == (project ? PhysicalOperatorType::PROJECTION : PhysicalOperatorType::TABLE_SCAN));
+	CHECK(plan->Root().GetTypes().size() == (mapping == Mapping::NONE ? 0 : project ? 1 : 2));
+	con.Commit();
+}
+
 TEST_CASE("CBO executes both literal VALUES implementations across repeated scans",
           "[cbo][cbo_plan_selection][cbo_literal_competition]") {
 	const bool folded = GENERATE(false, true);
