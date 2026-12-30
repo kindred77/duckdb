@@ -119,6 +119,7 @@ def float_joins(args, root, composite=False):
     fewer_matches = [*parquet[:2], parquet[3]]
     parquet = parquet[:3]
     seed = ranges(*sizes[0])
+    f, d, e = ranges(*sizes[1])
     cases = {f"Q{i}": sql for i, sql in enumerate(variants, 90001)}
     cases.update(
         {
@@ -131,6 +132,11 @@ def float_joins(args, root, composite=False):
             "Q91007": query(seed, boundary=382.9),
             "Q91008": query(fewer_matches),
             "Q91009": query(fewer_matches, boundary=418.5),
+            # Check membership without a projected sum masking the loss of the 860-row group.
+            "Q91010": (
+                f"select g,count(*) as n from {e} e join {f} f using(b) join {d} d using(a) "
+                "group by g having sum(v)>=1490.2999999999997::double order by g;"
+            ),
             "Q93001": query(
                 ranges(
                     *sizes[0],
