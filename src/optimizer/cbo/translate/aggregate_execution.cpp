@@ -52,27 +52,29 @@ public:
 			if (logical.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 				throw InternalException("Selected aggregate metadata has a different operator layout");
 			}
-			auto expressions = program->expressions->Copy();
-			if (expressions.size() != logical.expressions.size()) {
-				throw InternalException("Selected aggregate metadata has a different expression count");
-			}
-			for (idx_t i = 0; i < expressions.size(); i++) {
-				budget.RecordMandatoryWork();
-				if (!expressions[i]->GetReturnType().EqualsIncludingCollation(
-				        logical.expressions[i]->GetReturnType())) {
-					throw InternalException("Selected aggregate metadata changed its return type");
+			auto rebind = [&](vector<unique_ptr<Expression>> &target, vector<unique_ptr<Expression>> expressions) {
+				if (expressions.size() != target.size()) {
+					throw InternalException("Selected aggregate metadata has a different expression count");
 				}
-				ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
-				    expressions[i], [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
-					    budget.RecordMandatoryWork();
-					    auto found = replacements.find(reference.Binding());
-					    if (reference.Depth() || found == replacements.end()) {
-						    throw InternalException("Selected aggregate metadata contains a foreign input binding");
-					    }
-					    slot = reference.WithBinding(found->second);
-				    });
-			}
-			logical.expressions = std::move(expressions);
+				for (idx_t i = 0; i < expressions.size(); i++) {
+					budget.RecordMandatoryWork();
+					if (!expressions[i]->GetReturnType().EqualsIncludingCollation(target[i]->GetReturnType())) {
+						throw InternalException("Selected aggregate metadata changed its return type");
+					}
+					ExpressionIterator::VisitExpressionMutable<BoundColumnRefExpression>(
+					    expressions[i], [&](BoundColumnRefExpression &reference, unique_ptr<Expression> &slot) {
+						    budget.RecordMandatoryWork();
+						    auto found = replacements.find(reference.Binding());
+						    if (reference.Depth() || found == replacements.end()) {
+							    throw InternalException("Selected aggregate metadata contains a foreign input binding");
+						    }
+						    slot = reference.WithBinding(found->second);
+					    });
+				}
+				target = std::move(expressions);
+			};
+			rebind(logical.Cast<LogicalAggregate>().groups, program->expressions->CopyGroups());
+			rebind(logical.expressions, program->expressions->Copy());
 		}
 		if constexpr (ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE) {
 			auto &aggregate = logical.Cast<LogicalAggregate>();

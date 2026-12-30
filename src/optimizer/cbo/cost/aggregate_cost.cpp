@@ -1290,8 +1290,8 @@ struct AggregateEstimator {
 			group_statistics = std::move(ranges);
 		}
 		const auto validity = cursor.hash ? cursor.hash->group_validity : TupleDataValidityType::CAN_HAVE_NULL_VALUES;
-		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions), cursor.order_dependent,
-		                                                    validity);
+		return make_shared_ptr<const NativeAggregateRecipe>(
+		    std::move(aggregate.expressions), std::move(aggregate.groups), cursor.order_dependent, validity);
 	}
 
 	struct LimitedDistinctProgress : AggregateInputProgress {

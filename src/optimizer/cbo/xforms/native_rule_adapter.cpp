@@ -969,10 +969,12 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool simplify_join = (has_outer_join || has_anti_join) &&
 	                           !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN) && read_only_ctes &&
 	                           PrepareUnmatchedJoinStatistics(*plan, budget);
+	bool derived_projection = false;
 	if (has_multiple_groups && plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
 	    reserve_pass(OptimizerType::DUPLICATE_GROUPS)) {
 		RemoveDuplicateGroups groups(optimizer);
 		groups.VisitOperator(*plan);
+		derived_projection = groups.HasDerivedProjection();
 		resolve_types();
 	}
 	if (eliminate_window && reserve_pass(OptimizerType::JOIN_ORDER)) {
@@ -1000,8 +1002,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	// A non-null count argument can be the last use of a payload column.
 	const bool prune_count = can_propagate && !propagate && !prune_reader && !check_keys && count_payload &&
 	                         aggregate_count == 1 && reserve_pass(OptimizerType::UNUSED_COLUMNS);
-	const bool simplify_filters =
-	    check_keys || prune_count || (simplify_aggregate_filters && !propagate && !prune_reader);
+	// Derived keys moved out of the aggregate no longer receive its local expression statistics.
+	const bool simplify_filters = check_keys || prune_count ||
+	                              ((simplify_aggregate_filters || derived_projection) && !propagate && !prune_reader);
 	if (can_propagate && (propagate || prune_reader || simplify_filters)) {
 		budget.RecordMandatoryWork();
 		// Run the writer callback once on the original bindings, before alternatives enter the Memo.

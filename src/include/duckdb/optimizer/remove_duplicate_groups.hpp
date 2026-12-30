@@ -26,12 +26,16 @@ public:
 	explicit RemoveDuplicateGroups(Optimizer &optimizer);
 
 	void VisitOperator(LogicalOperator &op) override;
+	bool HasDerivedProjection() const {
+		return has_derived_projection;
+	}
 
 private:
 	void VisitAggregate(LogicalAggregate &aggr);
 
 private:
 	Optimizer &optimizer;
+	bool has_derived_projection = false;
 	//! Stored expressions (kept around so we don't have dangling pointers)
 	vector<unique_ptr<Expression>> stored_expressions;
 	//! Filled by VisitAggregate, consumed by VisitOperator post-recursion when we own the slot.

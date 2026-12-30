@@ -208,6 +208,7 @@ void RemoveDuplicateGroups::VisitOperator(LogicalOperator &op) {
 		proj->children.emplace_back(std::move(child_slot));
 		proj->ResolveOperatorTypes();
 		child_slot = std::move(proj);
+		has_derived_projection = true;
 	}
 }
 

@@ -51,12 +51,13 @@ inline bool CanSkipRegularHashAggregateSink(bool has_aggregates, bool has_non_di
 	return has_aggregates && !has_non_distinct && !has_filters;
 }
 
-//! Owns prepared aggregate function metadata without mutable execution state.
+//! Owns prepared grouping keys and aggregate functions without mutable execution state.
 class NativeAggregateRecipe {
 public:
-	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, bool order_dependent_p,
-	                      TupleDataValidityType group_validity_p)
-	    : expressions(std::move(expressions_p)), order_dependent(order_dependent_p), group_validity(group_validity_p) {
+	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, vector<unique_ptr<Expression>> groups_p,
+	                      bool order_dependent_p, TupleDataValidityType group_validity_p)
+	    : expressions(std::move(expressions_p)), groups(std::move(groups_p)), order_dependent(order_dependent_p),
+	      group_validity(group_validity_p) {
 	}
 	TupleDataValidityType GroupValidity() const {
 		return group_validity;
@@ -65,15 +66,24 @@ public:
 		return order_dependent;
 	}
 	vector<unique_ptr<Expression>> Copy() const {
+		return CopyList(expressions);
+	}
+	vector<unique_ptr<Expression>> CopyGroups() const {
+		return CopyList(groups);
+	}
+
+private:
+	static vector<unique_ptr<Expression>> CopyList(const vector<unique_ptr<Expression>> &expressions) {
 		vector<unique_ptr<Expression>> result;
+		result.reserve(expressions.size());
 		for (auto &expression : expressions) {
 			result.push_back(expression->Copy());
 		}
 		return result;
 	}
 
-private:
 	vector<unique_ptr<Expression>> expressions;
+	vector<unique_ptr<Expression>> groups;
 	bool order_dependent;
 	TupleDataValidityType group_validity;
 };

@@ -340,6 +340,29 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("CBO executes the prepared grouping key expressions", "[cbo][cbo_client][cbo_prepared_group_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE input_keys AS SELECT i g FROM range(129)t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (auto disabled : {"", "duplicate_groups", "statistics_propagation"}) {
+		CAPTURE(disabled);
+		REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+		for (auto setting : {"SET debug_enable_cbo=false", "SET debug_enable_cbo=true; SET debug_cbo_budget=0",
+		                     "RESET debug_cbo_budget"}) {
+			CAPTURE(setting);
+			REQUIRE_NO_FAIL(con.Query(setting));
+			auto result = con.Query("SELECT g FROM input_keys GROUP BY g,abs(g)::TINYINT");
+			CHECK(observed->path ==
+			      (string(setting) == "SET debug_enable_cbo=false" ? PlanningPath::NATIVE : PlanningPath::CBO));
+			REQUIRE(result->HasError());
+			CHECK(result->GetErrorType() == ExceptionType::CONVERSION);
+			CHECK((result->GetError().find("when casting from source column g") != string::npos) ==
+			      (string(disabled) != "statistics_propagation"));
+		}
+	}
+}
+
 TEST_CASE("CBO preserves evaluation of discarded grouping keys", "[cbo][cbo_client][cbo_group_key_errors]") {
 	DuckDB db(nullptr);
 	Connection con(db);
