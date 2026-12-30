@@ -13,6 +13,7 @@
 
 namespace duckdb {
 class Optimizer;
+class LogicalAggregate;
 
 //! The GroupingSetsOptimizer rewrites aggregates over multiple grouping sets (ROLLUP/CUBE/GROUPING SETS) into
 //! explicit aggregate branches. Compatible aggregates use a cascade that combines exported states; other aggregates
@@ -22,7 +23,9 @@ public:
 	explicit GroupingSetsOptimizer(Optimizer &optimizer, bool mandatory_aggregate_lowering = false);
 
 	void VisitOperator(unique_ptr<LogicalOperator> &op) override;
+	enum class Rewrite { NONE, EXPAND, CASCADE };
 	static bool CanExpandGroupingSets(idx_t count);
+	static Rewrite Classify(const LogicalAggregate &aggr);
 
 private:
 	bool TryRewriteGroupingSets(unique_ptr<LogicalOperator> &op);

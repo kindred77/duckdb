@@ -858,7 +858,7 @@ struct NativeRuleFragment::Generation {
 		AggregateFunctionRewriter rewrite(context.optimizer);
 		const bool preserve_distinct = !context.optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
 		const bool use_statistics = !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION);
-		if (!rewrite.RewriteCaseToFilter(plan, use_statistics, preserve_distinct)) {
+		if (!rewrite.RewriteCaseToFilter(plan, use_statistics, preserve_distinct, nullptr, true)) {
 			return false;
 		}
 		// The rewriter updates the aggregate in place and may wrap it in a projection.

@@ -90,8 +90,34 @@ static int64_t GetGroupingValue(const GroupingSet &grouping_set,
 	return grouping_value;
 }
 
+GroupingSetsOptimizer::Rewrite GroupingSetsOptimizer::Classify(const LogicalAggregate &aggr) {
+	const auto &sets = aggr.grouping_sets;
+	if (!CanExpandGroupingSets(sets.size()) || aggr.expressions.empty()) {
+		return Rewrite::NONE;
+	}
+	bool combinable = true;
+	for (auto &expr : aggr.expressions) {
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
+			return Rewrite::NONE;
+		}
+		combinable &= CanRewriteAggregate(expr->Cast<BoundAggregateExpression>());
+	}
+	if (!combinable) {
+		return Rewrite::EXPAND;
+	}
+	// A cascade exists exactly when one finest set covers every other set.
+	auto &root = *std::max_element(sets.begin(), sets.end(),
+	                               [](const GroupingSet &a, const GroupingSet &b) { return a.size() < b.size(); });
+	for (auto &set : sets) {
+		if (!std::includes(root.begin(), root.end(), set.begin(), set.end())) {
+			return Rewrite::EXPAND;
+		}
+	}
+	return Rewrite::CASCADE;
+}
+
 //! Order the grouping sets so that each set can be computed by re-aggregating an already-computed superset
-static bool FindCascade(const vector<GroupingSet> &grouping_sets, vector<GroupingSetLevel> &levels) {
+static void BuildCascade(const vector<GroupingSet> &grouping_sets, vector<GroupingSetLevel> &levels) {
 	// order the grouping sets by size (descending) - supersets must be computed before their subsets
 	for (idx_t set_idx = 0; set_idx < grouping_sets.size(); set_idx++) {
 		levels.emplace_back(set_idx);
@@ -116,12 +142,8 @@ static bool FindCascade(const vector<GroupingSet> &grouping_sets, vector<Groupin
 				break;
 			}
 		}
-		if (!levels[level_idx].source_level.IsValid()) {
-			// no computed superset to compute this grouping set from - we cannot cascade
-			return false;
-		}
+		D_ASSERT(levels[level_idx].source_level.IsValid());
 	}
-	return true;
 }
 
 bool GroupingSetsOptimizer::TryExpandGroupingSets(unique_ptr<LogicalOperator> &op) {
@@ -254,24 +276,16 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 		}
 		return false;
 	}
-	bool can_cascade = true;
-	for (auto &expr : aggr.expressions) {
-		if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
-			return false;
-		}
-		if (!CanRewriteAggregate(expr->Cast<BoundAggregateExpression>())) {
-			can_cascade = false;
-		}
-	}
-	if (!CanExpandGroupingSets(aggr.grouping_sets.size())) {
-		// the rewritten plan nests a materialized CTE per grouping set - leave large grouping sets to the aggregate
+	switch (Classify(aggr)) {
+	case Rewrite::NONE:
 		return false;
+	case Rewrite::EXPAND:
+		return TryExpandGroupingSets(op);
+	case Rewrite::CASCADE:
+		break;
 	}
 	vector<GroupingSetLevel> levels;
-	if (!can_cascade || !FindCascade(aggr.grouping_sets, levels)) {
-		// Explicit branches support arbitrary aggregates and expose single grouping sets to subsequent rewrites.
-		return TryExpandGroupingSets(op);
-	}
+	BuildCascade(aggr.grouping_sets, levels);
 
 	const idx_t group_count = aggr.groups.size();
 	const idx_t aggregate_count = aggr.expressions.size();

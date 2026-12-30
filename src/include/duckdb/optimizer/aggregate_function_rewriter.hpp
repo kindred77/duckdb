@@ -42,7 +42,7 @@ public:
 	//! Preserve DISTINCT arguments when a later grouped alternative still needs their original expression.
 	//! Defer selected groups when another rewrite needs their original arguments.
 	bool RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false,
-	                         bool (*defer)(const LogicalAggregate &) = nullptr);
+	                         bool (*defer)(const LogicalAggregate &) = nullptr, bool before_grouping_sets = false);
 
 	//! Whether the deferred CASE rewrite has only a filtered update for a nonempty grouping key.
 	//! For an all-true condition, expose the scalar inputs of a combined filter for sharing analysis only.

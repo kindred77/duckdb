@@ -501,6 +501,27 @@ TEST_CASE("Deferred CASE updates survive DISTINCT splitting and shared aggregate
 	}
 }
 
+TEST_CASE("CASE conversion preserves clustered companions across grouping set cascades",
+          "[cbo][cbo_client][cbo_cascade_updates]") {
+	const auto disabled = GENERATE("", "grouping_sets");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string total = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,count(CASE WHEN j=1 THEN 1 END)";
+	const string source = " FROM m JOIN d USING(i) GROUP BY GROUPING SETS ";
+	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+		CheckFloatingGroup(con, *observed, total + source + "((g),())" + suffix + " ORDER BY g", 2);
+	}
+	for (string other : {",sum(CASE WHEN j=0 THEN 1 END)", ",sum(CASE WHEN j=0 THEN 1 ELSE 0 END)"}) {
+		CheckFloatingGroup(con, *observed, total + other + source + "((g),(),()) ORDER BY ALL", 3);
+		CheckFloatingGroup(con, *observed, total + other + source + "((g),(j)) ORDER BY ALL", 3);
+	}
+}
+
 TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
           "[cbo][cbo_client][cbo_conditional_nullability]") {
 	const auto disabled = GENERATE("", "statistics_propagation", "case_to_filter_aggregate");

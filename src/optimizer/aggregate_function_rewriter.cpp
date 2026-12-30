@@ -10,6 +10,7 @@
 #include "duckdb/optimizer/aggregate_rewrite.hpp"
 #include "duckdb/function/builtin_function_lookup.hpp"
 #include "duckdb/optimizer/optimizer.hpp"
+#include "duckdb/optimizer/grouping_sets_optimizer.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
@@ -797,14 +798,19 @@ private:
 	}
 
 	// Only ordinary updates that survive CASE conversion can keep a companion on the clustered path.
-	static bool NeedsClusteredCompanion(const LogicalAggregate &aggr) {
+	static bool NeedsClusteredCompanion(const LogicalAggregate &aggr, optional_ptr<idx_t> clustered = nullptr) {
 		idx_t remaining = 0;
 		bool sensitive = false;
 		for (auto &expr : aggr.expressions) {
 			auto &state = expr->Cast<BoundAggregateExpression>();
 			ConditionalAggregate input;
-			if (state.GetFilter() || state.IsDistinct() || !state.Function().HasStateClusterUpdateCallback() ||
-			    MatchConditionalAggregate(state, input)) {
+			if (state.GetFilter() || state.IsDistinct() || !state.Function().HasStateClusterUpdateCallback()) {
+				continue;
+			}
+			if (clustered) {
+				++*clustered;
+			}
+			if (MatchConditionalAggregate(state, input)) {
 				continue;
 			}
 			remaining++;
@@ -814,6 +820,7 @@ private:
 	}
 
 	optional<bool> needs_clustered_companion;
+	idx_t cascade_updates = 0;
 
 	CaseToFilterKind GetKind(LogicalAggregate &aggr, const ConditionalAggregate &input) {
 		auto kind = GetIndependentKind(input);
@@ -896,7 +903,16 @@ private:
 public:
 	bool BeginAggregate(LogicalAggregate &aggr) {
 		needs_clustered_companion.reset();
+		cascade_updates = 0;
 		if (!defer || !defer(aggr)) {
+			// Exported states keep CASE inputs. Preserve the update order of their ordinary companions.
+			if (before_grouping_sets && aggr.grouping_sets.size() > 1) {
+				idx_t clustered = 0;
+				if (NeedsClusteredCompanion(aggr, clustered) &&
+				    GroupingSetsOptimizer::Classify(aggr) == GroupingSetsOptimizer::Rewrite::CASCADE) {
+					cascade_updates = clustered;
+				}
+			}
 			return true;
 		}
 		// Record the input decision before key substitution or aggregate splitting changes the available evidence.
@@ -942,6 +958,7 @@ public:
 
 	bool changed = false;
 	bool (*defer)(const LogicalAggregate &) = nullptr;
+	bool before_grouping_sets = false;
 
 	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) {
 		ConditionalAggregate input;
@@ -973,6 +990,17 @@ public:
 			// count(*) > 0: the aggregate has seen a row
 			result->row_count = optional_idx(result->helpers.size());
 			result->helpers.push_back(BindCountStar(nullptr));
+		}
+		if (BaseAggregateHashTable::CanCluster(cascade_updates) && !input.filter &&
+		    input.aggregate->Function().HasStateClusterUpdateCallback()) {
+			if (result->row_count.IsValid()) {
+				// The unfiltered helper remains available for all subsequent conversions.
+				cascade_updates = 0;
+			} else if (!BaseAggregateHashTable::CanCluster(cascade_updates - 1)) {
+				return nullptr;
+			} else {
+				cascade_updates--;
+			}
 		}
 		changed = true;
 		return std::move(result);
@@ -1338,9 +1366,11 @@ bool AggregateFunctionRewriter::AnalyzeCaseUpdate(const Expression &original, co
 }
 
 bool AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,
-                                                    bool preserve_distinct, bool (*defer)(const LogicalAggregate &)) {
+                                                    bool preserve_distinct, bool (*defer)(const LogicalAggregate &),
+                                                    bool before_grouping_sets) {
 	CaseToFilterRule rule(optimizer, *op, use_statistics, preserve_distinct);
 	rule.defer = defer;
+	rule.before_grouping_sets = before_grouping_sets && !optimizer.OptimizerDisabled(OptimizerType::GROUPING_SETS);
 	AggregateFunctionRewriterInternal rewriter(optimizer, rule);
 	rewriter.Optimize(op);
 	return rule.changed;
