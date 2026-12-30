@@ -3154,7 +3154,8 @@ TEST_CASE("CBO matches CTE plans and statistics by producer and validates duplic
 	REQUIRE(producer->statistics);
 	OptimizationInputs inputs;
 	for (idx_t id : {9, 3, 5}) {
-		inputs.cte_statistics.push_back({TableIndex(id), producer->statistics, producer->baseline_statistics});
+		inputs.cte_statistics.push_back(
+		    {TableIndex(id), producer->statistics, id == 5 ? nullptr : producer->baseline_statistics});
 	}
 	for (idx_t id : {9, 3, 3}) {
 		inputs.cte_plans.push_back({TableIndex(id), producer});
@@ -3174,18 +3175,12 @@ TEST_CASE("CBO matches CTE plans and statistics by producer and validates duplic
 	auto before = budget.GetMandatoryWorkCount();
 	REQUIRE(bind() == first);
 	const auto lookup = budget.GetMandatoryWorkCount() - before;
-	before = budget.GetMandatoryWorkCount();
-	producer->statistics->ValidateLayout(memo, budget);
-	const auto separate = producer->baseline_statistics && producer->baseline_statistics != producer->statistics;
-	if (separate) {
-		producer->baseline_statistics->ValidateLayout(memo, budget);
-	}
-	const auto layout = budget.GetMandatoryWorkCount() - before;
-	inputs.cte_statistics.push_back(inputs.cte_statistics.front());
+	// The statistics-only producer reuses the same immutable snapshot.
+	inputs.cte_statistics.push_back(inputs.cte_statistics.back());
 	before = budget.GetMandatoryWorkCount();
 	REQUIRE(bind() == first);
-	// One visit for the duplicate and one version check per snapshot.
-	CHECK(budget.GetMandatoryWorkCount() - before == lookup + layout + 2 + separate);
+	// Visit the duplicate and check its version without walking its columns again.
+	CHECK(budget.GetMandatoryWorkCount() - before == lookup + 2);
 
 	auto bind_invalid = [&]() {
 		SearchEngine isolated(memo, statistics, budget, provider);
@@ -3195,6 +3190,12 @@ TEST_CASE("CBO matches CTE plans and statistics by producer and validates duplic
 	REQUIRE_THROWS_WITH(bind_invalid(), Catch::Contains("ambiguous producers"));
 	inputs.cte_plans[1].cte = TableIndex(7);
 	REQUIRE_THROWS_WITH(bind_invalid(), Catch::Contains("statistics pair"));
+	auto snapshot = producer->statistics;
+	inputs.cte_plans.clear();
+	inputs.cte_statistics.back().selected = make_shared_ptr<NativeStatisticsSnapshot>(
+	    snapshot->version, snapshot->group, snapshot->CopyStatistics(budget), budget, GroupPropertyVersion {},
+	    vector<NativeStatisticsDependency> {});
+	REQUIRE_THROWS_WITH(bind(), Catch::Contains("stale"));
 	con.Rollback();
 }
 

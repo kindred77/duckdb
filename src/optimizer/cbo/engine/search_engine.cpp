@@ -536,6 +536,11 @@ struct SearchEngine::State {
 	optional<double> invalidated_cost;
 	unordered_map<idx_t, vector<bool>> frozen_stage_rules;
 	optional<StatisticsVersion> statistics_version;
+	struct ValidatedLayout {
+		idx_t revision;
+		weak_ptr<const NativeStatisticsSnapshot> snapshot;
+	};
+	unordered_map<idx_t, ValidatedLayout> validated_layouts;
 	idx_t implementation_version = 0;
 	idx_t scheduler_run = 0;
 	idx_t next_refinement = 0;
@@ -617,6 +622,7 @@ struct SearchEngine::State {
 		}
 		requests.Clear();
 		logical_statistics.clear();
+		validated_layouts.clear();
 		contexts.clear();
 		completed_root.reset();
 		statistics_version = version;
@@ -673,7 +679,15 @@ struct SearchEngine::State {
 		if (!snapshot || !(snapshot->version == *statistics_version)) {
 			throw InvalidInputException("CBO statistics snapshot belongs to a different query or Memo version");
 		}
+		// An immutable input can feed many requests. A logical change can invalidate any of its dependencies.
+		const auto revision = memo.GetRevision();
+		auto found = validated_layouts.find(snapshot->group.index);
+		if (found != validated_layouts.end() && found->second.revision == revision &&
+		    found->second.snapshot.lock() == snapshot) {
+			return;
+		}
 		snapshot->ValidateLayout(memo, budget);
+		validated_layouts.insert_or_assign(snapshot->group.index, ValidatedLayout {revision, snapshot});
 	}
 
 	void ValidateStatisticsPair(const shared_ptr<const NativeStatisticsSnapshot> &selected,
