@@ -10752,63 +10752,83 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 }
 
 TEST_CASE("CBO perfect hash prices only batches large enough to sample", "[cbo][cbo_plan_selection][cbo_sample_work]") {
-	const idx_t full = GENERATE(0, 1);
-	const idx_t tail = GENERATE(127, 128);
-	const idx_t rows = full * STANDARD_VECTOR_SIZE + tail;
-	CAPTURE(rows);
-	DuckDB db(nullptr);
-	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query(
-	    "SET threads=1; SET perfect_ht_threshold=32; CREATE TABLE samples AS SELECT (i%32)::INTEGER k FROM range(" +
-	    to_string(rows) + ") t(i)"));
-	const string sql = "SELECT k, count(*), sum(k) FROM samples GROUP BY k";
-	double work[2];
-	for (bool enabled : {false, true}) {
-		con.BeginTransaction();
-		Parser parser(*con.context);
-		parser.ParseQuery(sql);
-		Planner planner(*con.context);
-		planner.CreatePlan(std::move(parser.statements[0]));
-		while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
-			REQUIRE(planner.plan->children.size() == 1);
-			auto aggregate = std::move(planner.plan->children[0]);
-			planner.plan = std::move(aggregate);
+	struct SampleCase {
+		idx_t first;
+		idx_t second;
+		idx_t samples;
+	};
+	const SampleCase cases[] = {{127, 0, 0},
+	                            {128, 0, 1},
+	                            {STANDARD_VECTOR_SIZE + 127, 0, 1},
+	                            {STANDARD_VECTOR_SIZE + 128, 0, 2},
+	                            {127, 127, 0},
+	                            {128, 126, 1},
+	                            {128, 128, 2}};
+	for (const auto &test : cases) {
+		const auto rows = test.first + test.second;
+		CAPTURE(test.first, test.second);
+		DuckDB db(nullptr);
+		Connection con(db);
+		REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=32"));
+		auto create = [&](const string &name, idx_t count) {
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + name + " AS SELECT (i%32)::TINYINT k FROM range(" +
+			                          to_string(count) + ") t(i)"));
+		};
+		create("samples", test.first);
+		string source = "samples";
+		if (test.second) {
+			create("more_samples", test.second);
+			source = "(FROM samples UNION ALL FROM more_samples)";
 		}
-
-		for (auto &expression : planner.plan->expressions) {
-			auto &bound = expression->Cast<BoundAggregateExpression>();
-			REQUIRE(bound.Function().HasStateClusterUpdateCallback());
-			if (!enabled) {
-				bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+		const string sql = "SELECT k, count(*), sum(k) FROM " + source + " GROUP BY k";
+		double work[2];
+		for (bool enabled : {false, true}) {
+			con.BeginTransaction();
+			Parser parser(*con.context);
+			parser.ParseQuery(sql);
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			while (planner.plan->type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+				REQUIRE(planner.plan->children.size() == 1);
+				auto aggregate = std::move(planner.plan->children[0]);
+				planner.plan = std::move(aggregate);
 			}
-		}
-		Memo memo;
-		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
-		SearchBudget budget(*con.context, 100000);
-		NativeStatisticsProvider statistics(*con.context, memo, budget);
-		PhysicalSearchSession provider(*con.context, memo, statistics);
-		RequiredProperties required;
-		required.columns = provider.GetOutputColumns(root, budget);
-		SearchEngine engine(memo, statistics, budget, provider, false);
-		auto result = engine.Optimize(root, required);
-		REQUIRE(result.best);
 
-		const auto operation = CostOperation::PERFECT_HASH_AGGREGATE;
-		shared_ptr<const CostContext> aggregate;
-		for (const auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
-			if (candidate->input.operation == operation && candidate->IsExecutable() && candidate->cost.feasible) {
-				aggregate = candidate;
-				break;
+			for (auto &expression : planner.plan->expressions) {
+				auto &bound = expression->Cast<BoundAggregateExpression>();
+				REQUIRE(bound.Function().HasStateClusterUpdateCallback());
+				if (!enabled) {
+					bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
+				}
 			}
-		}
-		REQUIRE(aggregate);
-		const auto &input = aggregate->input;
+			Memo memo;
+			auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+			SearchBudget budget(*con.context, 100000);
+			NativeStatisticsProvider statistics(*con.context, memo, budget);
+			PhysicalSearchSession provider(*con.context, memo, statistics);
+			RequiredProperties required;
+			required.columns = provider.GetOutputColumns(root, budget);
+			SearchEngine engine(memo, statistics, budget, provider, false);
+			auto result = engine.Optimize(root, required);
+			REQUIRE(result.best);
 
-		REQUIRE(input.inputs[0].local_rows == rows);
-		work[enabled] = input.extra_cpu_work;
-		con.Commit();
+			const auto operation = CostOperation::PERFECT_HASH_AGGREGATE;
+			shared_ptr<const CostContext> aggregate;
+			for (const auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+				if (candidate->input.operation == operation && candidate->IsExecutable() && candidate->cost.feasible) {
+					aggregate = candidate;
+					break;
+				}
+			}
+			REQUIRE(aggregate);
+			const auto &input = aggregate->input;
+
+			REQUIRE(input.inputs[0].local_rows == rows);
+			work[enabled] = input.extra_cpu_work;
+			con.Commit();
+		}
+		CHECK(work[1] - work[0] == Approx(128 * test.samples));
 	}
-	CHECK(work[1] - work[0] == Approx(128 * (full + (tail >= 128))));
 }
 
 TEST_CASE("CBO grouped aggregate startup prices the first finalized output vector",

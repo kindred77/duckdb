@@ -288,17 +288,14 @@ struct AggregateEstimator {
 		}
 	};
 
-	static double ClusterSampleWork(const CostRelation &input) {
+	static double ClusterSampleWork(double rows, idx_t width, double offset = 0) {
 		constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
-		if (input.pipelines) {
-			// Mixed widths can split a sample across chunks. Bound complete samples by both rows and chunks.
-			return sample * MinValue(input.pipelines->Chunks(), std::floor(input.local_rows / sample));
-		}
-		if (input.batch_rows < sample) {
+		if (width < sample) {
 			return 0;
 		}
-		const auto full = std::floor(input.local_rows / input.batch_rows);
-		return sample * (full + (std::fmod(input.local_rows, input.batch_rows) >= sample));
+		const auto first = MinValue(rows, double(width) - offset);
+		const auto remaining = rows - first;
+		return sample * ((first >= sample) + std::floor(remaining / width) + (std::fmod(remaining, width) >= sample));
 	}
 
 	static void AddClusterPermutationWork(CostInput &cost, const CostRelation &input, idx_t clustered_count,
@@ -681,6 +678,8 @@ struct AggregateEstimator {
 	}
 
 	struct PerfectHashProgress {
+		idx_t sample_run = 0;
+		double sample_work = 0;
 		idx_t group = 0;
 		bool started = false;
 		idx_t dependency = 0;
@@ -693,6 +692,26 @@ struct AggregateEstimator {
 		idx_t clustered_count = 0;
 		vector<shared_ptr<const BaseStatistics>> statistics;
 	};
+
+	static double ClusterSampleWork(const CostRelation &input, NativeCandidateWork &work, PerfectHashProgress &cursor) {
+		if (!input.pipelines) {
+			return ClusterSampleWork(input.local_rows, input.batch_rows);
+		}
+		const auto &runs = input.pipelines->Runs();
+		for (auto &i = cursor.sample_run; i < runs.size(); ++i) {
+			work.Step();
+			const auto &run = runs[i];
+			const auto rows = run.end_rows - (i ? runs[i - 1].end_rows : 0);
+			if (run.cycle.full_rows) {
+				// Bound samples within a compressed cycle without expanding its scans.
+				constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
+				cursor.sample_work += sample * MinValue(run.ChunksThrough(rows), std::floor(rows / sample));
+			} else {
+				cursor.sample_work += ClusterSampleWork(rows, run.batch_rows, run.first_offset);
+			}
+		}
+		return cursor.sample_work;
+	}
 
 	bool PreparePerfectHashAggregate(GroupExpressionId expression, LogicalAggregate &aggregate,
 	                                 optional_ptr<const CostContext> selected_input, NativeCandidateWork &work,
@@ -1097,7 +1116,8 @@ struct AggregateEstimator {
 			    cost.allocated_groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
 				// Larger domains need consecutive runs to amortize the permutation.
 				cursor.max_sample_runs = ClusteredAggr::SAMPLE_SIZE / ClusteredAggr::RUNLENGTH_THRESHOLD;
-				cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, ClusterSampleWork(cost.inputs[0]));
+				cost.extra_cpu_work =
+				    NativeCandidateAdd(cost.extra_cpu_work, ClusterSampleWork(cost.inputs[0], work, *cursor.perfect));
 			} else {
 				AddClusterPermutationWork(cost, cost.inputs[0], clustered, cost.allocated_groups);
 			}
