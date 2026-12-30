@@ -497,8 +497,13 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	payload.SetChildCardinality(build_count);
 	PartitionedTupleDataAppendState append_state;
 	ht->GetSinkCollection().InitializeAppendState(append_state);
+	const bool prebuilt = GENERATE(false, true);
+	if (prebuilt) {
+		ht->InitializeBloomFilters({0}, build_count, JoinFilterPushdownInfo::GetMemoryBudget(context));
+	}
 	ht->Build(append_state, keys, payload);
 	ht->GetSinkCollection().FlushAppendState(append_state);
+	ht->SealBloomFilters();
 	ht->Unpartition();
 	REQUIRE(ht->Count() == build_count);
 
@@ -533,6 +538,9 @@ TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dy
 	for (auto &filter : global_state.deferred_runtime_filters) {
 		REQUIRE(filter.type ==
 		        (expect_prf ? DeferredRuntimeFilterType::PREFIX_RANGE : DeferredRuntimeFilterType::BLOOM_FILTER));
+	}
+	if (prebuilt) {
+		CHECK(bool(ht->GetBloomFilter(0)) == !expect_prf);
 	}
 	if (expect_prf) {
 		REQUIRE(ht->GetPrefixRangeFilter(0));

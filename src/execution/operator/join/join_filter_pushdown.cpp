@@ -279,6 +279,10 @@ bool JoinFilterPushdownInfo::TryRegisterPrefixRangeFilter(const JoinFilterPushdo
 		const auto key_type = ht.conditions[key_idx].GetLHS().GetReturnType();
 		auto prefix_filter = PrefixRangeFilter::CreatePrefixRangeFilter(key_type);
 		prefix_filter->Initialize(context, ht.Count(), min_val, max_val, max_bits);
+		// All eligible targets for this key share the same span and prefix budget.
+		if (key_idx < ht.GetBloomFilters().size()) {
+			ht.SetBloomFilter(key_idx, nullptr);
+		}
 		ht.SetPrefixRangeFilter(key_idx, std::move(prefix_filter));
 		ht.SetBuildPrefixRangeFilter();
 	}
