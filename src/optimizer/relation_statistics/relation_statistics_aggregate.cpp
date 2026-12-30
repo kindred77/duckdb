@@ -116,11 +116,21 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	CardinalityValue grouping_sets_cardinality(0);
 	column_binding_set_t set_keys;
 	bool all_columns = true;
+	bool all_constant = true;
+	auto estimate_groups = [&]() {
+		// A nonempty set of constant keys produces one group only if there are input rows.
+		if (all_constant) {
+			return MinValue(CardinalityValue(1), child_stats.cardinality);
+		}
+		return RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
+	};
 	auto add_group = [&](const Expression &group) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 			all_columns = false;
+			all_constant = all_constant && group.IsFoldable();
 			return true;
 		}
+		all_constant = false;
 		// Repeated positions share a domain even when there is no input tree for alias analysis.
 		auto binding = group.Cast<BoundColumnRefExpression>().Binding();
 		if ((has_multiple_grouping_sets || aggregate.groups.size() > 1) && !set_keys.insert(binding).second) {
@@ -148,6 +158,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		cardinality_counts.clear();
 		set_keys.clear();
+		all_constant = true;
 		for (auto group_idx : grouping_set) {
 			auto &group = aggregate.GetGroupExpression(group_idx);
 			if (!add_group(group)) {
@@ -160,8 +171,7 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 				const auto estimate =
 				    aggregate.children.size() == 1 && properties.IsDistinctOn(*aggregate.children[0], set_keys)
 				        ? child_stats.cardinality
-				        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts,
-				                                                                child_stats.cardinality);
+				        : estimate_groups();
 				rows = CapGroupingEstimate(aggregate, grouping_set, estimate, group_key_nullable);
 			}
 			grouping_sets_cardinality += rows;
@@ -203,9 +213,9 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		                                                                        std::move(groups), extractor);
 	} else {
 		result.cardinality =
-		    aggregate.groups.empty()
+		    aggregate.groups.empty() || (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())
 		        ? 1
-		        : RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
+		        : estimate_groups();
 	}
 	bool has_unique_groups = false;
 	if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1) {
