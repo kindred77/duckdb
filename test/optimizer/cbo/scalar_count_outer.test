@@ -221,6 +221,19 @@ FROM paired_l l LEFT JOIN paired_r r ON l.k=r.k AND l.j IS NOT DISTINCT FROM r.j
 ----
 5	3
 
+# A real match with a NULL payload can still contribute to the other counts.
+query III
+SELECT count(v), count(r.j) FILTER (WHERE v IS NULL), count(DISTINCT r.k)
+FROM paired_l l LEFT JOIN paired_r r ON l.k>r.k WHERE v IS NULL OR v=7
+----
+6	2	1
+
+query II
+SELECT count(r.j), count(v)
+FROM paired_r r RIGHT JOIN paired_l l ON l.k<>r.k WHERE v=7 OR v IS NULL
+----
+6	6
+
 query III
 SELECT count(sign(v)), count(DISTINCT lower(v::VARCHAR)), count(bit_count(r.j)) FILTER (WHERE v IS NULL)
 FROM paired_r r RIGHT JOIN paired_l l ON r.j=l.j AND r.k=l.k WHERE v IS NULL OR v=7

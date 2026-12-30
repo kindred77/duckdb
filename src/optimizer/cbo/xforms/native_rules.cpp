@@ -777,7 +777,7 @@ ScalarCountColumn(const LogicalOperator &op, optional_ptr<const LogicalCompariso
 	}
 	// Different payloads can independently be NULL. Only a match can contribute on the null-supplying side.
 	for (const auto &key : join->conditions) {
-		if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
+		if (!key.IsComparison() || !JoinSimplification::FiltersNulls(key.GetComparisonType())) {
 			continue;
 		}
 		auto match_key =
@@ -2553,7 +2553,9 @@ struct JoinLayoutCheck {
 				}
 				for (auto &key : join.conditions) {
 					context.budget.CheckInterrupt();
-					if (!key.IsComparison() || key.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
+					if (!key.IsComparison() ||
+					    (scalar ? !JoinSimplification::FiltersNulls(key.GetComparisonType())
+					            : key.GetComparisonType() != ExpressionType::COMPARE_EQUAL) ||
 					    !DomainExpression::DirectColumn(key.GetLHS()) ||
 					    !DomainExpression::DirectColumn(key.GetRHS())) {
 						return false;

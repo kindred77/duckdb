@@ -2706,6 +2706,11 @@ TEST_CASE("CBO prices both join orientations after simplifying filtered outer ag
 			check("small_input", "", predicate, false, true, "a.i=b.i", ",count(b.i) FILTER (WHERE a.i::TINYINT>1)");
 			check("small_input", "", predicate, false, true, "a.i=b.i", ",count(a.i)");
 			check("small_input", "", predicate, true, false, "a.i=b.i AND a.j=b.j");
+			check("small_input", "", predicate, true, false, "a.i<b.i");
+			check("small_input", "", predicate, true, true, "a.i<>b.i", ",count(b.j)");
+			check("small_input", "", predicate, true, false, "a.i=b.i AND a.j<b.j");
+			check("small_input", "", predicate, false, false, "a.i<b.i", ",count(a.j)");
+			check("small_input", "", predicate, false, true, "a.i IS NOT DISTINCT FROM b.i", ",count(b.j)");
 			check("large_input", "", predicate, true, true, "b.j=a.j AND b.i=a.i");
 			check("large_input", "GROUP BY a.i", predicate, false, false, "a.i=b.i AND a.j=b.j");
 			check("large_input", "", "coalesce(b.i, 0)<5", true, true);

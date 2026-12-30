@@ -52,6 +52,8 @@ public:
 
 public:
 	void Optimize(unique_ptr<LogicalOperator> &plan);
+	//! A true comparison requires both operands to be non-NULL.
+	static bool FiltersNulls(ExpressionType comparison_type);
 	//! A non-NULL result requires this column to be non-NULL.
 	static optional_ptr<const BoundColumnRefExpression> GetNullPropagatingColumn(const Expression &expr);
 	//! A formerly null-extended side can now accept predicates from above the join.
@@ -105,7 +107,6 @@ private:
 	bool HandleIsNullExpression(const Expression &expr);
 	bool IsNullFilter(const Expression &expr, ColumnBinding &binding);
 	void InitializeRequiredColumns(LogicalOperator &op);
-	bool FiltersNulls(ExpressionType comparison_type);
 
 	//! Rewrite joins based on the NULL constraints collected from operators above them
 	bool TryConvertLeftToAntiJoin(LogicalComparisonJoin &join);
