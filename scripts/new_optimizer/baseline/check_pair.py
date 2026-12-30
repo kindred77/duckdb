@@ -210,6 +210,31 @@ def conditional_float_joins(*, extra_controls=False):
                 yield f"Q{index}", total + suffix + ";", repeat
                 index += 1
 
+    if not extra_controls:
+        return
+
+    # A nullable SUM argument may require an additional unfiltered count even when the join excludes NULLs.
+    yield "Q98024", "CREATE TABLE measures AS SELECT i, 0::INTEGER g FROM range(256) t(i);", ("AB",)
+    yield "Q98025", (
+        "CREATE TABLE labels AS SELECT i, i%2 j, CASE WHEN i%3<>0 THEN i%2 END z, "
+        "CASE WHEN i%2=0 THEN i END u FROM range(512) t(i);"
+    ), ("AB",)
+    for number, (key, companion) in enumerate(
+        (
+            ("i", "sum(CASE WHEN j=1 THEN j ELSE 0 END)"),
+            ("i", "sum(CASE WHEN j=1 THEN z ELSE 0 END)"),
+            ("u", "sum(CASE WHEN j=1 THEN u ELSE 0 END)"),
+            ("u", "sum(CASE WHEN m.i%3=1 THEN u ELSE 0 END)"),
+            ("i", "count(CASE WHEN j>=0 THEN 1 END) FILTER (WHERE j>=0)"),
+            ("i", "count(CASE WHEN j>=0 AND j<2 THEN 1 END) FILTER (WHERE j>=0)"),
+        ),
+        98026,
+    ):
+        yield f"Q{number}", (
+            f"SELECT g, sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END), {companion} "
+            f"FROM measures m JOIN labels d ON m.i=d.{key} GROUP BY g;"
+        ), repeat
+
 
 def unmatched_float_joins():
     yield "Q99101", "CREATE TABLE l AS SELECT i, (i*79)%3000 k, i%7 j, (i%37)*0.1::DOUBLE v FROM range(3000)t(i);", (
