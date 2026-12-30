@@ -145,6 +145,7 @@ public:
 	//! Bound replicated prefix-range build state independently of the radix partitions.
 	static constexpr idx_t MAX_PREFIX_RANGE_BUILD_MEMORY = 16ULL * 1024ULL * 1024ULL;
 	static idx_t GetMemoryBudget(ClientContext &context);
+	static idx_t GetPrefixRangeBuildLaneCount(const JoinHashTable &ht, idx_t task_count);
 	static void InitializeBloomFilters(ClientContext &context, const PhysicalComparisonJoin &op, JoinHashTable &ht,
 	                                   shared_ptr<BloomFilter> recycled_filter = nullptr);
 	//! Complete optional read preparation before publishing filters and finalizing the hash table.

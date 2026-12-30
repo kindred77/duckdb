@@ -1231,15 +1231,7 @@ private:
 	}
 
 	void InitializePrefixRangeLanes(JoinHashTable &ht, idx_t task_count) {
-		if (!ht.ShouldBuildPrefixRangeFilter() || task_count == 0) {
-			return;
-		}
-		const auto state_size = ht.GetPrefixRangeBuildStateSize();
-		D_ASSERT(state_size > 0);
-		const auto memory_budget = JoinFilterPushdownInfo::GetMemoryBudget(sink.context);
-		const auto build_budget = MinValue(JoinFilterPushdownInfo::MAX_PREFIX_RANGE_BUILD_MEMORY, memory_budget);
-		const auto lanes_within_budget = MaxValue<idx_t>(build_budget / state_size, 1);
-		const auto lane_count = MinValue<idx_t>(task_count, lanes_within_budget);
+		const auto lane_count = JoinFilterPushdownInfo::GetPrefixRangeBuildLaneCount(ht, task_count);
 		prefix_range_lanes.reserve(lane_count);
 		for (idx_t lane_idx = 0; lane_idx < lane_count; lane_idx++) {
 			prefix_range_lanes.push_back(make_uniq<PrefixRangeBuildLane>());

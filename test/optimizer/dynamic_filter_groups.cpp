@@ -441,6 +441,41 @@ TEST_CASE("Runtime filter sizing caps cardinality estimates before multiplicatio
 	}
 }
 
+TEST_CASE("Prefix build lanes share the bitmap budget with Bloom filters on other keys",
+          "[dynamic_filter_groups][mixed_filter_budget]") {
+	FilterGroupTest test(LogicalType::INTEGER);
+	REQUIRE_NO_FAIL(test.con.Query("SET memory_limit='64MiB'"));
+	auto &context = *test.con.context;
+	const auto type = LogicalType::INTEGER;
+	vector<LogicalType> types {type, type};
+	auto &probe = test.plan.Make<PhysicalDummyScan>(types, 2000000);
+	auto &build = test.plan.Make<PhysicalDummyScan>(types, 100000);
+	LogicalComparisonJoin logical(JoinType::SEMI);
+	logical.types = types;
+	vector<JoinCondition> conditions;
+	for (idx_t i = 0; i < types.size(); i++) {
+		conditions.emplace_back(make_uniq<BoundReferenceExpression>(type, i),
+		                        make_uniq<BoundReferenceExpression>(type, i), ExpressionType::COMPARE_EQUAL);
+	}
+	auto &join = test.plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 100000)
+	                 .Cast<PhysicalHashJoin>();
+	auto ht = join.InitializeHashTable(context, 0);
+	const auto budget = JoinFilterPushdownInfo::GetMemoryBudget(context);
+	auto prefix = PrefixRangeFilter::CreatePrefixRangeFilter(type);
+	prefix->Initialize(context, 100000, Value::INTEGER(0), Value::INTEGER(3999960), budget * 4);
+	ht->SetPrefixRangeFilter(0, std::move(prefix));
+	ht->SetBuildPrefixRangeFilter();
+	CHECK(JoinFilterPushdownInfo::GetPrefixRangeBuildLaneCount(*ht, 4) == 2);
+	ht->InitializeBloomFilters({1}, 100000, budget / 2);
+	REQUIRE(ht->GetBloomFilter(1));
+	auto bytes = ht->GetBloomFilter(1)->GetAllocationSize();
+	auto lane = ht->GetPrefixRangeBuildStateSize();
+	REQUIRE(bytes + lane <= budget);
+	REQUIRE(bytes + 2 * lane > budget);
+	CHECK(JoinFilterPushdownInfo::GetPrefixRangeBuildLaneCount(*ht, 4) == 1);
+	CHECK(JoinFilterPushdownInfo::GetPrefixRangeBuildLaneCount(*ht, 0) == 0);
+}
+
 TEST_CASE("Runtime IN row policy follows each target's filter eligibility", "[dynamic_filter_groups]") {
 	const auto strings = GENERATE(false, true);
 	const auto eligible_targets = GENERATE(false, true);

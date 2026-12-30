@@ -51,6 +51,29 @@ idx_t JoinFilterPushdownInfo::GetMemoryBudget(ClientContext &context) {
 	return BloomFilter::GetMaxBitmapBytes(context);
 }
 
+// The first prefix lane becomes the published bitmap. Only the remaining bytes can fund copies.
+static idx_t RemainingFilterBudget(const JoinHashTable &ht, idx_t prefix_bytes) {
+	auto remaining = JoinFilterPushdownInfo::GetMemoryBudget(ht.context);
+	remaining -= MinValue(remaining, prefix_bytes);
+	for (auto &filter : ht.GetBloomFilters()) {
+		if (filter) {
+			remaining -= MinValue(remaining, filter->GetAllocationSize());
+		}
+	}
+	return remaining;
+}
+
+idx_t JoinFilterPushdownInfo::GetPrefixRangeBuildLaneCount(const JoinHashTable &ht, idx_t task_count) {
+	if (!task_count || !ht.ShouldBuildPrefixRangeFilter()) {
+		return 0;
+	}
+	const auto state_size = ht.GetPrefixRangeBuildStateSize();
+	D_ASSERT(state_size > 0);
+	const auto available = RemainingFilterBudget(ht, state_size);
+	const auto build_limit = MAX_PREFIX_RANGE_BUILD_MEMORY - MinValue(MAX_PREFIX_RANGE_BUILD_MEMORY, state_size);
+	return MinValue(task_count, 1 + MinValue(available, build_limit) / state_size);
+}
+
 //! Whether the build side is expected to exceed the memory budget and spill
 static bool JoinIsLikelyExternal(ClientContext &context, const PhysicalComparisonJoin &op) {
 	if (Settings::Get<DebugForceExternalSetting>(context)) {
@@ -987,12 +1010,8 @@ void JoinFilterPushdownInfo::FinalizeRuntimeFilters(Pipeline &pipeline, Event &e
 		if ((force || (num_threads > 128 && shard_count > 32)) && !gstate.deferred_runtime_filters.empty()) {
 			auto copies = make_shared_ptr<HashJoinFilterCopies>(shard_count);
 			vector<bool> considered(ht.GetBloomFilters().size(), false);
-			auto remaining = GetMemoryBudget(context);
-			for (auto &filter : ht.GetBloomFilters()) {
-				if (filter) {
-					remaining -= MinValue(remaining, filter->GetAllocationSize());
-				}
-			}
+			auto remaining =
+			    RemainingFilterBudget(ht, ht.ShouldBuildPrefixRangeFilter() ? ht.GetPrefixRangeBuildStateSize() : 0);
 			for (auto &deferred : gstate.deferred_runtime_filters) {
 				if (deferred.type != DeferredRuntimeFilterType::BLOOM_FILTER || considered[deferred.key_idx]) {
 					continue;
