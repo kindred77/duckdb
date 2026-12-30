@@ -379,6 +379,39 @@ TEST_CASE("CBO does not evaluate unused throwing outputs before exploration", "[
 	}
 }
 
+TEST_CASE("Unused volatile outputs preserve the client random stream", "[cbo][cbo_client][cbo_unused_volatile]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto observed = PlanningObservation::Register(*con.context);
+	auto after = [&](const string &sql, PlanningPath path) {
+		REQUIRE_NO_FAIL(con.Query("SELECT setseed(0.25)"));
+		REQUIRE_NO_FAIL(con.Query(sql));
+		REQUIRE(observed->path == path);
+		auto next = con.Query("SELECT random()");
+		REQUIRE_NO_FAIL(*next);
+		return next->Collection().GetValue(0, 0);
+	};
+	for (const bool disabled : {false, true}) {
+		REQUIRE_NO_FAIL(con.Query(disabled ? "SET disabled_optimizers='unused_columns'" : "RESET disabled_optimizers"));
+		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+		const auto initial = after("SELECT 1", PlanningPath::NATIVE);
+		for (const string expr : {"random()", "sum(random())", "i+random()", "sum(random()) OVER ()"}) {
+			CAPTURE(disabled, expr);
+			const string sql = "SELECT count(*) FROM (SELECT " + expr + " FROM range(13) t(i)) q";
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
+			const auto expected = after(sql, PlanningPath::NATIVE);
+			CHECK((initial == expected) == (!disabled && expr != "sum(random()) OVER ()"));
+			REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
+			for (auto setting : {"SET debug_cbo_budget=0", "RESET debug_cbo_budget"}) {
+				CAPTURE(setting);
+				REQUIRE_NO_FAIL(con.Query(setting));
+				CHECK(after(sql, PlanningPath::CBO) == expected);
+			}
+		}
+	}
+}
+
 TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
           "[cbo][cbo_client][cbo_unused_aggregate_state]") {
 	const auto rows = GENERATE(127, 128);

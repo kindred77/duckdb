@@ -724,12 +724,16 @@ bool AggregateOutputPruner::Prune() {
 	return after < before;
 }
 
-bool RemoveUnusedColumns::HasUnusedThrowingOutput(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan,
-                                                  std::function<void()> checkpoint) {
+bool RemoveUnusedColumns::HasObservableEffects(const Expression &expr) {
+	return expr.CanThrow() || expr.IsVolatile();
+}
+
+bool RemoveUnusedColumns::HasUnusedOutputWithEffects(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan,
+                                                     std::function<void()> checkpoint) {
 	RemoveUnusedColumns analysis(optimizer, std::move(checkpoint));
-	analysis.mode = RemoveUnusedColumnsMode::CHECK_ERRORS;
+	analysis.mode = RemoveUnusedColumnsMode::CHECK_EFFECTS;
 	analysis.VisitOperator(plan);
-	return analysis.unused_throwing_output;
+	return analysis.unused_output_has_effects;
 }
 
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
@@ -739,8 +743,9 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		if (retain || column_references.find(binding) != column_references.end()) {
 			return true;
 		}
-		if (mode == RemoveUnusedColumnsMode::CHECK_ERRORS && !root.unused_throwing_output && expr.CanThrow()) {
-			root.unused_throwing_output = true;
+		if (mode == RemoveUnusedColumnsMode::CHECK_EFFECTS && !root.unused_output_has_effects &&
+		    HasObservableEffects(expr)) {
+			root.unused_output_has_effects = true;
 		}
 		return false;
 	};
