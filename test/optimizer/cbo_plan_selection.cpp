@@ -1476,6 +1476,10 @@ TEST_CASE("CBO shares case conversion across adjacent filter consumers", "[cbo][
 	};
 	const string predicate = "right(lower(s),1) < '9'";
 	check("length(lower(s))", predicate, true);
+	check("length(reverse(reverse(reverse(lower(s)))))", predicate, true);
+	check("concat('a','b',lower(s),'c','d')", predicate, true);
+	check("length(lower(s))", "right(reverse(reverse(reverse(lower(s)))),1) < '9'", true);
+	check("concat('a','b',lower(s),'c',s)", predicate, false);
 	check("sum(length(lower(s)))", predicate, true);
 	check("length(upper(s))", predicate, false);
 	check("sum(length(lower(s))) FILTER (WHERE s IS NOT NULL)", predicate, false);

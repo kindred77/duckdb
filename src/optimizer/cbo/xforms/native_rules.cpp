@@ -2245,13 +2245,14 @@ void NativeCandidatePlan::GenerateCommonExpressionProjection(const MemoBinding &
 // Follow one unconditional input through scalar calls with constant arguments.
 static optional<reference<unique_ptr<Expression>>> FilterConversion(unique_ptr<Expression> &root) {
 	reference<unique_ptr<Expression>> current = root;
-	for (idx_t depth = 0; depth < 4; depth++) {
+	while (true) {
 		auto &expr = *current.get();
 		if (expr.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION || ExpressionBarrier::IsBarrier(expr)) {
 			return nullopt;
 		}
 		auto &function = expr.Cast<BoundFunctionExpression>();
-		if (function.Function().GetStability() == FunctionStability::VOLATILE || function.RequiresOrderedExecution()) {
+		if (function.Function().GetStability() == FunctionStability::VOLATILE ||
+		    function.Function().RequiresOrderedExecution()) {
 			return nullopt;
 		}
 		auto source = GetStringScanSource(expr, 0);
@@ -2259,9 +2260,6 @@ static optional<reference<unique_ptr<Expression>>> FilterConversion(unique_ptr<E
 			return current;
 		}
 		auto &children = function.GetChildrenMutable();
-		if (children.size() > 4) {
-			return nullopt;
-		}
 		bool found = false;
 		for (auto &child : children) {
 			if (child->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
@@ -2277,7 +2275,6 @@ static optional<reference<unique_ptr<Expression>>> FilterConversion(unique_ptr<E
 			return nullopt;
 		}
 	}
-	return nullopt;
 }
 
 static bool ShareFilterConversion(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan) {
