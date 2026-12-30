@@ -32,6 +32,7 @@ SearchSnapshot::SearchSnapshot(ClientContext &context, const Memo &memo, NativeS
                 statistics,
                 sources,
                 force_external,
+                !Optimizer::OptimizerDisabled(context, OptimizerType::CASE_TO_FILTER_AGGREGATE),
                 !Optimizer::OptimizerDisabled(context, OptimizerType::DISTINCT_AGGREGATE_REWRITE),
                 !Optimizer::OptimizerDisabled(context, OptimizerType::GROUPING_SETS),
                 {},
@@ -94,7 +95,9 @@ idx_t SearchSnapshot::GetVersion() const {
 	    (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::SAMPLING_PUSHDOWN))) {
 		throw InternalException("Native sampling pushdown policy changed during planning");
 	}
-	if (metadata.distinct_rewrite_enabled !=
+	if (metadata.case_filter_enabled !=
+	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::CASE_TO_FILTER_AGGREGATE)) ||
+	    metadata.distinct_rewrite_enabled !=
 	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE)) ||
 	    metadata.grouping_sets_enabled !=
 	        (enable_optimizer && !config.IsOptimizerDisabled(OptimizerType::GROUPING_SETS))) {

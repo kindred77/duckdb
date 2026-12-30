@@ -777,8 +777,8 @@ private:
 		}
 	}
 
-	//! The form that the aggregate is rewritten to
-	CaseToFilterKind GetKind(LogicalAggregate &aggr, const ConditionalAggregate &input) {
+	//! These rewrites need no input nullability proof or auxiliary state for nonempty grouping keys.
+	static optional<CaseToFilterKind> GetIndependentKind(const ConditionalAggregate &input) {
 		auto &value = *input.value;
 		if (!input.else_zero) {
 			if (input.FunctionName() == "count" && IsNonNullConstant(value) && !input.aggregate->IsDistinct()) {
@@ -792,6 +792,15 @@ private:
 		    (sum_type == LogicalTypeId::HUGEINT || sum_type == LogicalTypeId::UHUGEINT)) {
 			return CaseToFilterKind::SCALED_COUNT;
 		}
+		return nullopt;
+	}
+
+	CaseToFilterKind GetKind(LogicalAggregate &aggr, const ConditionalAggregate &input) {
+		auto kind = GetIndependentKind(input);
+		if (kind) {
+			return *kind;
+		}
+		auto &value = *input.value;
 		if (IsNotNull(*aggr.children[0], value)) {
 			return CaseToFilterKind::COALESCED_SUM;
 		}
@@ -857,6 +866,25 @@ private:
 	}
 
 public:
+	static bool HasFilteredUpdate(const Expression &original, const BoundAggregateExpression &prepared) {
+		auto &args = prepared.GetChildren();
+		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+			return false;
+		}
+		// Match before statistics can specialize the function, but use the propagated predicate.
+		ConditionalAggregate input;
+		if (!MatchConditionalAggregate(original, input) || !GetIndependentKind(input)) {
+			return false;
+		}
+		auto &checks = args.front()->Cast<BoundCaseExpression>().CaseChecks();
+		if (checks.size() != 1) {
+			return false;
+		}
+		auto &condition = *checks.front().when_expr;
+		return !IsNonNullConstant(condition) ||
+		       !BooleanValue::Get(condition.Cast<BoundConstantExpression>().GetValue());
+	}
+
 	bool changed = false;
 	bool (*defer)(const LogicalAggregate &) = nullptr;
 
@@ -1247,6 +1275,11 @@ void AggregateFunctionRewriter::Optimize(unique_ptr<LogicalOperator> &op, const 
 			state->pass++;
 		}
 	}
+}
+
+bool AggregateFunctionRewriter::HasFilteredCaseUpdate(const Expression &original,
+                                                      const BoundAggregateExpression &prepared) {
+	return CaseToFilterRule::HasFilteredUpdate(original, prepared);
 }
 
 bool AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,

@@ -378,8 +378,9 @@ TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
 	}
 }
 
-static void CheckFloatingGroup(Connection &con, const PlanningObservation &observed, const string &sql,
-                               idx_t max_rows = 1) {
+static void
+CheckFloatingGroup(Connection &con, const PlanningObservation &observed, const string &sql, idx_t max_rows = 1,
+                   std::initializer_list<const char *> budgets = {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
 	CAPTURE(sql);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 	auto native = con.Query(sql);
@@ -387,7 +388,7 @@ static void CheckFloatingGroup(Connection &con, const PlanningObservation &obser
 	REQUIRE(native->Collection().Count() <= max_rows);
 	REQUIRE(observed.path == PlanningPath::NATIVE);
 	REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=true"));
-	for (auto setting : {"RESET debug_cbo_budget", "SET debug_cbo_budget=0"}) {
+	for (auto setting : budgets) {
 		CAPTURE(setting);
 		REQUIRE_NO_FAIL(con.Query(setting));
 		auto result = con.Query(sql);
@@ -397,10 +398,38 @@ static void CheckFloatingGroup(Connection &con, const PlanningObservation &obser
 		REQUIRE(result->Collection().Count() == native->Collection().Count());
 		for (idx_t row = 0; row < native->Collection().Count(); row++) {
 			for (idx_t col = 0; col < native->ColumnCount(); col++) {
-				CHECK(result->Collection().GetValue(col, row) == native->Collection().GetValue(col, row));
+				auto expected = native->Collection().GetValue(col, row);
+				auto actual = result->Collection().GetValue(col, row);
+				REQUIRE(actual.IsNull() == expected.IsNull());
+				if (!expected.IsNull()) {
+					CHECK(actual == expected);
+				}
 			}
 		}
 	}
+}
+
+TEST_CASE("Deferred aggregate filters preserve floating updates when exploration stops",
+          "[cbo][cbo_client][cbo_deferred_updates]") {
+	const auto disabled = GENERATE("", "case_to_filter_aggregate");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string total = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,";
+	const string source = " FROM m JOIN d USING(i) GROUP BY ";
+	for (string other : {"count(CASE WHEN j=1 THEN 1 END)", "sum(CASE WHEN j=1 THEN 1 ELSE 0 END)",
+	                     "count(CASE WHEN j>=0 THEN 1 END)", "count(CASE WHEN j=1 THEN 1 END),count(*)"}) {
+		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, total + other + source + "g" + suffix, 1, {"SET debug_cbo_budget=8"});
+		}
+	}
+	CheckFloatingGroup(con, *observed,
+	                   total + "count(CASE WHEN j=1 THEN 1 END)" + source + "GROUPING SETS ((g),()) ORDER BY g", 2,
+	                   {"SET debug_cbo_budget=8"});
 }
 
 TEST_CASE("Distinct replay cannot change the update order of an independent floating sum",

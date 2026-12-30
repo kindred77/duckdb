@@ -16,6 +16,7 @@ namespace duckdb {
 
 class Optimizer;
 class LogicalAggregate;
+class BoundAggregateExpression;
 
 //! Rewrites aggregate functions. Currently registered rules:
 //! AVG(x) -> SUM(x) / COUNT(x)
@@ -42,6 +43,9 @@ public:
 	//! Defer selected groups when another rewrite needs their original arguments.
 	bool RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false,
 	                         bool (*defer)(const LogicalAggregate &) = nullptr);
+
+	//! Whether the deferred CASE rewrite has only a filtered update for a nonempty grouping key.
+	static bool HasFilteredCaseUpdate(const Expression &original, const BoundAggregateExpression &prepared);
 
 private:
 	Optimizer &optimizer;
