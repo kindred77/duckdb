@@ -268,6 +268,12 @@ TEST_CASE("CBO executes both literal VALUES implementations across repeated scan
 	}
 	REQUIRE(selected);
 	CHECK(bool(selected->input.column_data_block) == folded);
+	CHECK(selected->cost.deferred_admission == (folded || strings));
+	if (!folded && !strings) {
+		REQUIRE(selected->input.projection_memory_bytes);
+		CHECK(*selected->input.projection_memory_bytes == 2 * ValidityMask::ValidityMaskSize(STANDARD_VECTOR_SIZE) +
+		                                                      sizeof(int32_t) + ValidityMask::ValidityMaskSize(1));
+	}
 	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected, provider, budget, *planner.binder);
 	owner.physical_plan = SealAndTranslate(*con.context, std::move(tree));
 	CHECK(owner.physical_plan->Root().type ==

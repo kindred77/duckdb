@@ -4,6 +4,8 @@
 #include "duckdb/execution/operator/projection/physical_tableinout_function.hpp"
 #include "duckdb/optimizer/cbo/operators/family_parameters.hpp"
 #include "duckdb/planner/operator/logical_pivot.hpp"
+#include "duckdb/planner/operator/logical_expression_get.hpp"
+#include "duckdb/optimizer/cbo/operators/native_operator_view.hpp"
 namespace duckdb {
 namespace cbo {
 namespace {
@@ -60,6 +62,12 @@ public:
 		    LogicalOperatorType::LOGICAL_DUMMY_SCAN) {
 			cost.fixed_memory_bytes *= double(
 			    MinValue(inputs.environment.resources.max_threads, inputs.environment.topology.workers_per_host));
+		} else if (inputs.scalar.node_count && inputs.scalar.fixed_literals_only) {
+			// The two chunk payloads are fixed. Allow masks and one constant buffer per column.
+			const auto &values = memo.GetOperatorSnapshot(inputs.expression).GetOperator().Cast<LogicalExpressionGet>();
+			const auto masks = 2 * ValidityMask::ValidityMaskSize() + ValidityMask::ValidityMaskSize(1);
+			cost.projection_memory_bytes = double(values.expr_types.size()) * masks + cost.output.width_bytes;
+			cost.memory_check_deferred = false;
 		}
 		return true;
 	}

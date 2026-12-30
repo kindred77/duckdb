@@ -821,6 +821,9 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 		result.left_key_nodes += entry.side == KeySide::LEFT;
 		result.right_key_nodes += entry.side == KeySide::RIGHT;
 		const auto &expression = entry.expression.get();
+		result.fixed_literals_only = result.fixed_literals_only &&
+		                             expression.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
+		                             TypeIsConstantSize(expression.GetReturnType().InternalType());
 		if (!entry.depth && entry.side != KeySide::NONE && NativeScalarProperties::IsBatchProjection(expression)) {
 			result.left_batch_keys += entry.side == KeySide::LEFT;
 			result.right_batch_keys += entry.side == KeySide::RIGHT;
