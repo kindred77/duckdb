@@ -94,7 +94,7 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownCrossProduct(unique_ptr<Logi
 				D_ASSERT(side == JoinSide::BOTH || side == JoinSide::NONE);
 				// An effectful residual must not become a key evaluated on unmatched input rows.
 				if (InClauseRewriter::HasRewritableInClause(*f->filter) ||
-				    (projection_mode == ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+				    (projection_mode != ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS &&
 				     (ExpressionBarrier::Required(*f->filter) || ExpressionBarrier::Contains(*f->filter)))) {
 					deferred_filters.push_back(std::move(f->filter));
 				} else {

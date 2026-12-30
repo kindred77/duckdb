@@ -25,7 +25,11 @@ class BoundColumnRefExpression;
 
 class FilterPushdown {
 public:
-	enum class ProjectionMode : uint8_t { ALLOW_COMPUTED_EXPRESSIONS, PRESERVE_COMPUTED_EXPRESSIONS };
+	enum class ProjectionMode : uint8_t {
+		ALLOW_COMPUTED_EXPRESSIONS,
+		PRESERVE_COMPUTED_EXPRESSIONS,
+		PRESERVE_EVALUATION
+	};
 	//! Return true to supply sound key constraints instead of traversing this input.
 	using InputFilterCallback =
 	    std::function<bool(LogicalOperator &, const BoundColumnRefExpression &, vector<unique_ptr<Expression>> &)>;

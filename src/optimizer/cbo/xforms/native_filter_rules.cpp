@@ -1254,7 +1254,7 @@ struct RelationFilterGeneration {
 			}
 			profile.Mark(2);
 			context.budget.CheckInterrupt();
-			FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS);
+			FilterPushdown pushdown(context.optimizer, FilterPushdown::ProjectionMode::PRESERVE_EVALUATION);
 
 			// The native rewrite takes ownership. All Memo reads that can pause must finish first.
 			fragment->GetPlan() = pushdown.RewriteWithProperties(

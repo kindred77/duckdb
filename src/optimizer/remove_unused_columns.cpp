@@ -626,9 +626,6 @@ void RemoveUnusedColumns::PruneAggregate(LogicalAggregate &aggr, optional_ptr<Pr
 }
 
 void RemoveUnusedColumns::PruneProjection(LogicalProjection &proj, optional_ptr<PruneProgress> progress) {
-	if (!progress || progress->next == 0) {
-		CheckPushdownExtract(proj);
-	}
 	auto old_expression_count = proj.expressions.size();
 	ClearUnusedExpressions(proj.expressions, proj.table_index, true, progress);
 	RewriteExpressions(proj, old_expression_count);
@@ -674,6 +671,9 @@ void AggregateOutputPruner::PruneNode() {
 		switch (op.type) {
 		case LogicalOperatorType::LOGICAL_PROJECTION:
 			if (!everything_referenced) {
+				if (columns.next == 0) {
+					CheckPushdownExtract(op, true);
+				}
 				PruneProjection(op.Cast<LogicalProjection>(), columns);
 			}
 			break;
@@ -1034,6 +1034,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			return;
 		}
 		if (!everything_referenced) {
+			CheckPushdownExtract(proj);
 			PruneProjection(proj);
 		}
 		// then recurse into the children of this projection
@@ -1447,7 +1448,38 @@ void RemoveUnusedColumns::RewriteExpressions(LogicalProjection &proj, idx_t expr
 	proj.expressions = std::move(expressions);
 }
 
-void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
+// Follow the bindings through the projection/filter chain, including any decompression projections.
+static bool DependsOnGroupKey(ClientContext &context, const LogicalOperator &input, const Expression &expr) {
+	column_binding_set_t bindings;
+	auto collect = [&](const Expression &expression) {
+		ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
+		    expression, [&](const BoundColumnRefExpression &ref) { bindings.insert(ref.Binding()); });
+	};
+	collect(expr);
+	reference<const LogicalOperator> current(input);
+	while (!bindings.empty()) {
+		context.InterruptCheck();
+		auto &op = current.get();
+		if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			auto group = op.Cast<LogicalAggregate>().group_index;
+			return std::any_of(bindings.begin(), bindings.end(),
+			                   [&](const ColumnBinding &binding) { return binding.table_index == group; });
+		}
+		if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+			column_binding_set_t outputs;
+			outputs.swap(bindings);
+			for (auto &binding : outputs) {
+				collect(op.Cast<LogicalProjection>().GetExpression(binding));
+			}
+		} else if (op.type != LogicalOperatorType::LOGICAL_FILTER) {
+			throw InternalException("Unexpected operator in aggregate output chain");
+		}
+		current = *op.children.front();
+	}
+	return false;
+}
+
+void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op, bool preserve_effects) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
 	switch (op.type) {
 	case LogicalOperatorType::LOGICAL_GET: {
@@ -1495,9 +1527,14 @@ void RemoveUnusedColumns::CheckPushdownExtract(LogicalOperator &op) {
 		auto &proj = op.Cast<LogicalProjection>();
 		for (auto proj_idx : ProjectionIndex::GetIndexes(proj.expressions.size())) {
 			auto &expr = *proj.expressions[proj_idx];
-			auto record = column_references.find(ColumnBinding(proj.table_index, proj_idx));
+			const ColumnBinding binding(proj.table_index, proj_idx);
+			auto record = column_references.find(binding);
 			if (record == column_references.end()) {
-				//! Not referenced, skip
+				// A frozen projection may evaluate a required computation moved out of a grouping key.
+				if (preserve_effects && HasObservableEffects(expr) &&
+				    DependsOnGroupKey(context, *proj.children.front(), expr)) {
+					column_references.emplace(binding, ReferencedColumn());
+				}
 				continue;
 			}
 			auto &col = record->second;

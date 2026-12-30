@@ -261,14 +261,25 @@ bool PrepareUnmatchedJoinStatistics(LogicalOperator &plan, SearchBudget &budget)
 	return needs_bounds && left.type == LogicalOperatorType::LOGICAL_GET && left.children.empty();
 }
 
-optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget) {
+optional_ptr<LogicalOperator> InputBelowFilter(LogicalOperator &op, SearchBudget &budget,
+                                               optional_ptr<bool> guarded = nullptr) {
 	if (op.type != LogicalOperatorType::LOGICAL_FILTER || op.children.size() != 1) {
 		return nullptr;
 	}
 	reference<LogicalOperator> child = *op.children.front();
+	auto check = [&](const vector<unique_ptr<Expression>> &expressions) {
+		if (guarded && !*guarded) {
+			*guarded = std::any_of(expressions.begin(), expressions.end(),
+			                       [](const unique_ptr<Expression> &expr) { return expr->CanThrow(); });
+		}
+	};
 	while (child.get().type == LogicalOperatorType::LOGICAL_PROJECTION && child.get().children.size() == 1) {
 		budget.CheckInterrupt();
+		check(child.get().expressions);
 		child = *child.get().children.front();
+	}
+	if (child.get().type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		check(child.get().Cast<LogicalAggregate>().groups);
 	}
 	return child.get();
 }
@@ -530,6 +541,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_regex = false;
 	bool has_domain_dependency = false;
 	bool has_volatile_join_filter = false;
+	bool has_guarded_expression = false;
 	bool has_pullup_input = false;
 	bool has_materialized_cte = false;
 	bool has_recursive_cte = false;
@@ -590,7 +602,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			has_compound_filter |= op.expressions.size() > 1 ||
 			                       op.expressions.front()->GetExpressionType() == ExpressionType::CONJUNCTION_OR;
 		}
-		if (auto input = InputBelowFilter(op, budget)) {
+		if (auto input = InputBelowFilter(op, budget, &has_guarded_expression)) {
 			if (input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				auto &join = input->Cast<LogicalComparisonJoin>();
 				checked_join_filter |= HasCheckedJoinKey(join, budget);
@@ -825,9 +837,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		plan = ranges.Rewrite(std::move(plan));
 		budget.CheckInterrupt();
 	}
-	// Left-side predicates can guard a throwing lateral UNNEST input, even with no exploration budget.
+	// Filters can guard throwing projections, grouping keys and lateral UNNEST inputs even without exploration.
 	// Volatile predicates also need their evaluation domain fixed before Memo reorders filtering joins.
-	if ((!views.empty() || has_volatile_join_filter || has_unnest_filter) &&
+	if ((!views.empty() || has_volatile_join_filter || has_unnest_filter || has_guarded_expression) &&
 	    !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
 		budget.RecordMandatoryWork();
 		FilterPushdown pushdown(optimizer, views.empty() ? FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS

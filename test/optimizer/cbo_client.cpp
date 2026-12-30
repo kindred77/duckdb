@@ -340,6 +340,52 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("CBO preserves evaluation of discarded grouping keys", "[cbo][cbo_client][cbo_group_key_errors]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE keys_to_group AS SELECT i g FROM range(130)t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (auto &mode : vector<pair<string, PlanningPath>> {
+	         {"SET debug_enable_cbo=false", PlanningPath::NATIVE},
+	         {"SET debug_enable_cbo=true; SET debug_cbo_budget=0", PlanningPath::CBO},
+	         {"SET debug_enable_cbo=true; RESET debug_cbo_budget", PlanningPath::CBO}}) {
+		CAPTURE(mode.first);
+		REQUIRE_NO_FAIL(con.Query(mode.first));
+		const string grouped = "SELECT g FROM keys_to_group GROUP BY g, g::TINYINT";
+		for (auto &sql :
+		     vector<string> {grouped, grouped + " HAVING count(*)>1", "SELECT count(*) FROM (" + grouped + ") q"}) {
+			CAPTURE(sql);
+			auto result = con.Query(sql);
+			CHECK(observed->path == mode.second);
+			CHECK(result->HasError());
+			if (result->HasError()) {
+				CHECK(result->GetErrorType() == ExceptionType::CONVERSION);
+			}
+		}
+		for (auto &sql :
+		     vector<string> {grouped + " HAVING g<4", "SELECT g FROM (" + grouped + ") q WHERE g<4",
+		                     "SELECT * FROM (SELECT g,g::TINYINT v FROM keys_to_group) q WHERE g<4",
+		                     "SELECT * FROM (SELECT g,max(g)::TINYINT v FROM keys_to_group GROUP BY g) q WHERE g<4"}) {
+			CAPTURE(sql);
+			auto filtered = con.Query(sql);
+			REQUIRE_NO_FAIL(*filtered);
+			CHECK(observed->path == mode.second);
+			CHECK(filtered->Collection().Count() == 4);
+			REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown'"));
+			auto unfiltered = con.Query(sql);
+			REQUIRE(unfiltered->HasError());
+			CHECK(unfiltered->GetErrorType() == ExceptionType::CONVERSION);
+			CHECK(observed->path == mode.second);
+			REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+		}
+		auto safe =
+		    con.Query("SELECT count(*) FROM (SELECT g FROM keys_to_group GROUP BY g, try_cast(g AS TINYINT)) q");
+		REQUIRE_NO_FAIL(*safe);
+		CHECK(observed->path == mode.second);
+		CHECK(safe->Collection().GetValue(0, 0) == Value::BIGINT(130));
+	}
+}
+
 TEST_CASE("CBO does not evaluate unused throwing outputs before exploration", "[cbo][cbo_client][cbo_unused_errors]") {
 	DuckDB db(nullptr);
 	Connection con(db);

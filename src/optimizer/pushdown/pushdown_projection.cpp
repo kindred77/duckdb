@@ -5,6 +5,7 @@
 #include "duckdb/planner/column_binding_map.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 
@@ -46,7 +47,7 @@ static bool NeedsProjectionSplit(LogicalProjection &proj, const FilterPushdown::
 		    D_ASSERT(colref.Depth() == 0);
 		    auto &proj_expr = proj.GetExpression(colref.Binding());
 		    if ((!filter.has_barrier && proj_expr.CanThrow()) ||
-		        (projection_mode == FilterPushdown::ProjectionMode::PRESERVE_COMPUTED_EXPRESSIONS &&
+		        (projection_mode != FilterPushdown::ProjectionMode::ALLOW_COMPUTED_EXPRESSIONS &&
 		         proj_expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF)) {
 			    needs_split = true;
 		    }
@@ -176,8 +177,18 @@ unique_ptr<LogicalOperator> FilterPushdown::PushdownProjection(unique_ptr<Logica
 	// and add an extra filter operator.
 	vector<unique_ptr<Expression>> remain_expressions;
 	vector<unique_ptr<Expression>> split_expressions;
+	// A filter above an already bound projection must not suppress an observable evaluation.
+	const bool preserve =
+	    !filters.empty() && projection_mode == ProjectionMode::PRESERVE_EVALUATION &&
+	    std::any_of(proj.expressions.begin(), proj.expressions.end(), [](const unique_ptr<Expression> &expr) {
+		    // A materialization cast is proven safe on this input. Filters using its result stay above.
+		    if (CMUtils::CompressesInput(*expr)) {
+			    return ExpressionBarrier::Required(*CMUtils::GetWrappedInput(*expr));
+		    }
+		    return ExpressionBarrier::Required(*expr);
+	    });
 	auto stays_on_top = [&](const Filter &f) {
-		return !CanPushProjectionFilter(proj, f) || ReferencesCompressExpression(proj, *f.filter);
+		return preserve || !CanPushProjectionFilter(proj, f) || ReferencesCompressExpression(proj, *f.filter);
 	};
 	auto splits_off = [&](const Filter &f) {
 		return NeedsProjectionSplit(proj, f, projection_mode);
