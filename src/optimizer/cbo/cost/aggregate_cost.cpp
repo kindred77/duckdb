@@ -190,7 +190,13 @@ struct AggregateEstimator {
 		bool table_started = false;
 	};
 
+	struct ClusterProgress {
+		idx_t run = 0;
+		CostBatchWork batches {};
+	};
+
 	struct AggregateHashProgress {
+		ClusterProgress cluster;
 		double heap_bytes_per_group = 0;
 		double heap_comparisons = 0;
 		idx_t binary_heaps = 0;
@@ -288,26 +294,45 @@ struct AggregateEstimator {
 		}
 	};
 
-	static double ClusterSampleWork(double rows, idx_t width, double offset = 0) {
+	static CostBatchWork ClusterBatches(double rows, idx_t width, double offset = 0) {
 		constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
 		if (width < sample) {
-			return 0;
+			return {};
 		}
 		const auto first = MinValue(rows, double(width) - offset);
 		const auto remaining = rows - first;
-		return sample * ((first >= sample) + std::floor(remaining / width) + (std::fmod(remaining, width) >= sample));
+		const auto tail = std::fmod(remaining, width);
+		const auto full = std::floor(remaining / width);
+		return {(first >= sample ? first : 0) + full * width + (tail >= sample ? tail : 0),
+		        (first >= sample) + full + (tail >= sample)};
 	}
 
-	static void AddClusterPermutationWork(CostInput &cost, const CostRelation &input, idx_t clustered_count,
-	                                      double groups) {
-		// Estimate a permutation write per row when each cursor can keep the key domain hot.
-		if (!BaseAggregateHashTable::CanCluster(clustered_count) || groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
-			return;
+	static CostBatchWork ClusterBatches(const CostRelation &input, NativeCandidateWork &work, ClusterProgress &cursor) {
+		if (!input.pipelines) {
+			return ClusterBatches(input.local_rows, input.batch_rows);
 		}
-		const auto batches = input.Batches();
-		if (batches.rows >= batches.chunks * ClusteredAggr::SAMPLE_SIZE) {
-			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, batches.rows);
+		const auto &runs = input.pipelines->Runs();
+		for (auto &i = cursor.run; i < runs.size(); ++i) {
+			work.Step();
+			const auto &run = runs[i];
+			const auto rows = run.end_rows - (i ? runs[i - 1].end_rows : 0);
+			CostBatchWork batches;
+			if (run.cycle.full_rows) {
+				// Bound eligible chunks within a compressed cycle without expanding its scans.
+				constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
+				batches.chunks = MinValue(run.ChunksThrough(rows), std::floor(rows / sample));
+				batches.rows = MinValue(rows, batches.chunks * STANDARD_VECTOR_SIZE);
+			} else {
+				batches = ClusterBatches(rows, run.batch_rows, run.first_offset);
+			}
+			cursor.batches.rows += batches.rows;
+			cursor.batches.chunks += batches.chunks;
 		}
+		return cursor.batches;
+	}
+
+	static bool PricePermutation(idx_t clustered_count, double groups) {
+		return BaseAggregateHashTable::CanCluster(clustered_count) && groups < ClusteredAggr::MAX_HOTKEYS / 2;
 	}
 
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
@@ -499,9 +524,9 @@ struct AggregateEstimator {
 		auto &distinct_info = cursor.info;
 		const auto skip_regular_sink = CanSkipRegularHashAggregateSink(!aggregate.expressions.empty(),
 		                                                               cursor.has_non_distinct, cursor.has_filters);
-		auto add_group_work = [&](const GroupingSet &set, const CostRelation &input, double groups) {
+		auto add_group_work = [&](const GroupingSet &set, const CostRelation &input, double permutation) {
 			// The regular sink and each DISTINCT replay build their own permutation for the same state layout.
-			AddClusterPermutationWork(cost, input, cursor.clustered_count, set.empty() ? 1 : groups);
+			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, permutation);
 			// The synthetic key for the empty grouping set is constant within each chunk.
 			const auto key_work = set.empty() ? input.Batches().chunks : double(set.size()) * input.local_rows;
 			cost.extra_cpu_work = NativeCandidateAdd(cost.extra_cpu_work, key_work);
@@ -536,6 +561,7 @@ struct AggregateEstimator {
 				                                                       cursor.group_validity);
 			}
 			const auto set_groups = grouping_set_rows.empty() ? cost.groups : grouping_set_rows[set_index].GetDouble();
+			const bool permute = PricePermutation(cursor.clustered_count, set.empty() ? 1 : set_groups);
 			if (!group.regular_done) {
 				if (ungrouped) {
 					const auto state = AggregateStateSpilling::DescribeStateMemory(*group.layout);
@@ -543,12 +569,14 @@ struct AggregateEstimator {
 					cost.can_spill = cost.can_spill && state.kind == AggregateStateMemoryKind::FIXED;
 					cost.can_spill_while_scanning = false;
 				} else {
+					const auto permutation =
+					    !skip_regular_sink && permute ? ClusterBatches(cost.inputs[0], work, cursor.cluster).rows : 0;
 					const auto first_output = cursor.awaiting_first_output && (set.empty() || set_groups > 0);
 					describe(*group.layout, set.empty() ? 1 : set_groups, false, set.empty(), first_output);
 					cursor.state.reset();
 					cursor.awaiting_first_output = cursor.awaiting_first_output && !first_output;
 					if (!skip_regular_sink) {
-						add_group_work(set, cost.inputs[0], set_groups);
+						add_group_work(set, cost.inputs[0], permutation);
 					}
 				}
 				group.regular_done = true;
@@ -617,7 +645,9 @@ struct AggregateEstimator {
 					// Each aggregate replays its input groups after FILTER and deduplication.
 					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, cost.operation);
 					if (!ungrouped) {
-						add_group_work(set, cost.distinct_inputs.back(), set_groups);
+						const auto permutation =
+						    permute ? ClusterBatches(rows, cost.distinct_inputs.back().batch_rows).rows : 0;
+						add_group_work(set, cost.distinct_inputs.back(), permutation);
 					}
 					if (!group.priced.insert(table).second) {
 						continue;
@@ -678,8 +708,7 @@ struct AggregateEstimator {
 	}
 
 	struct PerfectHashProgress {
-		idx_t sample_run = 0;
-		double sample_work = 0;
+		ClusterProgress cluster;
 		idx_t group = 0;
 		bool started = false;
 		idx_t dependency = 0;
@@ -692,26 +721,6 @@ struct AggregateEstimator {
 		idx_t clustered_count = 0;
 		vector<shared_ptr<const BaseStatistics>> statistics;
 	};
-
-	static double ClusterSampleWork(const CostRelation &input, NativeCandidateWork &work, PerfectHashProgress &cursor) {
-		if (!input.pipelines) {
-			return ClusterSampleWork(input.local_rows, input.batch_rows);
-		}
-		const auto &runs = input.pipelines->Runs();
-		for (auto &i = cursor.sample_run; i < runs.size(); ++i) {
-			work.Step();
-			const auto &run = runs[i];
-			const auto rows = run.end_rows - (i ? runs[i - 1].end_rows : 0);
-			if (run.cycle.full_rows) {
-				// Bound samples within a compressed cycle without expanding its scans.
-				constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
-				cursor.sample_work += sample * MinValue(run.ChunksThrough(rows), std::floor(rows / sample));
-			} else {
-				cursor.sample_work += ClusterSampleWork(rows, run.batch_rows, run.first_offset);
-			}
-		}
-		return cursor.sample_work;
-	}
 
 	static void DisableOrderSensitiveClustering(BoundAggregateExpression &bound) {
 		if (!bound.IsDistinct() && !bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback() &&
@@ -1135,10 +1144,12 @@ struct AggregateEstimator {
 			    cost.allocated_groups >= ClusteredAggr::MAX_HOTKEYS / 2) {
 				// Larger domains need consecutive runs to amortize the permutation.
 				cursor.max_sample_runs = ClusteredAggr::SAMPLE_SIZE / ClusteredAggr::RUNLENGTH_THRESHOLD;
-				cost.extra_cpu_work =
-				    NativeCandidateAdd(cost.extra_cpu_work, ClusterSampleWork(cost.inputs[0], work, *cursor.perfect));
-			} else {
-				AddClusterPermutationWork(cost, cost.inputs[0], clustered, cost.allocated_groups);
+				cost.extra_cpu_work = NativeCandidateAdd(
+				    cost.extra_cpu_work,
+				    ClusterBatches(cost.inputs[0], work, cursor.perfect->cluster).chunks * ClusteredAggr::SAMPLE_SIZE);
+			} else if (PricePermutation(clustered, cost.allocated_groups)) {
+				cost.extra_cpu_work = NativeCandidateAdd(
+				    cost.extra_cpu_work, ClusterBatches(cost.inputs[0], work, cursor.perfect->cluster).rows);
 			}
 		}
 		cost.aggregate_state_work = CostAggregateStateWork();

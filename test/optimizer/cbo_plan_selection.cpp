@@ -10882,6 +10882,7 @@ TEST_CASE("CBO aggregate FILTER costs separate full input from state updates and
 }
 
 TEST_CASE("CBO perfect hash prices only batches large enough to sample", "[cbo][cbo_plan_selection][cbo_sample_work]") {
+	const auto small = GENERATE(false, true);
 	struct SampleCase {
 		idx_t first;
 		idx_t second;
@@ -10901,8 +10902,8 @@ TEST_CASE("CBO perfect hash prices only batches large enough to sample", "[cbo][
 		Connection con(db);
 		REQUIRE_NO_FAIL(con.Query("SET threads=1; SET perfect_ht_threshold=32"));
 		auto create = [&](const string &name, idx_t count) {
-			REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + name + " AS SELECT (i%32)::TINYINT k FROM range(" +
-			                          to_string(count) + ") t(i)"));
+			REQUIRE_NO_FAIL(con.Query("CREATE TABLE " + name + " AS SELECT (i%" + to_string(small ? 3 : 32) +
+			                          ")::TINYINT k FROM range(" + to_string(count) + ") t(i)"));
 		};
 		create("samples", test.first);
 		string source = "samples";
@@ -10957,7 +10958,10 @@ TEST_CASE("CBO perfect hash prices only batches large enough to sample", "[cbo][
 			work[enabled] = input.extra_cpu_work;
 			con.Commit();
 		}
-		CHECK(work[1] - work[0] == Approx(128 * test.samples));
+		const auto expected = small && test.first >= STANDARD_VECTOR_SIZE
+		                          ? STANDARD_VECTOR_SIZE + (test.samples - 1) * 128
+		                          : 128 * test.samples;
+		CHECK(work[1] - work[0] == Approx(expected));
 	}
 }
 
