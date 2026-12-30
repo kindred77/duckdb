@@ -71,6 +71,9 @@ def float_joins(args, root, composite=False):
             "select i%13 a, i%13 k, i%3 g from range(53) t(i)",
             sources[2],
         )
+    else:
+        # Removing one matching row exposes rounding differences hidden by the original multiplicities.
+        sources += ("select i%11 as b from range(1,71) t(i)",)
     for i, sql in enumerate(sources):
         file = f"{'composite' if composite else 'input'}{i}.parquet"
         setup.append(f"COPY ({sql}) TO '{file}' (FORMAT PARQUET);")
@@ -99,6 +102,8 @@ def float_joins(args, root, composite=False):
             having = f" having sum(v){op}421.7999999999999::double" if op else ""
             yield f"Q{index}", total + having + " order by g;", repeat
         return
+    fewer_matches = [*parquet[:2], parquet[3]]
+    parquet = parquet[:3]
     seed = ranges(*sizes[0])
     cases = {f"Q{i}": sql for i, sql in enumerate(variants, 90001)}
     cases.update(
@@ -110,6 +115,8 @@ def float_joins(args, root, composite=False):
             "Q91005": query(ranges(*sizes[0], "(i%37)*0.1::decimal(2,1)")),
             "Q91006": query(parquet, boundary=382.9),
             "Q91007": query(seed, boundary=382.9),
+            "Q91008": query(fewer_matches),
+            "Q91009": query(fewer_matches, boundary=418.5),
             "Q93001": query(
                 ranges(
                     *sizes[0],
