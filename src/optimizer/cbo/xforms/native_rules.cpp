@@ -3018,9 +3018,6 @@ vector<RuleId> RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	                                                    {MemoPattern::CreateJoinRegionPattern(true)});
 	layout.pattern.input_origin = MemoPattern::InputOrigin::ORIGINAL;
 	layout.original_input_predicate = [](const Memo &memo, GroupExpressionId expression) {
-		if (memo.GetExpressionOrigin(expression)) {
-			return false;
-		}
 		auto input = memo.TryGetOriginalRepresentativeExpressionId(memo.GetChildGroups(expression).front());
 		if (!input.IsValid()) {
 			return false;

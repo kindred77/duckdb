@@ -232,6 +232,20 @@ TEST_CASE("CBO binding patterns distinguish original inputs from reusable bounda
 		}
 		return matches;
 	};
+	auto other = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
+	other->children.push_back(layout ? boundary(2) : project(4));
+	other->children.push_back(RuleScan(5, copies));
+	other->ResolveOperatorTypes();
+	unique_ptr<LogicalOperator> derived = layout ? aggregate(12, std::move(other)) : std::move(other);
+	if (!layout) {
+		derived->Cast<LogicalComparisonJoin>().conditions.emplace_back(
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(1)),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(1)), ExpressionType::COMPARE_EQUAL);
+	}
+	add(head, std::move(derived));
+	auto generated = memo.GetLogicalGroupExpressions(root).back();
+	REQUIRE(memo.GetExpressionOrigin(generated));
+	CHECK(count(layout ? "grouped_join_layout" : "lift_left_projection", generated) == 0);
 	if (layout) {
 		CHECK(count("native_join_graph_alternatives", left) == 2);
 		CHECK(count("grouped_join_layout", head) == 1);

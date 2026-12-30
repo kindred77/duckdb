@@ -1138,6 +1138,10 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 }
 
 bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	// Both restricted patterns start at an original root. Only descendants may reuse a generated scan.
+	if (input_origin != InputOrigin::ANY && memo.GetExpressionOrigin(expression)) {
+		return false;
+	}
 	// An auxiliary scan is covered only by its complete certified root. Bind that group as a unit.
 	if (!group_leaf && memo.GetAuxiliarySource(expression).IsValid()) {
 		return false;

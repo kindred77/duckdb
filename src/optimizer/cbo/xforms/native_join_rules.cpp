@@ -848,9 +848,6 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 		rule.option = OptimizerType::PROJECTION_PLACEMENT;
 		rule.pattern.input_origin = MemoPattern::InputOrigin::ORIGINAL_OR_SCAN;
 		rule.dependency = NativeRuleDependency::BINDING_STATISTICS;
-		rule.compatible = [](optional<cbo::TransformId> origin) {
-			return !origin;
-		};
 		rule.root_predicate = [](const LogicalOperator &op) {
 			if (op.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				return op.Cast<LogicalComparisonJoin>().join_type == JoinType::INNER;
