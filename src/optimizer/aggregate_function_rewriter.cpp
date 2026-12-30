@@ -558,8 +558,11 @@ struct CaseToFilterRewrite : public AnalyzedAggregateRewrite {
 	//! returns a row for an empty input
 	optional_idx row_count;
 
-	bool HasProjection() const override {
+	static bool HasProjection(CaseToFilterKind kind) {
 		return kind != CaseToFilterKind::FILTERED_AGGREGATE && kind != CaseToFilterKind::FILTERED_COUNT_STAR;
+	}
+	bool HasProjection() const override {
+		return HasProjection(kind);
 	}
 
 	unique_ptr<Expression> CreateProjectionExpression(Optimizer &optimizer, unique_ptr<Expression> aggregate_ref,
@@ -922,11 +925,17 @@ public:
 			return true;
 		}
 		// Record the input decision before key substitution or aggregate splitting changes the available evidence.
+		const bool direct_empty =
+		    aggr.grouping_sets.size() > 1 &&
+		    (!before_grouping_sets || !GroupingSetsOptimizer::CanExpandGroupingSets(aggr.grouping_sets.size())) &&
+		    HasEmptyGroupingSet(aggr);
 		for (auto &expr : aggr.expressions) {
 			ConditionalAggregate input;
 			if (MatchConditionalAggregate(*expr, input)) {
-				expr->Cast<BoundAggregateExpression>().SetDeferredCaseNeedsRowCount(GetKind(aggr, input) ==
-				                                                                    CaseToFilterKind::NULLABLE_SUM);
+				const auto kind = GetKind(aggr, input);
+				expr->Cast<BoundAggregateExpression>().SetDeferredCaseNeedsRowCount(
+				    kind == CaseToFilterKind::NULLABLE_SUM ||
+				    (direct_empty && CaseToFilterRewrite::HasProjection(kind)));
 			}
 		}
 		return false;

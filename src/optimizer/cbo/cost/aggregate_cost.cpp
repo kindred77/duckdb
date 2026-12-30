@@ -985,7 +985,7 @@ struct AggregateEstimator {
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
 		idx_t filtered_clustered = 0;
-		optional<bool> independent_domains;
+		optional<bool> separate_updates;
 		vector<idx_t> removed_conjunctions;
 		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
@@ -1006,25 +1006,39 @@ struct AggregateEstimator {
 		double group_state_bytes = 0;
 	};
 
-	bool IndependentGroupingDomains(const LogicalAggregate &aggregate) const {
-		const auto &sets = aggregate.grouping_sets;
-		if (sets.size() <= 1) {
-			return sets.empty() || sets.front().size() == aggregate.groups.size();
-		}
-		return metadata.grouping_sets_enabled &&
-		       GroupingSetsOptimizer::Classify(aggregate) == GroupingSetsOptimizer::Rewrite::EXPAND;
-	}
-
-	bool SeparateUpdates(const AggregateCostProgress &cursor) const {
+	bool SeparateUpdates(const LogicalAggregate &aggregate, AggregateCostProgress &cursor,
+	                     NativeCandidateWork &work) const {
 		auto clustered = cursor.regular_clustered + cursor.distinct_clustered;
-		// DISTINCT replay and filtered updates do not participate in the ordinary sink.
+		if (!cursor.order_dependent || !BaseAggregateHashTable::CanCluster(clustered)) {
+			return false;
+		}
+		const auto &sets = aggregate.grouping_sets;
+		using Rewrite = GroupingSetsOptimizer::Rewrite;
+		const auto rewrite = sets.size() > 1 && metadata.grouping_sets_enabled
+		                         ? GroupingSetsOptimizer::Classify(aggregate)
+		                         : Rewrite::NONE;
+		if (rewrite == Rewrite::CASCADE) {
+			return false;
+		}
+		// Statistics can remove an all-true conjunction. A projected operand remains a column,
+		// so the conjunction cannot fold away as it would before common expression extraction.
+		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
+		    BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
+			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+			    aggregate, cursor.removed_conjunctions, cursor.sharing_inputs,
+			    [&]() { work.budget.RecordMandatoryWork(); });
+			cursor.removed_conjunctions.clear();
+			cursor.sharing_inputs.clear();
+		}
+
 		clustered -= cursor.filtered_clustered;
-		if (metadata.distinct_rewrite_enabled) {
+		const bool independent = sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size()) ||
+		                         rewrite == Rewrite::EXPAND;
+		if (independent && metadata.distinct_rewrite_enabled) {
 			clustered -= cursor.distinct_clustered;
 		}
 		return !BaseAggregateHashTable::CanCluster(clustered);
 	}
-
 	shared_ptr<const NativeAggregateRecipe>
 	PrepareAggregateCost(GroupExpressionId expression, CostOperation implementation,
 	                     const SearchEnvironment &environment, optional_ptr<const CostContext> selected_input,
@@ -1081,22 +1095,9 @@ struct AggregateEstimator {
 			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
-		if (!cursor.independent_domains) {
-			cursor.independent_domains =
-			    grouped_hash && cursor.order_dependent &&
-			    BaseAggregateHashTable::CanCluster(cursor.regular_clustered + cursor.distinct_clustered) &&
-			    IndependentGroupingDomains(snapshot.GetOperator().Cast<LogicalAggregate>());
-		}
-		const bool independent = *cursor.independent_domains;
-		// Statistics can remove an all-true conjunction. A projected operand remains a column,
-		// so the conjunction cannot fold away as it would before common expression extraction.
-		if (independent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
-		    BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
-			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
-			    snapshot.GetOperator(), cursor.removed_conjunctions, cursor.sharing_inputs,
-			    [&]() { work.budget.RecordMandatoryWork(); });
-			cursor.removed_conjunctions.clear();
-			cursor.sharing_inputs.clear();
+		if (!cursor.separate_updates) {
+			cursor.separate_updates =
+			    grouped_hash && SeparateUpdates(snapshot.GetOperator().Cast<LogicalAggregate>(), cursor, work);
 		}
 		cursor.scalar.Run(
 		    aggregate, [&]() { work.Step(); }, nullptr);
@@ -1120,7 +1121,7 @@ struct AggregateEstimator {
 			cost.extra_cpu_work = NativeCandidateAdd(
 			    cost.extra_cpu_work, double(cursor.projection.string_keys * extra_words) * (input_rows + hits));
 		}
-		const bool separate_updates = independent && SeparateUpdates(cursor);
+		const bool separate_updates = *cursor.separate_updates;
 		if (perfect) {
 			if (!cursor.perfect) {
 				cursor.perfect = make_uniq<PerfectHashProgress>();

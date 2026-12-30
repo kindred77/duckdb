@@ -545,6 +545,13 @@ TEST_CASE("An empty grouping set cannot add a clustered update to independent gr
 			    total + scaled + extra + source + filter + " GROUP BY GROUPING SETS ((g),(j),()) ORDER BY ALL", 4);
 		}
 	}
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='grouping_sets'"));
+	for (const auto &other : vector<string> {"count(CASE WHEN j=1 THEN 1 END)", scaled}) {
+		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, total + other + source + " GROUP BY ROLLUP(g)" + suffix + " ORDER BY g",
+			                   2, {"SET debug_cbo_budget=8"});
+		}
+	}
 }
 
 TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
