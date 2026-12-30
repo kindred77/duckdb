@@ -49,57 +49,51 @@ AggregateRewriteHelper::CopyAndRebind(const Expression &expr,
 	return result;
 }
 
-static void StageVolatileExpression(unique_ptr<Expression> &expr, TableIndex projection_index,
-                                    vector<unique_ptr<Expression>> &projection_expressions) {
-	if (!expr || !expr->IsVolatile()) {
-		return;
-	}
-	auto return_type = expr->GetReturnType();
-	const auto column_index = projection_expressions.size();
-	projection_expressions.push_back(std::move(expr));
-	expr = make_uniq<BoundColumnRefExpression>(return_type,
-	                                           ColumnBinding(projection_index, ProjectionIndex(column_index)));
-}
-
-void AggregateRewriteHelper::StageVolatileAggregateInputs(Optimizer &optimizer, LogicalAggregate &aggr,
-                                                          unique_ptr<LogicalOperator> &child) {
-	// Branching rewrites must not multiply the evaluation of volatile aggregate inputs.
-	bool has_volatile_input = false;
-	for (auto &group : aggr.groups) {
-		has_volatile_input |= group->IsVolatile();
-	}
-	for (auto &expr : aggr.expressions) {
-		has_volatile_input |= expr->IsVolatile();
-	}
-	if (!has_volatile_input) {
-		return;
-	}
-
-	auto child_bindings = child->GetColumnBindings();
-	auto projection_index = optimizer.binder.GenerateTableIndex();
-	auto projection = LogicalProjection::CreateIdentity(projection_index, std::move(child));
-
-	column_binding_map_t<ColumnBinding> projection_replacements;
-	for (idx_t col_idx = 0; col_idx < child_bindings.size(); col_idx++) {
-		projection_replacements[child_bindings[col_idx]] = ColumnBinding(projection_index, ProjectionIndex(col_idx));
-	}
+bool AggregateRewriteHelper::StageVolatileAggregateInputs(Optimizer &optimizer, LogicalAggregate &aggr) {
+	// Share volatile inputs across branches in aggregate evaluation order.
+	unique_ptr<LogicalProjection> projection;
+	auto stage = [&](unique_ptr<Expression> &expr) {
+		if (!expr || !expr->IsVolatile()) {
+			return;
+		}
+		if (!projection) {
+			if (aggr.children.size() != 1) {
+				throw InternalException("Aggregate input preparation requires one child");
+			}
+			projection =
+			    LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(aggr.children[0]));
+		}
+		const ColumnBinding binding(projection->table_index, ProjectionIndex(projection->expressions.size()));
+		auto reference = make_uniq<BoundColumnRefExpression>(expr->GetReturnType(), binding);
+		projection->expressions.push_back(std::move(expr));
+		expr = std::move(reference);
+	};
 
 	for (auto &group : aggr.groups) {
-		StageVolatileExpression(group, projection_index, projection->expressions);
+		stage(group);
 	}
 	for (auto &expr : aggr.expressions) {
 		auto &aggregate = expr->Cast<BoundAggregateExpression>();
-		for (auto &child_expr : aggregate.GetChildrenMutable()) {
-			StageVolatileExpression(child_expr, projection_index, projection->expressions);
+		for (auto &child : aggregate.GetChildrenMutable()) {
+			stage(child);
 		}
 		if (aggregate.GetOrderBys()) {
-			for (auto &order : aggregate.GetOrderBys()->orders) {
-				StageVolatileExpression(order.expression, projection_index, projection->expressions);
+			for (auto &order : aggregate.GetOrderBysMutable()->orders) {
+				stage(order.expression);
 			}
 		}
-		StageVolatileExpression(aggregate.GetFilterMutable(), projection_index, projection->expressions);
+		stage(aggregate.GetFilterMutable());
+	}
+	if (!projection) {
+		return false;
 	}
 
+	auto child_bindings = projection->children[0]->GetColumnBindings();
+	column_binding_map_t<ColumnBinding> projection_replacements;
+	for (idx_t col_idx = 0; col_idx < child_bindings.size(); col_idx++) {
+		projection_replacements[child_bindings[col_idx]] =
+		    ColumnBinding(projection->table_index, ProjectionIndex(col_idx));
+	}
 	for (auto &group : aggr.groups) {
 		RebindExpression(group, projection_replacements);
 	}
@@ -107,7 +101,8 @@ void AggregateRewriteHelper::StageVolatileAggregateInputs(Optimizer &optimizer, 
 		RebindExpression(expr, projection_replacements);
 	}
 
-	child = std::move(projection);
+	aggr.children[0] = std::move(projection);
+	return true;
 }
 
 unique_ptr<LogicalOperator> AggregateRewriteHelper::CreateCTERef(Optimizer &optimizer, TableIndex cte_index,

@@ -151,7 +151,7 @@ bool GroupingSetsOptimizer::TryExpandGroupingSets(unique_ptr<LogicalOperator> &o
 	const idx_t group_count = aggr.groups.size();
 	const idx_t aggregate_count = aggr.expressions.size();
 
-	AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
+	AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr);
 
 	op->children[0]->ResolveOperatorTypes();
 	auto input_types = op->children[0]->types;

@@ -295,3 +295,25 @@ SELECT k, sum(v) FILTER (WHERE k>=0), sum(v) FROM filter_bounds GROUP BY k ORDER
 0	1	1
 1	2	2
 NULL	NULL	3
+
+# One shared sequence exposes changes in the order or number of evaluations across branches.
+statement ok
+CREATE SEQUENCE aggregate_input_order;
+
+query ITI
+SELECT i%2 AS k,
+       list(nextval('aggregate_input_order') ORDER BY -nextval('aggregate_input_order'))
+           FILTER (WHERE nextval('aggregate_input_order')%3=0),
+       sum(nextval('aggregate_input_order'))
+FROM range(5) t(i)
+GROUP BY GROUPING SETS ((i%2), ())
+ORDER BY k NULLS LAST;
+----
+0	[5]	54
+1	[2]	36
+NULL	[5, 2]	90
+
+query I
+SELECT nextval('aggregate_input_order');
+----
+21

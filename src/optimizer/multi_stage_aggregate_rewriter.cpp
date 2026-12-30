@@ -794,7 +794,7 @@ bool MultiStageAggregateRewriter::TryRewrite(unique_ptr<LogicalOperator> &op, op
 	}
 
 	if (!state.filters) {
-		AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr, op->children[0]);
+		AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggr);
 		state.filters.emplace(optimizer, aggr);
 	}
 	auto &filter_extractor = *state.filters;

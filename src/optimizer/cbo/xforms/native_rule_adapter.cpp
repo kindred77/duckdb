@@ -410,21 +410,7 @@ void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBu
 		}
 		if (prepare_aggregates && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			auto &aggregate = op.Cast<LogicalAggregate>();
-			bool volatile_inputs = false;
-			for (auto &group : aggregate.groups) {
-				volatile_inputs |= group->IsVolatile();
-			}
-			for (auto &expr : aggregate.expressions) {
-				ExpressionIterator::EnumerateChildren(
-				    *expr, [&](const Expression &child) { volatile_inputs |= child.IsVolatile(); });
-			}
-			if (volatile_inputs) {
-				if (op.children.size() != 1) {
-					throw InternalException("Native aggregate input preparation requires one child");
-				}
-				AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggregate, op.children[0]);
-				changed = true;
-			}
+			changed |= AggregateRewriteHelper::StageVolatileAggregateInputs(optimizer, aggregate);
 		} else if (prepare_values && op.type == LogicalOperatorType::LOGICAL_EXPRESSION_GET) {
 			auto &values = op.Cast<LogicalExpressionGet>();
 			if (values.children.size() == 1 && values.children[0]->type != LogicalOperatorType::LOGICAL_DUMMY_SCAN &&
