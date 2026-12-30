@@ -1387,6 +1387,10 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	if (!JoinFilterPushdownUtil::CanBuildProbeFilter(Count(), estimated_probe_count)) {
 		return;
 	}
+	const auto bitmap_bytes = JoinFilterPushdownInfo::GetMemoryBudget(context);
+	if (bitmap_bytes < sizeof(uint64_t)) {
+		return;
+	}
 	const auto &condition = conditions[0];
 	uhugeint_t span;
 	static constexpr idx_t MAX_PROBE_PRF_SPAN = 1ULL << 26;
@@ -1397,13 +1401,14 @@ void JoinHashTable::InitializeProbeFilter(idx_t estimated_probe_count, const Val
 	    PrefixRangeFilter::SupportedType(condition.GetRHS().GetReturnType()) &&
 	    PrefixRangeFilter::TryComputeSpan(min, max, span) && span < MAX_PROBE_PRF_SPAN) {
 		auto filter = PrefixRangeFilter::CreatePrefixRangeFilter(condition.GetRHS().GetReturnType());
-		filter->Initialize(context, Count(), min, max, MAX_PROBE_PRF_BITS);
+		const auto budget_bits = (bitmap_bytes / sizeof(uint64_t)) * 64;
+		filter->Initialize(context, Count(), min, max, MinValue(MAX_PROBE_PRF_BITS, budget_bits));
 		SetPrefixRangeFilter(0, std::move(filter));
 		should_build_prefix_range_filter = true;
 		probe_filter_type = ProbeFilterType::PRF;
 	} else {
 		probe_bloom_filter = make_uniq<BloomFilter>();
-		probe_bloom_filter->Initialize(context, Count(), JoinFilterPushdownInfo::GetMemoryBudget(context));
+		probe_bloom_filter->Initialize(context, Count(), bitmap_bytes);
 		probe_filter_type = ProbeFilterType::BF;
 	}
 }

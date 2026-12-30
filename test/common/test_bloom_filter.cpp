@@ -1,6 +1,11 @@
 #include "catch.hpp"
 #include "duckdb/common/types/hash.hpp"
 #include "duckdb/common/types/vector.hpp"
+#include "duckdb/execution/join_hashtable.hpp"
+#include "duckdb/execution/operator/join/physical_hash_join.hpp"
+#include "duckdb/execution/operator/scan/physical_dummy_scan.hpp"
+#include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/main/database.hpp"
 #include "duckdb/planner/filter/table_filter_functions.hpp"
 #include "test_helpers.hpp"
@@ -126,4 +131,34 @@ TEST_CASE("Bloom vector lookup respects counts and selected source rows", "[bloo
 			}
 		}
 	}
+}
+
+TEST_CASE("Join-local prefix filters fit complete bitmap words into their memory share", "[probe_filter_memory]") {
+	const bool fits = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='" + to_string(fits ? 8388608 : 8388607) + "B'"));
+	PhysicalPlan plan(Allocator::Get(*con.context));
+	PhysicalDummyScan op(plan, {LogicalType::BIGINT}, 1024);
+	vector<JoinCondition> conditions;
+	conditions.emplace_back(make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0),
+	                        make_uniq<BoundReferenceExpression>(LogicalType::BIGINT, 0), ExpressionType::COMPARE_EQUAL);
+	const vector<idx_t> outputs;
+	JoinHashTable table(*con.context, op, conditions, {}, JoinType::LEFT, 0, outputs, nullptr);
+	auto layout = make_shared_ptr<TupleDataLayout>();
+	layout->Initialize({LogicalType::BIGINT, LogicalType::HASH}, TupleDataValidityType::CAN_HAVE_NULL_VALUES);
+	table.FinishInitWithLayout(layout);
+	auto rows = con.Query("SELECT i*1025 k, hash(i*1025) FROM range(1024) t(i)");
+	REQUIRE_NO_FAIL(*rows);
+	while (auto chunk = rows->Fetch()) {
+		table.GetDataCollection().Append(*chunk);
+	}
+	REQUIRE(table.Count() == 1024);
+	const auto lo = Value::BIGINT(0);
+	const auto hi = Value::BIGINT(1048575);
+	table.InitializeProbeFilter(8192, lo, hi);
+	REQUIRE(table.ShouldBuildPrefixRangeFilter());
+	auto expected = PrefixRangeFilter::CreatePrefixRangeFilter(LogicalType::BIGINT);
+	expected->Initialize(*con.context, table.Count(), lo, hi, fits ? 1048576 : 524288);
+	CHECK(table.GetPrefixRangeBuildStateSize() == expected->GetBuildStateSize());
 }
