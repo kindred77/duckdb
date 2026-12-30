@@ -120,19 +120,28 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	vector<CardinalityValue> set_rows;
 	CardinalityValue grouping_sets_cardinality(0);
 	column_binding_set_t set_keys;
-	bool all_columns = true;
+	column_binding_map_t<idx_t> positions;
+	vector<idx_t> groups;
+	bool columns_and_constants = true;
 	bool all_constant = true;
 	auto estimate_groups = [&]() {
 		// A nonempty set of constant keys produces one group only if there are input rows.
 		if (all_constant) {
 			return MinValue(CardinalityValue(1), child_stats.cardinality);
 		}
+		if (columns_and_constants && !groups.empty()) {
+			DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
+			return RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
+			                                                          std::move(groups), extractor);
+		}
 		return RelationStatisticsHelper::EstimateDistinctCardinality(cardinality_counts, child_stats.cardinality);
 	};
 	auto add_group = [&](const Expression &group) {
 		if (group.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
-			all_columns = false;
-			all_constant = all_constant && group.IsFoldable();
+			if (!group.IsFoldable()) {
+				columns_and_constants = false;
+				all_constant = false;
+			}
 			return true;
 		}
 		all_constant = false;
@@ -144,6 +153,14 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 		auto column = child_columns.Find(binding);
 		if (!column) {
 			return false;
+		}
+		if (columns_and_constants && aggregate.children.size() == 1) {
+			if (positions.empty()) {
+				for (idx_t index = 0; index < child_stats.columns.size(); index++) {
+					positions.emplace(child_stats.columns[index].binding, index);
+				}
+			}
+			groups.push_back(positions.at(binding));
 		}
 		auto count = column->current_domain;
 		if (count.distinct_count.IsZero()) {
@@ -162,6 +179,8 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	}
 	for (auto &grouping_set : aggregate.grouping_sets) {
 		cardinality_counts.clear();
+		groups.clear();
+		columns_and_constants = true;
 		set_keys.clear();
 		all_constant = true;
 		for (auto group_idx : grouping_set) {
@@ -204,18 +223,6 @@ static optional<RelationStats> ExtractAggregationStatsInternal(LogicalAggregate 
 	    (aggregate.grouping_sets.size() == 1 && aggregate.grouping_sets[0].size() == aggregate.groups.size());
 	if (has_multiple_grouping_sets) {
 		result.cardinality = grouping_sets_cardinality;
-	} else if (preserves_group_evidence && !aggregate.groups.empty() && aggregate.children.size() == 1 && all_columns) {
-		column_binding_map_t<idx_t> positions;
-		for (idx_t index = 0; index < child_stats.columns.size(); index++) {
-			positions.emplace(child_stats.columns[index].binding, index);
-		}
-		vector<idx_t> groups;
-		for (auto &group : aggregate.groups) {
-			groups.push_back(positions.at(group->Cast<BoundColumnRefExpression>().Binding()));
-		}
-		DeduplicateGroupingAliases(*aggregate.children[0], child_stats, groups, properties);
-		result.cardinality = RelationStatisticsHelper::EstimateGroupCardinality(*aggregate.children[0], child_stats,
-		                                                                        std::move(groups), extractor);
 	} else {
 		result.cardinality =
 		    aggregate.groups.empty() || (!aggregate.grouping_sets.empty() && aggregate.grouping_sets.front().empty())

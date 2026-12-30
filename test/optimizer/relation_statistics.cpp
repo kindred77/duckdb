@@ -5014,3 +5014,34 @@ TEST_CASE("Boolean grouping expressions have a finite domain without propagated 
 	CHECK(estimate(200000) == 13);
 	CHECK(estimate(0) == 1);
 }
+
+TEST_CASE("Grouping sets retain alias evidence across constant keys", "[optimizer][relation_statistics][set_alias]") {
+	DuckDB db;
+	Connection connection(db);
+	REQUIRE_NO_FAIL(connection.Query("CREATE TABLE set_domains(k INTEGER, v INTEGER)"));
+	connection.BeginTransaction();
+	auto plan = PlanStatisticsQuery(connection, "SELECT a,b,c,count(*) FROM "
+	                                            "(SELECT k a,k b,v c FROM set_domains) GROUP BY a,b,c");
+	auto &aggregate = plan->children[0]->Cast<LogicalAggregate>();
+	auto bindings = aggregate.children[0]->GetColumnBindings();
+	REQUIRE(bindings.size() == 3);
+	auto input = CreateStats(bindings, {10, 10, 10}, 1000);
+	auto estimate = [&]() {
+		auto stats = RelationStatisticsHelper::ExtractAggregationStats(aggregate, input, *connection.context);
+		REQUIRE(stats);
+		return stats->cardinality.GetDouble();
+	};
+	auto independent = estimate();
+	REQUIRE(independent > 10);
+	aggregate.groups.pop_back();
+	aggregate.grouping_sets.clear();
+	CHECK(estimate() == 10);
+	aggregate.groups.push_back(make_uniq<BoundConstantExpression>(Value(LogicalType::INTEGER)));
+	CHECK(estimate() == 10);
+	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(1)});
+	CHECK(estimate() == 10);
+	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(1), ProjectionIndex(2)});
+	aggregate.grouping_sets.emplace_back();
+	CHECK(estimate() == 21);
+	connection.Rollback();
+}
