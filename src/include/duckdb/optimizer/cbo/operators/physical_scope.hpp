@@ -94,6 +94,9 @@ public:
 		}
 		return nullopt;
 	}
+	bool ReusesSeed() const override {
+		return OPERATION == CostOperation::CTE;
+	}
 	bool ConsiderSeedAfter(const CostContext &seed) const override {
 		if constexpr (OPERATION != CostOperation::CTE || !MATERIALIZE) {
 			return true;

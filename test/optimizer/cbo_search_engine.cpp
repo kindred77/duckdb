@@ -7525,6 +7525,9 @@ public:
 	explicit RefiningOperator(PhysicalOperatorId family)
 	    : cbo::TypedPhysicalOperator<RefiningOperator<SLOT, CHARGE>>(family) {
 	}
+	bool ReusesSeed() const override {
+		return true;
+	}
 	optional<cbo::InputRefinement> Refinement() const override {
 		return cbo::InputRefinement {SLOT, [](const Memo &, NativeStatisticsProvider &) {
 			                             return make_uniq<Task>();
@@ -7561,19 +7564,29 @@ TEST_CASE("CBO a physical operator can refine its second input alone", "[cbo][cb
 	parent.inputs =
 	    cbo::MakeFixtureInputs([](idx_t, const OptimizationContextKey &,
 	                              const vector<shared_ptr<const CostContext>> &) { return FrameworkRequest(); });
-	parent.pricing = cbo::MakeFixturePrice([cost = parent.cost](const CostContext &plan, SearchBudget &, bool) {
-		FinalizedCandidate result;
-		result.implementation = ImplementationId(4);
-		static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
-		result.cost = cost;
-		result.cost.extra_cpu_work = plan.children.at(1)->properties.order.keys.empty() ? 100 : 0;
-		return result;
-	});
+	const auto seed = GENERATE(false, true);
+	if (seed) {
+		provider.seeds = {1, 2, 4};
+		parent.complete_for_template = true;
+	}
+	idx_t unordered_prices = 0;
+	parent.pricing =
+	    cbo::MakeFixturePrice([cost = parent.cost, &unordered_prices](const CostContext &plan, SearchBudget &, bool) {
+		    FinalizedCandidate result;
+		    result.implementation = ImplementationId(4);
+		    static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+		    result.cost = cost;
+		    const bool ordered = !plan.children.at(1)->properties.order.keys.empty();
+		    unordered_prices += !ordered;
+		    result.cost.extra_cpu_work = ordered ? 0 : 100;
+		    return result;
+	    });
 	provider.candidates = {FrameworkLeaf(left, 1, 2), FrameworkLeaf(right, 2, 3), FrameworkSort(right, groups[1]),
 	                       parent};
 	SearchEngine engine(memo, statistics, budget, provider, false);
 	auto result = engine.Optimize(root, FrameworkRequest());
 	REQUIRE(result.best);
+	CHECK(unordered_prices == 1);
 	REQUIRE(result.best->children.size() == 2);
 	CHECK(result.best->children[0]->key->required.order.keys.empty());
 	CHECK(result.best->children[1]->enforcer);

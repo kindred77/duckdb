@@ -1698,7 +1698,7 @@ struct SearchEngine::State {
 			if (phase == ExpressionOptimizationState::CHILDREN_OPTIMIZED) {
 				// The seed already satisfied this request and entered the frontier with these exact children.
 				const auto &seed = owner.seed_plan;
-				if (candidate.complete_for_template && !refined_input && !refinement && seed &&
+				if (candidate.complete_for_template && !refined_input && seed &&
 				    (!candidate.pricing || candidate.op->ReusesSeed()) &&
 				    seed->physical_expression == candidate.physical_expression &&
 				    seed->optimization_request == candidate.optimization_request &&
@@ -1774,12 +1774,14 @@ struct SearchEngine::State {
 				    !search.scheduler->NotifyProgress(owner.optimization_task, next_waiter)) {
 					return SearchJobResult::YIELD;
 				}
-				if (!refined_input && refinement && pending->IsExecutable()) {
+				// Reusing the seed price still requires deriving child requests from the selected plan.
+				const auto &selection = pending ? *pending : *owner.seed_plan;
+				if (!refined_input && refinement && selection.IsExecutable()) {
 					if (!refined_request) {
 						if (!refining) {
 							refining = refinement->start(search.memo, search.statistics);
 						}
-						auto request = refining->Next(*pending, search.budget);
+						auto request = refining->Next(selection, search.budget);
 						search.CheckStable();
 						if (search.budget.IsExhausted()) {
 							return SearchJobResult::YIELD;
