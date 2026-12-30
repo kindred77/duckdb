@@ -857,7 +857,8 @@ struct NativeRuleFragment::Generation {
 		const bool clustered = sensitive && CanClusterUpdates(aggregate);
 		AggregateFunctionRewriter rewrite(context.optimizer);
 		const bool preserve_distinct = !context.optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
-		if (!rewrite.RewriteCaseToFilter(plan, false, preserve_distinct)) {
+		const bool use_statistics = !context.OptimizerDisabled(OptimizerType::STATISTICS_PROPAGATION);
+		if (!rewrite.RewriteCaseToFilter(plan, use_statistics, preserve_distinct)) {
 			return false;
 		}
 		// The rewriter updates the aggregate in place and may wrap it in a projection.

@@ -432,6 +432,28 @@ TEST_CASE("Deferred aggregate filters preserve floating updates when exploration
 	                   {"SET debug_cbo_budget=8"});
 }
 
+TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
+          "[cbo][cbo_client][cbo_conditional_nullability]") {
+	const auto disabled = GENERATE("", "statistics_propagation", "case_to_filter_aggregate");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j,CASE WHEN i%3=0 THEN NULL ELSE i%2 END z "
+	                          "FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (string value : {"j", "z"}) {
+		const string sql = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,"
+		                   "sum(CASE WHEN j=1 THEN " +
+		                   value + " ELSE 0 END) FROM m JOIN d USING(i) GROUP BY g";
+		for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, sql + suffix, 1,
+			                   {"RESET debug_cbo_budget", "SET debug_cbo_budget=4096", "SET debug_cbo_budget=0"});
+		}
+	}
+}
+
 TEST_CASE("Distinct replay cannot change the update order of an independent floating sum",
           "[cbo][cbo_client][cbo_distinct_updates]") {
 	const auto disabled = GENERATE("", "distinct_aggregate_rewrite", "grouping_sets");
