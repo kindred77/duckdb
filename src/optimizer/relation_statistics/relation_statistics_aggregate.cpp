@@ -77,24 +77,24 @@ static optional_ptr<const RelationColumnStats> GetSelectedValueStats(const Expre
 	return child_columns.Find(argument.Cast<BoundColumnRefExpression>().Binding());
 }
 
-//! Bound each grouping set with the propagated key ranges. One unknown key leaves this estimate unchanged.
+//! Bound each grouping set by its key domains. An unknown domain leaves the estimate unchanged.
 template <class GROUP_INDEXES>
 static CardinalityValue CapGroupingEstimate(const LogicalAggregate &aggregate, const GROUP_INDEXES &groups,
                                             CardinalityValue estimate, const vector<bool> &group_key_nullable = {}) {
-	if (aggregate.group_stats.size() != aggregate.groups.size()) {
-		return estimate;
-	}
+	const bool has_stats = aggregate.group_stats.size() == aggregate.groups.size();
 	CardinalityValue bound(1);
 	for (auto group : groups) {
-		const auto &stats = aggregate.group_stats[group.GetIndex()];
-		if (!stats) {
-			return estimate;
-		}
-		auto range = RelationStatisticsHelper::NumericStatsDistinctCount(*stats);
+		const auto index = group.GetIndex();
+		optional_ptr<const BaseStatistics> stats = has_stats ? aggregate.group_stats[index].get() : nullptr;
+		auto range = stats ? RelationStatisticsHelper::NumericStatsDistinctCount(*stats) : optional_idx();
 		if (!range.IsValid()) {
-			return estimate;
+			// A predicate has at most two non-null values even without propagated statistics.
+			if (aggregate.GetGroupExpression(group).GetReturnType().id() != LogicalTypeId::BOOLEAN) {
+				return estimate;
+			}
+			range = 2;
 		}
-		const auto nullable = group_key_nullable.empty() ? stats->CanHaveNull() : group_key_nullable[group.GetIndex()];
+		const auto nullable = group_key_nullable.empty() ? !stats || stats->CanHaveNull() : group_key_nullable[index];
 		auto key_bound = CardinalityValue(range.GetIndex()) + CardinalityValue(nullable ? 1 : 0);
 		bound *= key_bound;
 	}

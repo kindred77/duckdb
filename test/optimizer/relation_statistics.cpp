@@ -4978,3 +4978,29 @@ TEST_CASE("Constant grouping keys have one domain per nonempty input",
 	CHECK(estimate(200000) == 1);
 	CHECK(estimate(0) == 1);
 }
+
+TEST_CASE("Boolean grouping expressions have a finite domain without propagated ranges",
+          "[optimizer][relation_statistics][boolean_domain]") {
+	DuckDB db;
+	Connection connection(db);
+	ColumnBinding key(TableIndex(10), ProjectionIndex(0));
+	LogicalAggregate aggregate(TableIndex(20), TableIndex(30), vector<unique_ptr<Expression>>());
+	auto estimate = [&](idx_t rows) {
+		auto stats = CreateStats({key}, {MinValue<idx_t>(1000, rows)}, rows);
+		auto result = RelationStatisticsHelper::ExtractAggregationStats(aggregate, stats, *connection.context);
+		REQUIRE(result);
+		return result->cardinality.GetDouble();
+	};
+	for (auto limit : {10, 100}) {
+		aggregate.groups.push_back(BoundComparisonExpression::Create(
+		    ExpressionType::COMPARE_LESSTHAN, make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER, key),
+		    make_uniq<BoundConstantExpression>(Value::INTEGER(limit))));
+		CHECK(estimate(200000) == (limit == 10 ? 3 : 9));
+		CHECK(estimate(0) == 0);
+	}
+	aggregate.grouping_sets.push_back({ProjectionIndex(0)});
+	aggregate.grouping_sets.push_back({ProjectionIndex(0), ProjectionIndex(1)});
+	aggregate.grouping_sets.emplace_back();
+	CHECK(estimate(200000) == 13);
+	CHECK(estimate(0) == 1);
+}
