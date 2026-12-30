@@ -2548,15 +2548,19 @@ struct JoinLayoutCheck {
 				    (scalar ? join.conditions.empty() : join.conditions.size() != 1)) {
 					return false;
 				}
+				// One strict conjunct proves a non-NULL key on every real match.
+				bool has_null_rejecting_key = false;
 				for (auto &key : join.conditions) {
 					context.budget.CheckInterrupt();
-					if (!key.IsComparison() ||
-					    (scalar ? !JoinSimplification::FiltersNulls(key.GetComparisonType())
-					            : key.GetComparisonType() != ExpressionType::COMPARE_EQUAL) ||
+					if (!key.IsComparison() || (!scalar && key.GetComparisonType() != ExpressionType::COMPARE_EQUAL) ||
 					    !DomainExpression::DirectColumn(key.GetLHS()) ||
 					    !DomainExpression::DirectColumn(key.GetRHS())) {
 						return false;
 					}
+					has_null_rejecting_key |= JoinSimplification::FiltersNulls(key.GetComparisonType());
+				}
+				if (scalar && !has_null_rejecting_key) {
+					return false;
 				}
 			}
 			pending.pop_back();

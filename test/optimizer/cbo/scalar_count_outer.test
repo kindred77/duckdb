@@ -174,6 +174,27 @@ SELECT count(v), count(DISTINCT v) FROM paired_l LEFT JOIN paired_r USING(k,j) W
 ----
 2	1
 
+query III
+SELECT count(v), count(r.j), count(DISTINCT v)
+FROM paired_l l LEFT JOIN paired_r r ON l.j IS NOT DISTINCT FROM r.j AND l.k=r.k
+WHERE v IS NULL OR v=7
+----
+3	4	1
+
+query III
+SELECT count(v), count(r.j), count(DISTINCT v)
+FROM paired_r r RIGHT JOIN paired_l l ON r.k=l.k AND r.j IS NOT DISTINCT FROM l.j
+WHERE r.j IS NULL OR v=8
+----
+2	1	2
+
+query II
+SELECT count(v), count(*)
+FROM paired_l l LEFT JOIN paired_r r ON l.j IS NOT DISTINCT FROM r.j AND l.k=r.k
+WHERE r.j IS NULL OR v=8
+----
+2	3
+
 query II
 SELECT count(DISTINCT v), count(l.k) FROM paired_l l LEFT JOIN paired_r USING(k,j) WHERE v IS NULL OR v=7
 ----
