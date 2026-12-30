@@ -4665,17 +4665,21 @@ TEST_CASE("CBO reuses ordinary aggregate preparation and still prices competing 
 	con.Rollback();
 }
 
-TEST_CASE("CBO reuses ordinary unary and scan seeds but prepares source-routed templates independently",
+TEST_CASE("CBO reuses ordinary scan, unary and union seeds but prepares source-routed templates independently",
           "[cbo][cbo_implementation_jobs][cbo_filter_seed]") {
 	const bool routed = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
 	const bool ordered = !routed && GENERATE(false, true);
-	CAPTURE(routed, pruning, ordered);
+	const bool union_all = !routed && !ordered && GENERATE(false, true);
+	CAPTURE(routed, pruning, ordered, union_all);
 	DuckDB db(nullptr);
 	Connection con(db);
 	con.BeginTransaction();
 	Parser parser(*con.context);
 	string sql = "SELECT i + 1 FROM range(32) t(i) WHERE i > 7";
+	if (union_all) {
+		sql += " UNION ALL SELECT i FROM range(5) t(i)";
+	}
 	parser.ParseQuery(ordered ? sql + " ORDER BY 1 LIMIT 5" : sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
@@ -4694,6 +4698,9 @@ TEST_CASE("CBO reuses ordinary unary and scan seeds but prepares source-routed t
 	auto group = root;
 	auto selected = result.best;
 	vector<LogicalOperatorType> types;
+	if (union_all) {
+		types.push_back(LogicalOperatorType::LOGICAL_UNION);
+	}
 	if (ordered) {
 		types.push_back(LogicalOperatorType::LOGICAL_LIMIT);
 		types.push_back(LogicalOperatorType::LOGICAL_ORDER_BY);

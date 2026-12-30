@@ -198,6 +198,10 @@ const ExecutionMapping &SetOperationMapping();
 template <CostOperation OPERATION>
 class PhysicalSetOperation final : public SnapshotOperator<PhysicalSetOperation<OPERATION>, LogicalSetOperation> {
 public:
+	bool ReusesSeed() const override {
+		return true;
+	}
+
 	ExchangeFlow ExchangeInput() const override {
 		return OPERATION == CostOperation::UNION_ALL ? ExchangeFlow::FANOUT : ExchangeFlow::UNKNOWN;
 	}
