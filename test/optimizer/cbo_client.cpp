@@ -340,6 +340,45 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("CBO does not evaluate unused throwing outputs before exploration", "[cbo][cbo_client][cbo_unused_errors]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (auto &mode : vector<pair<string, PlanningPath>> {
+	         {"SET debug_enable_cbo=false", PlanningPath::NATIVE},
+	         {"SET debug_enable_cbo=true; SET debug_cbo_budget=0", PlanningPath::CBO},
+	         {"SET debug_enable_cbo=true; RESET debug_cbo_budget", PlanningPath::CBO}}) {
+		CAPTURE(mode.first);
+		REQUIRE_NO_FAIL(con.Query(mode.first));
+		const auto path = mode.second;
+		for (bool disabled : {false, true}) {
+			REQUIRE_NO_FAIL(
+			    con.Query(disabled ? "SET disabled_optimizers='unused_columns'" : "RESET disabled_optimizers"));
+			for (const auto &entry :
+			     vector<pair<string, int64_t>> {{"SELECT i::TINYINT FROM range(300) t(i)", 300},
+			                                    {"SELECT sum(i::TINYINT) FROM range(300) t(i)", 1},
+			                                    {"SELECT i%2 g, sum(i::TINYINT) FROM range(300) t(i) GROUP BY g", 2},
+			                                    {"SELECT sum(i::TINYINT) OVER () FROM range(300) t(i)", 300}}) {
+				CAPTURE(disabled, entry.first);
+				auto result = con.Query("SELECT count(*) FROM (" + entry.first + ") q");
+				CHECK(observed->path == path);
+				if (disabled) {
+					REQUIRE(result->HasError());
+					CHECK(result->GetErrorType() == ExceptionType::CONVERSION);
+				} else {
+					REQUIRE_NO_FAIL(*result);
+					CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(entry.second));
+				}
+			}
+			auto used = con.Query("SELECT sum(i::TINYINT) FROM range(300) t(i)");
+			REQUIRE(used->HasError());
+			CHECK(used->GetErrorType() == ExceptionType::CONVERSION);
+			CHECK(observed->path == path);
+		}
+	}
+}
+
 TEST_CASE("Unused aggregate states cannot change floating HAVING membership",
           "[cbo][cbo_client][cbo_unused_aggregate_state]") {
 	const auto rows = GENERATE(127, 128);

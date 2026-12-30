@@ -61,6 +61,7 @@
 #include "duckdb/planner/logical_plan_cardinality.hpp"
 #include "duckdb/planner/operator/logical_secure_view.hpp"
 #include "duckdb/main/settings.hpp"
+#include <algorithm>
 
 namespace duckdb {
 
@@ -549,6 +550,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_order_keys = false;
 	bool has_limit = false;
 	bool needs_output_pruning = false;
+	bool has_throwing_output = false;
 	bool has_window_filter = false;
 	bool has_unnest_filter = false;
 	bool has_reader_pushdown = false;
@@ -596,6 +598,13 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 			}
 			has_window_filter |= input->type == LogicalOperatorType::LOGICAL_WINDOW;
 			has_unnest_filter |= input->type == LogicalOperatorType::LOGICAL_UNNEST;
+		}
+		if (entry.second && !needs_output_pruning && !has_throwing_output &&
+		    (op.type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		     op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY ||
+		     op.type == LogicalOperatorType::LOGICAL_WINDOW)) {
+			has_throwing_output = std::any_of(op.expressions.begin(), op.expressions.end(),
+			                                  [](const unique_ptr<Expression> &expr) { return expr->CanThrow(); });
 		}
 		if (entry.second && op.type == LogicalOperatorType::LOGICAL_PROJECTION && op.children.size() == 1) {
 			projected_case |= op.expressions.size() == 1 &&
@@ -918,7 +927,9 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	const bool prune_outputs = needs_output_pruning && read_only_ctes;
 	if (!optimizer.OptimizerDisabled(OptimizerType::UNUSED_COLUMNS) &&
 	    (prune_outputs || eliminate_window || removed_keys || !views.empty() || cbo::PruneInputs(optimizer.context) ||
-	     (prune_join && ReserveInputPass(budget, nodes)))) {
+	     (prune_join && ReserveInputPass(budget, nodes)) ||
+	     (read_only_ctes && has_throwing_output &&
+	      RemoveUnusedColumns::HasUnusedThrowingOutput(optimizer, plan, [&] { budget.RecordMandatoryWork(); })))) {
 		auto prune = [&]() {
 			RemoveUnusedColumns unused(
 			    optimizer, [&] { budget.RecordMandatoryWork(); }, &preserved);

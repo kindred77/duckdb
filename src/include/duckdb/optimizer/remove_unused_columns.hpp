@@ -89,7 +89,7 @@ public:
 	bool everything_referenced = true;
 };
 
-enum class RemoveUnusedColumnsMode : uint8_t { APPLY, ANALYZE };
+enum class RemoveUnusedColumnsMode : uint8_t { APPLY, ANALYZE, CHECK_ERRORS };
 
 class BaseColumnPruner : public LogicalOperatorVisitor {
 protected:
@@ -144,6 +144,10 @@ public:
 	                             optional_ptr<const unordered_set<TableIndex>> preserved = nullptr);
 	RemoveUnusedColumns(RemoveUnusedColumns &parent, bool is_root);
 
+	//! Check for unused expressions that could raise an error without changing bindings.
+	static bool HasUnusedThrowingOutput(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan,
+	                                    std::function<void()> checkpoint);
+
 	//! Register an additional input needed by a potential reader before pruning the producer.
 	void PreserveCTEColumn(TableIndex producer, ColumnBinding reader_column);
 
@@ -158,6 +162,7 @@ private:
 	bool everything_referenced;
 	bool allow_missing_cte_references = false;
 	RemoveUnusedColumnsMode mode = RemoveUnusedColumnsMode::APPLY;
+	bool unused_throwing_output = false;
 
 	RemoveUnusedColumns &root;
 	optional_ptr<const unordered_set<TableIndex>> preserved;

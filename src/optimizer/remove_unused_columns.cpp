@@ -724,9 +724,26 @@ bool AggregateOutputPruner::Prune() {
 	return after < before;
 }
 
+bool RemoveUnusedColumns::HasUnusedThrowingOutput(Optimizer &optimizer, unique_ptr<LogicalOperator> &plan,
+                                                  std::function<void()> checkpoint) {
+	RemoveUnusedColumns analysis(optimizer, std::move(checkpoint));
+	analysis.mode = RemoveUnusedColumnsMode::CHECK_ERRORS;
+	analysis.VisitOperator(plan);
+	return analysis.unused_throwing_output;
+}
+
 void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 	Checkpoint();
-	const bool analyze = mode == RemoveUnusedColumnsMode::ANALYZE;
+	const bool analyze = mode != RemoveUnusedColumnsMode::APPLY;
+	auto required = [&](bool retain, const ColumnBinding &binding, const Expression &expr) {
+		if (retain || column_references.find(binding) != column_references.end()) {
+			return true;
+		}
+		if (mode == RemoveUnusedColumnsMode::CHECK_ERRORS && !root.unused_throwing_output && expr.CanThrow()) {
+			root.unused_throwing_output = true;
+		}
+		return false;
+	};
 	auto &op = *op_ref;
 	vector<pair<ColumnBinding, idx_t>> join_key_replacements;
 	switch (op.type) {
@@ -746,7 +763,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			// Windows also pass through child columns, so retain the existing references.
 			for (idx_t i = 0; i < window.expressions.size(); i++) {
 				auto binding = ColumnBinding(window.window_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (required(everything_referenced, binding, *window.expressions[i])) {
 					VisitExpression(&window.expressions[i]);
 				}
 			}
@@ -810,7 +827,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			}
 			for (idx_t i = 0; i < aggr.expressions.size(); i++) {
 				auto binding = ColumnBinding(aggr.aggregate_index, ProjectionIndex(i));
-				if (retain_outputs || column_references.find(binding) != column_references.end()) {
+				if (required(retain_outputs, binding, *aggr.expressions[i])) {
 					remove.VisitExpression(&aggr.expressions[i]);
 				}
 			}
@@ -1004,7 +1021,7 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			RemoveUnusedColumns remove(*this, false);
 			for (idx_t i = 0; i < proj.expressions.size(); i++) {
 				auto binding = ColumnBinding(proj.table_index, ProjectionIndex(i));
-				if (everything_referenced || column_references.find(binding) != column_references.end()) {
+				if (required(everything_referenced, binding, *proj.expressions[i])) {
 					remove.VisitExpression(&proj.expressions[i]);
 				}
 			}
