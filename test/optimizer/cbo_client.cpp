@@ -3277,3 +3277,47 @@ TEST_CASE("CBO prices partitioned orders alongside sort and TopN across scan lim
 	}
 	con.context->RunFunctionInTransaction(search);
 }
+
+TEST_CASE("CBO retains a completed price only across unchanged automatic stages", "[cbo][cbo_completed_price]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	const bool explicit_stages = GENERATE(false, true);
+	const bool filtered = GENERATE(false, true);
+	CAPTURE(explicit_stages, filtered);
+	con.context->RunFunctionInTransaction([&]() {
+		Parser parser(*con.context);
+		parser.ParseQuery(string("SELECT g,sum(v),count(*) FROM "
+		                         "(SELECT i%13 a,i%11 b,(i%37)*0.1::DOUBLE v FROM range(31) t(i)) f "
+		                         "JOIN (SELECT i%13 a,i%3 g FROM range(53) t(i)) d USING(a) "
+		                         "JOIN (SELECT i%11 b FROM range(71) t(i)) e USING(b) ") +
+		                  (filtered ? "WHERE g>=0 " : "") + "GROUP BY g ORDER BY g");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 300000;
+		if (explicit_stages) {
+			options.stages =
+			    vector<SearchStage> {{SearchStageId(7), vector<RuleId> {}}, {SearchStageId(19), vector<RuleId> {}}};
+		}
+		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+		optimizer.OptimizePhysicalSelectionForTesting(
+		    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &best) {
+			    REQUIRE(best.IsExecutable());
+			    const auto &stages = engine.GetStageResults();
+			    REQUIRE(stages.size() >= 2);
+			    for (idx_t i = 0; i < 2; i++) {
+				    REQUIRE(stages[i].result.outcome == SearchOutcome::COMPLETED);
+				    REQUIRE(stages[i].result.best);
+			    }
+			    const auto &first = stages[0].result.best;
+			    const auto &second = stages[1].result.best;
+			    if (explicit_stages || filtered) {
+				    CHECK(second->key->stage == stages[1].stage);
+			    } else {
+				    CHECK(first == second);
+				    CHECK(second->key->stage == stages[0].stage);
+			    }
+		    });
+	});
+}

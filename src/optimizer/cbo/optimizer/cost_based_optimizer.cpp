@@ -1430,7 +1430,9 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	CheckCurrent();
 	mark(2);
 	info.pre_search_work += budget.GetConsumedWork();
-	auto result = engine.OptimizeStages(root, required, stages, environment);
+	auto pricing = configure_stages && !publications ? SearchEngine::StagePricing::INVARIANT
+	                                                 : SearchEngine::StagePricing::PER_STAGE;
+	auto result = engine.OptimizeStages(root, required, stages, environment, {}, pricing);
 	mark(3);
 	CheckCurrent();
 	auto count_alternative = [](LogicalOperatorType type, idx_t &aggregates, idx_t &joins) {

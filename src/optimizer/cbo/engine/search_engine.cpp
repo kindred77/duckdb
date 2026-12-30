@@ -525,6 +525,12 @@ struct SearchEngine::State {
 	enum class Status : uint8_t { IDLE, RUNNING, FAILED };
 	Status status = Status::IDLE;
 	vector<SearchStageResult> stage_results;
+	struct CompletedRoot {
+		OptimizationContextId context;
+		idx_t revision;
+		idx_t expressions;
+	};
+	optional<CompletedRoot> completed_root;
 	SearchStageId final_stage;
 	// A stale price can motivate earlier progress, but cannot bound the new search.
 	optional<double> invalidated_cost;
@@ -612,22 +618,30 @@ struct SearchEngine::State {
 		requests.Clear();
 		logical_statistics.clear();
 		contexts.clear();
+		completed_root.reset();
 		statistics_version = version;
 		implementation_version = provider_version;
 		return true;
 	}
 
-	void RebindRoot(bool final_attempt = false) {
+	enum class RootPhase : uint8_t { IMPLEMENTED, STOPPED, FINAL_ATTEMPT };
+	void RebindRoot(RootPhase phase) {
 		// A merge can remap the old canonical group's slots. Keep the immutable key across invalidation.
 		auto key = contexts[root_context.index]->key;
 		optional_ptr<const CostContext> previous;
 		if (SynchronizeInputs(true)) {
 			// Without another pricing pass, rebuild the previous choice where the request still matches.
-			if (final_attempt && !stage_results.empty()) {
+			if (phase == RootPhase::FINAL_ATTEMPT && !stage_results.empty()) {
 				previous = stage_results.back().result.best.get();
 			}
 			root_context = *FindOrCreateContext(
 			    MakeContextKey(key->group, key->required, key->environment, key->stage, key->inputs), true);
+		} else if (phase == RootPhase::IMPLEMENTED && completed_root &&
+		           completed_root->revision == memo.GetRevision() &&
+		           completed_root->expressions == memo.GetExpressionCount()) {
+			// Physical insertions need not change the logical revision. Preserve the original stage key.
+			root_context = completed_root->context;
+			return;
 		}
 		SeedRoot(root_context, previous);
 	}
@@ -1956,7 +1970,7 @@ struct SearchEngine::State {
 					return SearchJobResult::YIELD;
 				}
 				if (root) {
-					search.RebindRoot();
+					search.RebindRoot(RootPhase::IMPLEMENTED);
 					context = search.root_context;
 					auto &owner = *search.contexts[context.index];
 					owner.optimization_task = GetTaskId();
@@ -2196,7 +2210,8 @@ struct SearchEngine::State {
 			auto result = scheduler->ExecuteTasks();
 			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
 				if (!optimization_started) {
-					RebindRoot(!work.IsSearchStopped() || stage.id == final_stage);
+					RebindRoot(!work.IsSearchStopped() || stage.id == final_stage ? RootPhase::FINAL_ATTEMPT
+					                                                              : RootPhase::STOPPED);
 				}
 				if (work.IsSearchStopped()) {
 					suspended_revision = memo.GetRevision();
@@ -2275,7 +2290,8 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 }
 
 SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
-                                          SearchEnvironment environment, OptimizationInputs inputs) {
+                                          SearchEnvironment environment, OptimizationInputs inputs,
+                                          StagePricing pricing) {
 	return state->Run([&]() -> SearchResult {
 		auto sequence = stages;
 		ValidateStages(sequence, state->budget, [&](const SearchStage &stage) {
@@ -2286,6 +2302,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			}
 		});
 		state->stage_results.clear();
+		state->completed_root.reset();
 		state->final_stage = sequence.back().id;
 		shared_ptr<const CostContext> best;
 		bool limited = false;
@@ -2319,6 +2336,11 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 				if (state->PreferPlan(result.best, best)) {
 					best = result.best;
 				}
+			}
+			state->completed_root.reset();
+			if (pricing == StagePricing::INVARIANT && result.outcome == SearchOutcome::COMPLETED && result.best) {
+				state->completed_root = State::CompletedRoot {result.best->context, state->memo.GetRevision(),
+				                                              state->memo.GetExpressionCount()};
 			}
 			state->stage_results.push_back({stage.id, result, exploration_rules, used});
 			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
