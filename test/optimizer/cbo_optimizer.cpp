@@ -2326,16 +2326,21 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
           "[cbo][cbo_partition_resume]") {
 	DuckDB db(nullptr);
 	Connection con(db);
+	const auto group_size = to_string(DEFAULT_ROW_GROUP_SIZE);
 	REQUIRE_NO_FAIL(con.Query(
 	    "SET threads=1; CREATE TABLE pt_keys AS SELECT i::INTEGER k, (i%10)::INTEGER v, (i//2000000)::INTEGER d,"
 	    " (i%10 + IF(i<5000000,0,9))::INTEGER touching, (i%10 + IF(i<5000000,0,10))::INTEGER separated,"
+	    " IF(i < " +
+	    group_size + ", 0, (i // " + group_size +
+	    ") * 100 + i % 140)::INTEGER staggered,"
 	    " CASE WHEN i=0 THEN 4900000 ELSE i END AS j, "
 	    "CASE WHEN i=0 THEN 9000000 ELSE i END AS w, "
 	    "CASE WHEN i IN (0,2000000) THEN i+500000 ELSE i END AS u FROM range(10000000) t(i)"));
 	con.BeginTransaction();
+	const auto staggered = "SELECT staggered FROM pt_keys ORDER BY staggered";
 	const auto touching = "SELECT touching FROM pt_keys ORDER BY touching";
 	for (const string sql :
-	     {touching, "SELECT separated FROM pt_keys ORDER BY separated", "SELECT d FROM pt_keys ORDER BY d",
+	     {touching, staggered, "SELECT separated FROM pt_keys ORDER BY separated", "SELECT d FROM pt_keys ORDER BY d",
 	      "SELECT u FROM pt_keys ORDER BY u", "SELECT w FROM pt_keys ORDER BY w",
 	      "SELECT j FROM pt_keys ORDER BY j DESC", "SELECT k FROM pt_keys ORDER BY k",
 	      "SELECT sum(k) OVER (PARTITION BY v,k) FROM pt_keys"}) {
@@ -2388,6 +2393,11 @@ TEST_CASE("CBO range selection resumes at each checkpoint with the native range 
 			}
 		}
 		REQUIRE(result);
+		if (sql == staggered) {
+			// Fetch and collect each group, discover and merge two runs, then grow ranges with lookahead.
+			const auto groups = (10000000 + DEFAULT_ROW_GROUP_SIZE - 1) / DEFAULT_ROW_GROUP_SIZE;
+			CHECK(steps <= 10 * groups + chain.size() + 1);
+		}
 		if (sql == touching) {
 			// Fetch and collect each row group without a third pass over the endpoints.
 			const auto groups = (10000000 + DEFAULT_ROW_GROUP_SIZE - 1) / DEFAULT_ROW_GROUP_SIZE;

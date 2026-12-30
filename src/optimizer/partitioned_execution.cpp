@@ -382,6 +382,7 @@ struct PartitionSortProgress {
 	idx_t next = 1;
 	bool separate = false;
 	vector<idx_t> ends;
+	vector<idx_t> separate_ends;
 	idx_t run = 0;
 	idx_t left = 0;
 	idx_t right = 0;
@@ -394,29 +395,35 @@ struct PartitionSortProgress {
 		}
 		// Row groups often arrive in key order. Only allocate merge storage after finding a descent.
 		const auto count = nodes.size();
-		// Overlapping row groups can have long ordered runs of starts and ends separately.
-		if (next == 1 && count >= 6) {
-			separate = nodes[2] < nodes[1] && nodes[4] < nodes[3];
-		}
-		auto at = [&](idx_t pos) -> PartitionedExecutionStatsNode & {
-			if (!separate) {
-				return nodes[pos];
-			}
+		auto endpoint = [&](idx_t pos) -> PartitionedExecutionStatsNode & {
 			return nodes[pos < count / 2 ? pos * 2 : (pos - count / 2) * 2 + 1];
 		};
 		if (next < count) {
+			// Count runs in both layouts. Each original pair already has its start before its end.
 			for (; next < count; next++) {
 				checkpoint();
-				if (at(next) < at(next - 1)) {
+				if (next % 2 == 0 && nodes[next] < nodes[next - 1]) {
 					ends.push_back(next);
 				}
+				if (endpoint(next) < endpoint(next - 1)) {
+					separate_ends.push_back(next);
+				}
 			}
+			// A separated layout needs a merge to put the endpoints back in physical order.
+			if (!separate_ends.empty() && separate_ends.size() < ends.size()) {
+				separate = true;
+				ends.swap(separate_ends);
+			}
+			vector<idx_t>().swap(separate_ends);
 			if (ends.empty()) {
 				return;
 			}
 			ends.push_back(count);
 			merged.reserve(count);
 		}
+		auto at = [&](idx_t pos) -> PartitionedExecutionStatsNode & {
+			return separate ? endpoint(pos) : nodes[pos];
+		};
 		while (ends.size() > 1) {
 			while (run < ends.size()) {
 				const auto middle = ends[run];
