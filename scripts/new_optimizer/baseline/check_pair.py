@@ -187,7 +187,7 @@ def float_joins(args, root, composite=False):
             index += 1
 
 
-def conditional_float_joins(*, extra_controls=False):
+def conditional_float_joins():
     repeat = ("AABB", "BBAA")
     # The SUM input can become a constant vector through projection or at execution time.
     yield "Q98001", "CREATE TABLE amounts AS SELECT i, 0::INTEGER g FROM range(128) t(i);", ("AB",)
@@ -202,7 +202,7 @@ def conditional_float_joins(*, extra_controls=False):
     )
     for source, argument, companions in (
         ("(SELECT i, g, 0.1::DOUBLE x FROM amounts) t", "x", counts),
-        ("amounts", "CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END", counts + controls if extra_controls else counts),
+        ("amounts", "CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END", counts + controls),
     ):
         for count in companions:
             total = f"SELECT g, sum({argument}) AS s, {count} FROM {source} JOIN flags USING (i) GROUP BY g"
@@ -210,11 +210,8 @@ def conditional_float_joins(*, extra_controls=False):
                 yield f"Q{index}", total + suffix + ";", repeat
                 index += 1
 
-    if not extra_controls:
-        return
-
     # A nullable SUM argument may require an additional unfiltered count even when the join excludes NULLs.
-    yield "Q98024", "CREATE TABLE measures AS SELECT i, 0::INTEGER g FROM range(256) t(i);", ("AB",)
+    yield "Q98024", "CREATE TABLE grouped_measures AS SELECT i, 0::INTEGER g FROM range(256) t(i);", ("AB",)
     yield "Q98025", (
         "CREATE TABLE labels AS SELECT i, i%2 j, CASE WHEN i%3<>0 THEN i%2 END z, "
         "CASE WHEN i%2=0 THEN i END u FROM range(512) t(i);"
@@ -232,7 +229,7 @@ def conditional_float_joins(*, extra_controls=False):
     ):
         yield f"Q{number}", (
             f"SELECT g, sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END), {companion} "
-            f"FROM measures m JOIN labels d ON m.i=d.{key} GROUP BY g;"
+            f"FROM grouped_measures m JOIN labels d ON m.i=d.{key} GROUP BY g;"
         ), repeat
 
     # Share a whole filter or one of its operands with another aggregate before statistics propagation.
@@ -249,7 +246,7 @@ def conditional_float_joins(*, extra_controls=False):
     ):
         yield f"Q{number}", (
             f"SELECT g, {amount}, count(*) FILTER (WHERE {predicate}){extra} "
-            f"FROM measures m JOIN labels d ON m.i=d.i GROUP BY g{having};"
+            f"FROM grouped_measures m JOIN labels d ON m.i=d.i GROUP BY g{having};"
         ), repeat
 
 
@@ -322,7 +319,7 @@ def main():
                 (float_joins(args, root, composite=True), (("observe", 37500),)),
                 (unmatched_float_joins(), (("observe", 512),)),
                 # Input normalization can reserve a pass but leave the deferred rewrite unfinished.
-                (conditional_float_joins(extra_controls=True), (("observe", 8),)),
+                (conditional_float_joins(), (("observe", 8),)),
             ):
                 batch, verdicts = [], []
                 for key, sql, orders in queries_to_check:
