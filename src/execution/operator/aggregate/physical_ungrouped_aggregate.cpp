@@ -454,6 +454,9 @@ void PhysicalUngroupedAggregate::SinkDistinct(ExecutionContext &context, DataChu
 			// the hash table groups on the aggregate's children: filter those columns before sinking
 			auto &filtered_data = sink.execute_state.filter_set.GetFilterData(idx);
 			auto count = filtered_data.Select(chunk);
+			if (count == 0) {
+				continue;
+			}
 			auto &filtered_payload = filtered_data.filtered_payload;
 			for (auto &group : distinct_data->grouped_aggregate_data[table_idx]->groups) {
 				auto col_idx = group->Cast<BoundReferenceExpression>().Index();

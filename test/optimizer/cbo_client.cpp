@@ -340,6 +340,35 @@ TEST_CASE("CBO VALUES expands every row of its selected input", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("Empty DISTINCT filters do not allocate local hash tables", "[cbo][cbo_client][cbo_empty_distinct_sink]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET memory_limit='8MiB'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (auto &mode : vector<pair<string, PlanningPath>> {
+	         // Exercise the ungrouped sink before the native optimizer splits DISTINCT inputs.
+	         {"SET debug_enable_cbo=false; SET disabled_optimizers='distinct_aggregate_rewrite'", PlanningPath::NATIVE},
+	         {"RESET disabled_optimizers; SET debug_enable_cbo=true; SET debug_cbo_budget=0", PlanningPath::CBO},
+	         {"RESET debug_cbo_budget", PlanningPath::CBO}}) {
+		CAPTURE(mode.first);
+		REQUIRE_NO_FAIL(con.Query(mode.first));
+		auto result = con.Query("SELECT count(DISTINCT i) FILTER (WHERE i%2<0), "
+		                        "sum(DISTINCT i+1) FILTER (WHERE i%2<0), "
+		                        "count(DISTINCT i+2) FILTER (WHERE i%2<0), "
+		                        "count(DISTINCT i+3) FILTER (WHERE i%2<0), "
+		                        "count(DISTINCT i) FILTER (WHERE i>=2048) FROM range(4096)t(i)");
+		REQUIRE_NO_FAIL(*result);
+		CHECK(observed->path == mode.second);
+		REQUIRE(result->Collection().Count() == 1);
+		auto &row = result->Collection();
+		CHECK(row.GetValue(0, 0) == Value::BIGINT(0));
+		CHECK(row.GetValue(1, 0).IsNull());
+		CHECK(row.GetValue(2, 0) == Value::BIGINT(0));
+		CHECK(row.GetValue(3, 0) == Value::BIGINT(0));
+		CHECK(row.GetValue(4, 0) == Value::BIGINT(2048));
+	}
+}
+
 TEST_CASE("CBO executes the prepared grouping key expressions", "[cbo][cbo_client][cbo_prepared_group_keys]") {
 	DuckDB db(nullptr);
 	Connection con(db);
