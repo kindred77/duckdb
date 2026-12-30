@@ -258,6 +258,17 @@ def float_joins(args, root, composite=False):
             having = f" HAVING s{op}{boundary}::DOUBLE" if op else ""
             yield f"Q{index + offset}", total + having + ";", repeat
 
+    # A short batch for a different group can suppress clustering of the next 128 rows.
+    yield "Q99501", (
+        "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
+    ), ("AB",)
+    for index, prefix in ((99502, 123), (99504, 128)):
+        grouped = f"FROM keys7 JOIN batch_groups USING (k) WHERE i<{prefix} OR i>=2048 GROUP BY g"
+        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
+        yield f"Q{index + 1}", (
+            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY g;"
+        ), repeat
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
