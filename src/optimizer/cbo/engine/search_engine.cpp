@@ -525,6 +525,7 @@ struct SearchEngine::State {
 	enum class Status : uint8_t { IDLE, RUNNING, FAILED };
 	Status status = Status::IDLE;
 	vector<SearchStageResult> stage_results;
+	SearchStageId final_stage;
 	// A stale price can motivate earlier progress, but cannot bound the new search.
 	optional<double> invalidated_cost;
 	unordered_map<idx_t, vector<bool>> frozen_stage_rules;
@@ -616,13 +617,13 @@ struct SearchEngine::State {
 		return true;
 	}
 
-	void RebindRoot(bool exhausted = false) {
+	void RebindRoot(bool final_attempt = false) {
 		// A merge can remap the old canonical group's slots. Keep the immutable key across invalidation.
 		auto key = contexts[root_context.index]->key;
 		optional_ptr<const CostContext> previous;
 		if (SynchronizeInputs(true)) {
 			// Without another pricing pass, rebuild the previous choice where the request still matches.
-			if (exhausted && !stage_results.empty()) {
+			if (final_attempt && !stage_results.empty()) {
 				previous = stage_results.back().result.best.get();
 			}
 			root_context = *FindOrCreateContext(
@@ -2194,7 +2195,7 @@ struct SearchEngine::State {
 			auto result = scheduler->ExecuteTasks();
 			if (result == SchedulerResult::BUDGET_EXHAUSTED) {
 				if (!optimization_started) {
-					RebindRoot(!work.IsSearchStopped());
+					RebindRoot(!work.IsSearchStopped() || stage.id == final_stage);
 				}
 				if (work.IsSearchStopped()) {
 					suspended_revision = memo.GetRevision();
@@ -2284,6 +2285,7 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 			}
 		});
 		state->stage_results.clear();
+		state->final_stage = sequence.back().id;
 		shared_ptr<const CostContext> best;
 		bool limited = false;
 		bool timed_out = false;

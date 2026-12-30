@@ -2615,8 +2615,9 @@ TEST_CASE("CBO recosts a winning implementation after exploration invalidates th
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE items AS SELECT i, i%4 g FROM range(100) t(i); ANALYZE"));
 	const auto quota = GENERATE(4096, 8192);
+	const bool capped_final_stage = GENERATE(false, true);
 	const bool pruning = GENERATE(false, true);
-	CAPTURE(quota, pruning);
+	CAPTURE(quota, pruning, capped_final_stage);
 	con.context->RunFunctionInTransaction([&]() {
 		Parser parser(*con.context);
 		parser.ParseQuery("SELECT a.i, count(b.i) FROM items a LEFT JOIN items b ON a.i=b.i "
@@ -2626,11 +2627,19 @@ TEST_CASE("CBO recosts a winning implementation after exploration invalidates th
 		CostBasedOptimizerOptions options;
 		options.optional_work_limit = quota;
 		options.enable_pruning = pruning;
+		if (capped_final_stage) {
+			options.stages =
+			    vector<SearchStage> {{SearchStageId(7), vector<RuleId> {}, 512}, {SearchStageId(19), nullopt, 512}};
+		}
 		CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
 		optimizer.OptimizePhysicalSelectionForTesting(
 		    std::move(planner.plan), [&](const Memo &, const SearchEngine &engine, const CostContext &best) {
 			    REQUIRE(best.IsExecutable());
 			    REQUIRE_FALSE(engine.GetStageResults().empty());
+			    if (capped_final_stage) {
+				    REQUIRE(engine.GetStageResults().size() == 2);
+				    CHECK(engine.GetStageResults().back().result.outcome == SearchOutcome::STAGE_LIMIT_WITH_PLAN);
+			    }
 			    auto &first = engine.GetStageResults().front().result.best;
 			    REQUIRE(first);
 			    REQUIRE_FALSE(first->cost.deferred_admission);
