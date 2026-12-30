@@ -949,6 +949,7 @@ struct SearchEngine::State {
 	struct PricingProgress {
 		vector<CostEstimate> children;
 		optional<CostEstimate> lower;
+		double child_total = 0;
 		bool can_prune = true;
 		bool lower_started = false;
 	};
@@ -1294,6 +1295,9 @@ struct SearchEngine::State {
 			}
 			auto &child = plan->children[children.size()];
 			children.push_back(child->cost);
+			if (pruning && !is_seed) {
+				pricing.child_total = child->cost.AddToChildCost(pricing.child_total);
+			}
 			pricing.can_prune &= !child->cost.reclaimable_memory_bytes && !child->cost.released_on_drain_bytes &&
 			                     !child->cost.memory_check_deferred;
 		}
@@ -1302,7 +1306,9 @@ struct SearchEngine::State {
 		const auto local_model = op->CostModel();
 		CostEstimate cost;
 		try {
-			if (pruning && !is_seed && pricing.can_prune && !context.frontier.empty() && !op->Refinement()) {
+			// Price cheaper inputs directly. Only the full bound can prove dominance.
+			if (pruning && !is_seed && pricing.can_prune && !context.frontier.empty() && !op->Refinement() &&
+			    (children.empty() || (context.best && pricing.child_total >= context.best->cost.child_cost))) {
 				if (!pricing.lower) {
 					if (!pricing.lower_started && !budget.TryConsumeWork(SearchWork::GENERATE)) {
 						suspend();

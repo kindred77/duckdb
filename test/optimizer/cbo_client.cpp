@@ -2731,12 +2731,7 @@ TEST_CASE("CBO preserves floating sums over unmatched rows under limited search"
 	}
 	CAPTURE(quota);
 	REQUIRE_NO_FAIL(con.Query("SET debug_cbo_budget=" + to_string(quota)));
-	vector<string> suffixes {""};
-	// The 512-unit HAVING cases remain open in the strict query-pair regression.
-	if (quota != 512) {
-		suffixes.emplace_back(" HAVING sum(l.v)>=");
-		suffixes.emplace_back(" HAVING sum(l.v)<");
-	}
+	vector<string> suffixes {"", " HAVING sum(l.v)>=", " HAVING sum(l.v)<"};
 	for (const auto &suffix : suffixes) {
 		auto query = sql + (suffix.empty() ? suffix : suffix + bound + "::DOUBLE") + order;
 		CAPTURE(query);
