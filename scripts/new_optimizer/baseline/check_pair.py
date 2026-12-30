@@ -19,10 +19,11 @@ def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=N
         timeout=30,
     )
     records = [line.split("\t") for line in run.stdout.splitlines()]
+    paths = {"A": "1", "B": "1" if mode == "aa" else "2"}
     if (
         run.returncode != expected_exit
         or [(r[0], r[1], r[-1]) for r in records] != verdicts
-        or any(len(r) != 9 or r[5] != {"A": "1", "B": "2"}[r[1]] for r in records)
+        or any(len(r) != 9 or r[5] != paths[r[1]] for r in records)
     ):
         raise RuntimeError(run.stdout or f"{name} failed with exit {run.returncode}")
 
@@ -403,8 +404,9 @@ def main():
                     for order in orders:
                         batch.append(f"{key} {order}\n")
                         verdicts.extend((key, side, "equal" if j else "first") for j, side in enumerate(order))
-                for mode, budget in modes:
-                    name = f"float-joins-{mode}" + (f"-{budget}" if budget is not None else "")
+                # Verify native repeatability on independent databases once per input, across all budgets.
+                for mode, budget in (("aa", None), *modes):
+                    name = f"float-joins-{batch[0].split()[0]}-{mode}" + (f"-{budget}" if budget is not None else "")
                     try:
                         check_pairs(args, root, mode, batch, verdicts, 0, name, budget)
                     except RuntimeError as error:
