@@ -81,15 +81,43 @@ struct Arm {
 	}
 };
 
+// Break SQL equality ties by the signs of zeroes, including those inside nested values.
+int32_t CompareZeroSigns(const Value &a, const Value &b) {
+	if (a.IsNull()) {
+		return 0;
+	}
+	auto compare_children = [&](const vector<Value> &left, const vector<Value> &right) {
+		D_ASSERT(left.size() == right.size());
+		for (idx_t i = 0; i < left.size(); i++) {
+			auto result = CompareZeroSigns(left[i], right[i]);
+			if (result != 0) {
+				return result;
+			}
+		}
+		return int32_t(0);
+	};
+	switch (a.type().InternalType()) {
+	case PhysicalType::DOUBLE:
+	case PhysicalType::FLOAT: {
+		auto x = a.GetValue<double>();
+		if (x != 0) {
+			return 0;
+		}
+		return int32_t(std::signbit(b.GetValue<double>())) - int32_t(std::signbit(x));
+	}
+	case PhysicalType::STRUCT:
+		return compare_children(StructValue::GetChildren(a), StructValue::GetChildren(b));
+	case PhysicalType::LIST:
+		return compare_children(ListValue::GetChildren(a), ListValue::GetChildren(b));
+	case PhysicalType::ARRAY:
+		return compare_children(ArrayValue::GetChildren(a), ArrayValue::GetChildren(b));
+	default:
+		return 0;
+	}
+}
+
 bool SameValue(const Value &a, const Value &b) {
-	if (!Value::NotDistinctFrom(a, b)) {
-		return false;
-	}
-	if (!a.IsNull() && (a.type().id() == LogicalTypeId::DOUBLE || a.type().id() == LogicalTypeId::FLOAT)) {
-		auto x = a.GetValue<double>(), y = b.GetValue<double>();
-		return x != 0 || std::signbit(x) == std::signbit(y);
-	}
-	return true;
+	return Value::NotDistinctFrom(a, b) && CompareZeroSigns(a, b) == 0;
 }
 
 bool SameRow(const ColumnDataRowCollection &a, idx_t i, const ColumnDataRowCollection &b, idx_t j, idx_t width) {
@@ -107,14 +135,15 @@ vector<idx_t> SortedRows(const ColumnDataRowCollection &rows, idx_t begin, idx_t
 	std::sort(indices.begin(), indices.end(), [&](idx_t i, idx_t j) {
 		for (idx_t col = 0; col < width; col++) {
 			auto x = rows.GetValue(col, i), y = rows.GetValue(col, j);
-			if (SameValue(x, y)) {
+			if (Value::NotDistinctFrom(x, y)) {
+				auto order = CompareZeroSigns(x, y);
+				if (order != 0) {
+					return order < 0;
+				}
 				continue;
 			}
 			if (x.IsNull() || y.IsNull()) {
 				return x.IsNull();
-			}
-			if (Value::NotDistinctFrom(x, y)) {
-				return std::signbit(x.GetValue<double>());
 			}
 			return x < y;
 		}
@@ -167,7 +196,7 @@ string CompareGroups(ClientContext &context, const string &sql, const vector<Ide
 		bool boundary = false;
 		for (auto &key : keys) {
 			auto current = a.GetValue(key.column, row);
-			if (!SameValue(current, b.GetValue(key.column, row))) {
+			if (!Value::NotDistinctFrom(current, b.GetValue(key.column, row))) {
 				return "check_order";
 			}
 			if (!row || boundary) {

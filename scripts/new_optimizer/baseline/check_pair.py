@@ -296,6 +296,7 @@ def main():
     rows = f"""SELECT k,v FROM (
         SELECT * FROM (VALUES (1,1),(1,2),(1,1),(1,NULL),(2,4)) t(k,v)
         ORDER BY IF({flag},v,-v)) u"""
+    zero = f"IF({flag},-0.0::DOUBLE,0.0::DOUBLE)"
     cases = [
         (rows, "equal"),
         (rows + " ORDER BY k DESC NULLS FIRST", "equal"),
@@ -307,7 +308,13 @@ def main():
             f"SELECT (9007199254740992::HUGEINT + {flag}::INT)::DECIMAL(38,0) AS v",
             "check_values",
         ),
-        (f"SELECT IF({flag},-0.0::DOUBLE,0.0::DOUBLE) AS v", "check_values"),
+        (f"SELECT {zero} AS v", "check_values"),
+        (f"SELECT [NULL,struct_pack(x := [{zero}]::FLOAT[1])] AS v", "check_values"),
+        (f"SELECT map([1],[{zero}]) AS v", "check_values"),
+        (f"SELECT [{zero}] AS v UNION ALL SELECT [-0.0::DOUBLE]", "check_values"),
+        (f"SELECT [{zero}] AS v UNION ALL SELECT [-({zero})]", "equal"),
+        (f"SELECT [{zero}] AS v UNION ALL SELECT [-({zero})] ORDER BY v", "equal"),
+        (f"SELECT [{zero}] AS v ORDER BY v", "check_values"),
         (f"SELECT {flag} AS v LIMIT 1", "check_boundary"),
         (f"SELECT IF({flag},i>0,i>1) AS v FROM range(3) t(i)", "check_values"),
         (f"SELECT 1 AS k, {flag} AS v ORDER BY 1", "check_key"),
