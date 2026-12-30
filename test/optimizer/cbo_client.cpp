@@ -522,6 +522,31 @@ TEST_CASE("CASE conversion preserves clustered companions across grouping set ca
 	}
 }
 
+TEST_CASE("An empty grouping set cannot add a clustered update to independent groups",
+          "[cbo][cbo_client][cbo_empty_group_count]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE m AS SELECT i,0::INTEGER g FROM range(128) t(i);"
+	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(128) t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string total = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,";
+	const string scaled = "sum(CASE WHEN j=1 THEN 1 ELSE 0 END)";
+	const string source = " FROM m JOIN d USING(i)";
+	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+		CheckFloatingGroup(con, *observed,
+		                   total + scaled + "," + scaled + ",count(DISTINCT j)" + source + " GROUP BY ROLLUP(g)" +
+		                       suffix + " ORDER BY g",
+		                   2);
+	}
+	for (string extra : {"", ",count(*)"}) {
+		for (string filter : {"", " WHERE m.i<0"}) {
+			CheckFloatingGroup(
+			    con, *observed,
+			    total + scaled + extra + source + filter + " GROUP BY GROUPING SETS ((g),(j),()) ORDER BY ALL", 4);
+		}
+	}
+}
+
 TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
           "[cbo][cbo_client][cbo_conditional_nullability]") {
 	const auto disabled = GENERATE("", "statistics_propagation", "case_to_filter_aggregate");

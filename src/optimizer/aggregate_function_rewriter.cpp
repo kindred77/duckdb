@@ -821,6 +821,7 @@ private:
 
 	optional<bool> needs_clustered_companion;
 	idx_t cascade_updates = 0;
+	bool defer_empty_count = false;
 
 	CaseToFilterKind GetKind(LogicalAggregate &aggr, const ConditionalAggregate &input) {
 		auto kind = GetIndependentKind(input);
@@ -904,13 +905,18 @@ public:
 	bool BeginAggregate(LogicalAggregate &aggr) {
 		needs_clustered_companion.reset();
 		cascade_updates = 0;
+		defer_empty_count = false;
 		if (!defer || !defer(aggr)) {
-			// Exported states keep CASE inputs. Preserve the update order of their ordinary companions.
-			if (before_grouping_sets && aggr.grouping_sets.size() > 1) {
+			if (before_grouping_sets && aggr.grouping_sets.size() > 1 && !aggr.groups.empty()) {
 				idx_t clustered = 0;
-				if (NeedsClusteredCompanion(aggr, clustered) &&
-				    GroupingSetsOptimizer::Classify(aggr) == GroupingSetsOptimizer::Rewrite::CASCADE) {
-					cascade_updates = clustered;
+				if (NeedsClusteredCompanion(aggr, clustered)) {
+					const auto rewrite = GroupingSetsOptimizer::Classify(aggr);
+					if (rewrite == GroupingSetsOptimizer::Rewrite::CASCADE) {
+						// Exported states keep CASE inputs.
+						cascade_updates = clustered;
+					} else if (rewrite == GroupingSetsOptimizer::Rewrite::EXPAND) {
+						defer_empty_count = HasEmptyGroupingSet(aggr);
+					}
 				}
 			}
 			return true;
@@ -960,13 +966,18 @@ public:
 	bool (*defer)(const LogicalAggregate &) = nullptr;
 	bool before_grouping_sets = false;
 
-	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, const Expression &expr) {
+	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, Expression &expr) {
 		ConditionalAggregate input;
 		if (!MatchConditionalAggregate(expr, input) || (preserve_distinct && input.aggregate->IsDistinct())) {
 			return nullptr;
 		}
 		const auto kind = GetKind(aggr, input);
 		auto result = make_uniq<CaseToFilterRewrite>(kind, expr.GetReturnType());
+		// A count needed only for the empty set must not enable clustered updates in other branches.
+		if (defer_empty_count && result->HasProjection() && kind != CaseToFilterKind::NULLABLE_SUM) {
+			expr.Cast<BoundAggregateExpression>().SetDeferredCaseNeedsRowCount(false);
+			return nullptr;
+		}
 		if (result->HasProjection()) {
 			const auto constant = kind == CaseToFilterKind::SCALED_COUNT
 			                          ? input.value->Cast<BoundConstantExpression>().GetValue()

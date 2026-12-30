@@ -985,6 +985,7 @@ struct AggregateEstimator {
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
 		idx_t filtered_clustered = 0;
+		optional<bool> independent_domains;
 		vector<idx_t> removed_conjunctions;
 		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
@@ -1005,21 +1006,17 @@ struct AggregateEstimator {
 		double group_state_bytes = 0;
 	};
 
-	bool IndependentGroupingDomains(const LogicalAggregate &aggregate, bool has_distinct) const {
+	bool IndependentGroupingDomains(const LogicalAggregate &aggregate) const {
 		const auto &sets = aggregate.grouping_sets;
 		if (sets.size() <= 1) {
 			return sets.empty() || sets.front().size() == aggregate.groups.size();
 		}
-		// DISTINCT precludes a cascade of exported states. Each expanded branch updates its own filters.
-		return has_distinct && metadata.grouping_sets_enabled &&
-		       GroupingSetsOptimizer::CanExpandGroupingSets(sets.size());
+		return metadata.grouping_sets_enabled &&
+		       GroupingSetsOptimizer::Classify(aggregate) == GroupingSetsOptimizer::Rewrite::EXPAND;
 	}
 
 	bool SeparateUpdates(const AggregateCostProgress &cursor) const {
 		auto clustered = cursor.regular_clustered + cursor.distinct_clustered;
-		if (!cursor.order_dependent || !BaseAggregateHashTable::CanCluster(clustered)) {
-			return false;
-		}
 		// DISTINCT replay and filtered updates do not participate in the ordinary sink.
 		clustered -= cursor.filtered_clustered;
 		if (metadata.distinct_rewrite_enabled) {
@@ -1084,11 +1081,17 @@ struct AggregateEstimator {
 			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
-		const bool independent = IndependentGroupingDomains(aggregate, cursor.has_distinct);
+		if (!cursor.independent_domains) {
+			cursor.independent_domains =
+			    grouped_hash && cursor.order_dependent &&
+			    BaseAggregateHashTable::CanCluster(cursor.regular_clustered + cursor.distinct_clustered) &&
+			    IndependentGroupingDomains(snapshot.GetOperator().Cast<LogicalAggregate>());
+		}
+		const bool independent = *cursor.independent_domains;
 		// Statistics can remove an all-true conjunction. A projected operand remains a column,
 		// so the conjunction cannot fold away as it would before common expression extraction.
-		if (cursor.order_dependent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
-		    independent && BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
+		if (independent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
+		    BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
 			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 			    snapshot.GetOperator(), cursor.removed_conjunctions, cursor.sharing_inputs,
 			    [&]() { work.budget.RecordMandatoryWork(); });
@@ -1117,7 +1120,7 @@ struct AggregateEstimator {
 			cost.extra_cpu_work = NativeCandidateAdd(
 			    cost.extra_cpu_work, double(cursor.projection.string_keys * extra_words) * (input_rows + hits));
 		}
-		const bool separate_updates = grouped_hash && independent && SeparateUpdates(cursor);
+		const bool separate_updates = independent && SeparateUpdates(cursor);
 		if (perfect) {
 			if (!cursor.perfect) {
 				cursor.perfect = make_uniq<PerfectHashProgress>();
