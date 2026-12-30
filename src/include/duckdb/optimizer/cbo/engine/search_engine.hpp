@@ -303,6 +303,8 @@ struct SearchCandidate {
 	PhysicalOperatorId physical_operator;
 	GroupExpressionId expression;
 	GroupExpressionId physical_expression;
+	//! Pricing may rebind the implementation, so identify the seed by its cost context.
+	CostContextId prepared_seed_id;
 	//! The provider validates a fixed native implementation before marking this true.
 	bool executable = false;
 	//! The seed supplies the entire preparation batch for this physical template and request.

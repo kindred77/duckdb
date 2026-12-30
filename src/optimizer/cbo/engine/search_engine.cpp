@@ -1555,10 +1555,13 @@ struct SearchEngine::State {
 				}
 				progress.frontier = {};
 			}
-			plan.reset();
 			if (candidate.complete_for_template && !context.prepared_seed) {
+				if (plan && plan == context.seed_plan) {
+					candidate.prepared_seed_id = plan->id;
+				}
 				context.prepared_seed = make_uniq<SearchCandidate>(std::move(candidate));
 			}
+			plan.reset();
 			frame.Advance();
 		}
 		return true;
@@ -1699,8 +1702,7 @@ struct SearchEngine::State {
 				    (!candidate.pricing || candidate.op->ReusesSeed()) &&
 				    seed->physical_expression == candidate.physical_expression &&
 				    seed->optimization_request == candidate.optimization_request &&
-				    seed->implementation == candidate.implementation && seed->parameters == candidate.parameters &&
-				    seed->children == children) {
+				    seed->id == candidate.prepared_seed_id && seed->children == children) {
 					priced = true;
 					SetPhase(ExpressionOptimizationState::ENFORCED_PROPERTIES_CHECKED);
 					return SearchJobResult::YIELD;

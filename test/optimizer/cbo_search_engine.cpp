@@ -2282,6 +2282,9 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	public:
 		TwoRequests() : TypedPhysicalOperator(PhysicalOperatorId(7)) {
 		}
+		bool ReusesSeed() const override {
+			return true;
+		}
 		idx_t OptimizationRequests(const RequiredProperties &, idx_t arity) const override {
 			REQUIRE(arity == 1);
 			return 2;
@@ -2299,6 +2302,18 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	};
 	parent.op = make_shared_ptr<TwoRequests>();
 	parent.complete_for_template = GENERATE(false, true);
+	const auto finalize = GENERATE(false, true);
+	if (finalize) {
+		parent.pricing = cbo::MakeFixturePrice([](const CostContext &plan, SearchBudget &, bool) {
+			FinalizedCandidate result;
+			result.implementation = ImplementationId(40 + plan.optimization_request);
+			static_cast<PlanProperties &>(result.properties) = FrameworkRequest();
+			result.cost.operation = CostOperation::PROJECTION;
+			result.cost.inputs = {CostRelation()};
+			result.cost.extra_cpu_work = 1;
+			return optional<FinalizedCandidate>(std::move(result));
+		});
+	}
 	provider.candidates = {FrameworkLeaf(child_expression, 1, 2), FrameworkLeaf(child_expression, 2, 6, true), parent};
 	provider.seeds = {1, 2, 7};
 	SearchEngine engine(memo, statistics, budget, provider, false);
@@ -2331,6 +2346,8 @@ TEST_CASE("CBO physical optimization requests retain separate selected child cos
 	}
 	CHECK(ordered_prices == (parent.complete_for_template ? 1 : 2));
 	REQUIRE(ordered);
+	CHECK(ordered->implementation == ImplementationId(finalize ? 40 : 7));
+	CHECK(result.best->implementation == ImplementationId(finalize ? 41 : 7));
 	REQUIRE(ordered->physical_expression == result.best->physical_expression);
 	REQUIRE(ordered->children[0]->implementation == ImplementationId(2));
 	REQUIRE(ordered->cost.total == 7);
@@ -2477,6 +2494,10 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 		auto binder = Binder::CreateBinder(*con.context);
 		Optimizer optimizer(*binder, *con.context);
 		NativeRuleRegistry registry;
+		const auto active_rules = GENERATE(false, true);
+		if (active_rules) {
+			RegisterNativeJoinRules(registry);
+		}
 		NativeRuleSearch rules(optimizer, memo, budget, registry);
 		SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
 		auto first = engine.Optimize(root, FrameworkRequest());
@@ -2484,7 +2505,8 @@ TEST_CASE("CBO group requests invalidate logical merges and re-register canonica
 		REQUIRE(engine.GetMemoState(root) == MemoState::OPTIMIZED);
 		REQUIRE(memo.GetOptimizationContextCount(root) == 1);
 		auto other = memo.InsertLogicalPlan(make_uniq<LogicalDummyScan>(TableIndex(1)));
-		REQUIRE(engine.GetMemoState(root) == MemoState::EXPLORED);
+		// Only an active exploration phase retains local proofs across revisions.
+		REQUIRE(engine.GetMemoState(root) == (active_rules ? MemoState::EXPLORED : MemoState::UNEXPLORED));
 		REQUIRE(memo.GetOptimizationContextCount(root) == 0);
 		memo.MergeGroups(root, other);
 		REQUIRE(engine.GetMemoState(other) == MemoState::UNEXPLORED);
