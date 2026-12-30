@@ -23,7 +23,6 @@
 #include "duckdb/planner/operator/logical_window.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
 #include "duckdb/optimizer/cbo/operators/native_family.hpp"
-#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
@@ -34,18 +33,6 @@
 #include "duckdb/planner/operator/logical_set_operation.hpp"
 #include "duckdb/planner/operator/list.hpp"
 namespace duckdb {
-
-const NativeRuleRegistry &DefaultImplementationRules() {
-	struct Defaults {
-		Defaults() {
-			RegisterNativeImplementationRules(registry);
-			registry.Freeze();
-		}
-		NativeRuleRegistry registry;
-	};
-	static const NoDestructor<Defaults> defaults;
-	return defaults->registry;
-}
 
 NativePhysicalImplementation NativeImplementation(PhysicalOperatorId family) {
 	auto definition = DefaultImplementationRules().FindFamily(family);

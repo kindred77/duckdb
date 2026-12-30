@@ -516,7 +516,7 @@ private:
 	Optimizer &optimizer;
 	Memo &memo;
 	SearchBudget &budget;
-	NativeRuleRegistry &registry;
+	const NativeRuleRegistry &registry;
 	optional<NativeRulePolicy> policy;
 	// Only standalone exploration owns a scheduler. SearchEngine supplies its own jobs.
 	unique_ptr<SearchScheduler> standalone_scheduler;

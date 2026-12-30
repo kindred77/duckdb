@@ -29,7 +29,7 @@ NativeCandidateEmitter::Generator CreateFrozenFragmentGenerator(FrozenFragmentRe
 bool MatchesAggregateDomain(const LogicalOperator &op, bool demand_left);
 bool MatchesGroupedJoinLayout(const LogicalOperator &op);
 void RegisterNativeRowNumberRules(NativeRuleRegistry &registry);
-void RegisterNativeAggregateRules(NativeRuleRegistry &registry);
+vector<RuleId> RegisterNativeAggregateRules(NativeRuleRegistry &registry);
 void RegisterNativeCommonSubExpressionRules(NativeRuleRegistry &registry);
 void RegisterNativeSetOperationRules(NativeRuleRegistry &registry);
 NativeRuleDefinition CreateNativeJoinRule();

@@ -1,4 +1,5 @@
 #include "../xforms/conditional_aggregate.hpp"
+#include "duckdb/common/no_destructor.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_statement.hpp"
 #include "duckdb/optimizer/duplicate_eliminated_domain_optimizer.hpp"
 #include "duckdb/planner/operator/logical_recursive_cte.hpp"
@@ -198,6 +199,35 @@ enum class OrderedScanSearch : uint8_t { DEFAULT, STAGED, DISTINCT };
 
 enum class DistinctInput : uint8_t { OTHER, SIMPLE, FILTERED_JOIN };
 
+// Builtin definitions are independent of the session. Published callbacks belong to the statement snapshot.
+struct NativeRuleCatalog {
+	explicit NativeRuleCatalog(optional_ptr<const cbo::PublicationSnapshot> publications = nullptr) {
+		RegisterNativeRowNumberRules(registry);
+		aggregate_rules = RegisterNativeAggregateRules(registry);
+		RegisterNativeSetOperationRules(registry);
+		RegisterNativeJoinRules(registry);
+		RegisterNativeTopNRules(registry);
+		RegisterNativeLimitRules(registry);
+		RegisterNativeScanRules(registry);
+		RegisterNativeFilterRules(registry);
+		RegisterNativeCompressionRules(registry);
+		RegisterNativePartitionedExecutionRules(registry);
+		RegisterNativeCommonSubExpressionRules(registry);
+		RegisterNativeImplementationRules(registry);
+		if (publications) {
+			publications->Register(registry);
+		}
+		registry.Freeze();
+	}
+	NativeRuleRegistry registry;
+	vector<RuleId> aggregate_rules;
+};
+
+NativeRuleCatalog &BuiltinRules() {
+	static NoDestructor<NativeRuleCatalog> catalog;
+	return *catalog;
+}
+
 struct InputRuleEligibility {
 	bool key_domains = false;
 	bool computed_projection = false;
@@ -221,8 +251,8 @@ struct InputRuleEligibility {
 
 	void ApplyRulePolicy(NativeRulePolicy &policy) const;
 	void ClassifyInput(const LogicalOperator &plan, const NativeRulePolicy &policy, SearchBudget &budget);
-	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry, idx_t aggregate_begin,
-	                     idx_t aggregate_end, const NativeRulePolicy &policy, const Memo &memo,
+	void ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry,
+	                     const vector<RuleId> &aggregate_rules, const NativeRulePolicy &policy, const Memo &memo,
 	                     NativeStatisticsProvider &statistics, optional_ptr<const CostContext> incumbent,
 	                     SearchBudget &budget, idx_t remaining) const;
 };
@@ -955,7 +985,7 @@ void InputRuleEligibility::ClassifyInput(const LogicalOperator &plan, const Nati
 }
 
 void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const NativeRuleRegistry &registry,
-                                           idx_t aggregate_begin, idx_t aggregate_end, const NativeRulePolicy &policy,
+                                           const vector<RuleId> &aggregate_rules, const NativeRulePolicy &policy,
                                            const Memo &memo, NativeStatisticsProvider &statistics,
                                            optional_ptr<const CostContext> incumbent, SearchBudget &budget,
                                            idx_t remaining) const {
@@ -1038,7 +1068,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 				return cte_option ? option == cte_option : (!option || *option != OptimizerType::PARTITIONED_EXECUTION);
 			}
 			if (aggregates) {
-				return i >= aggregate_begin && i < aggregate_end;
+				return std::binary_search(aggregate_rules.begin(), aggregate_rules.end(), RuleId(i));
 			}
 			if (!option) {
 				return false;
@@ -1066,11 +1096,13 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 				return false;
 			}
 		};
-		const bool aggregates_only = aggregates && !price_join_layouts;
-		const auto end = aggregates_only ? aggregate_end : registry.GetRuleCount();
-		for (idx_t i = aggregates_only ? aggregate_begin : 0; i < end; i++) {
-			if (aggregates_only || include(i)) {
-				early_rules.emplace_back(i);
+		if (aggregates && !price_join_layouts) {
+			early_rules = aggregate_rules;
+		} else {
+			for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+				if (include(i)) {
+					early_rules.emplace_back(i);
+				}
 			}
 		}
 		stages[1] = {SearchStageId(1), std::move(early_rules),
@@ -1105,6 +1137,9 @@ double NativePlanningMilliseconds(std::chrono::steady_clock::time_point start) {
 }
 } // namespace
 
+const NativeRuleRegistry &DefaultImplementationRules() {
+	return BuiltinRules().registry;
+}
 CostBasedOptimizer::CostBasedOptimizer(Binder &binder, ClientContext &context)
     : CostBasedOptimizer(binder, context, CostBasedOptimizerOptions()) {
 }
@@ -1315,25 +1350,12 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	// Independent COPY inputs share the statement's optional work limit.
 	const auto remaining = options.optional_work_limit - info.optional_work;
 	SearchBudget budget(context, remaining);
-	NativeRuleRegistry registry;
-	RegisterNativeRowNumberRules(registry);
-	const auto aggregate_begin = registry.GetRuleCount();
-	RegisterNativeAggregateRules(registry);
-	const auto aggregate_end = registry.GetRuleCount();
-	RegisterNativeSetOperationRules(registry);
-	RegisterNativeJoinRules(registry);
-	RegisterNativeTopNRules(registry);
-	RegisterNativeLimitRules(registry);
-	RegisterNativeScanRules(registry);
-	RegisterNativeFilterRules(registry);
-	RegisterNativeCompressionRules(registry);
-	RegisterNativePartitionedExecutionRules(registry);
-	RegisterNativeCommonSubExpressionRules(registry);
-	RegisterNativeImplementationRules(registry);
+	optional<NativeRuleCatalog> published;
 	if (publications) {
-		publications->Register(registry);
+		published.emplace(publications.get());
 	}
-	registry.Freeze();
+	auto &catalog = published ? *published : BuiltinRules();
+	auto &registry = catalog.registry;
 	if (profile_enabled) {
 		task_profile.transform_calls.resize(registry.GetRuleCount(), 0);
 		task_profile.transform_elapsed_ns.resize(registry.GetRuleCount(), 0);
@@ -1393,8 +1415,8 @@ cbo::PhysicalPlan CostBasedOptimizer::SelectPlan(unique_ptr<LogicalOperator> pla
 	mark(1);
 	auto incumbent = engine.CreateIncumbent(root, required, environment, stages[0].id);
 	if (configure_stages) {
-		eligible.ConfigureStages(stages, registry, aggregate_begin, aggregate_end, policy, memo, statistics, incumbent,
-		                         budget, remaining);
+		eligible.ConfigureStages(stages, registry, catalog.aggregate_rules, policy, memo, statistics, incumbent, budget,
+		                         remaining);
 		if (stages.back().optional_work_limit) {
 			// A completed search priced the final Memo. Published implementations can vary by stage.
 			stages.back().stop_on_completion = !publications;

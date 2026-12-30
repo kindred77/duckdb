@@ -464,7 +464,7 @@ NativeRuleSearch::NativeRuleSearch(Optimizer &optimizer_p, Memo &memo_p, SearchB
 	if (statistics_provider) {
 		statistics_provider->ValidateSession(optimizer.context, memo, budget);
 	}
-	registry.Freeze();
+	registry_p.Freeze();
 }
 
 NativeStatisticsProvider &NativeRuleSearch::GetStatistics() {

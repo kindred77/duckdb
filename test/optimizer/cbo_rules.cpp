@@ -1910,6 +1910,21 @@ TEST_CASE("CBO candidate submission leaves the Memo unchanged after budget exhau
 	REQUIRE(budget.IsExhausted());
 }
 
+TEST_CASE("CBO builtin exploration masks are independent across searches", "[cbo][cbo_rules][cbo_builtin_catalog]") {
+	const auto &registry = DefaultImplementationRules();
+	const auto root = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
+	vector<bool> enabled(registry.GetRuleCount(), true);
+	const auto all = registry.ExplorationStage(enabled);
+	const auto candidates = registry.ExplorationCandidates(root, all);
+	REQUIRE(candidates.size() > 1);
+	enabled.assign(enabled.size(), false);
+	const auto selected = candidates.back();
+	enabled[selected.index] = true;
+	const auto stage = registry.ExplorationStage(enabled);
+	REQUIRE(registry.ExplorationCandidates(root, stage) == vector<RuleId> {selected});
+	REQUIRE(registry.ExplorationCandidates(root, all) == candidates);
+}
+
 TEST_CASE("CBO rule registry validates unique names and freezes before search", "[cbo][cbo_rules]") {
 	NativeRuleRegistry registry;
 	registry.RegisterRule(RegistryConstantRule("constant_alternative"));
