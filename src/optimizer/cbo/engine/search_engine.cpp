@@ -1067,6 +1067,7 @@ struct SearchEngine::State {
 		}
 		for (auto &child : plan.children) {
 			budget.RecordMandatoryWork();
+			hash = MixContextHash(hash, Hash(child->OwnsStatistics()));
 			hash = MixContextHash(hash, child->statistics->HashValue());
 			if (child->baseline_statistics != child->statistics) {
 				hash = MixContextHash(hash, child->baseline_statistics->HashValue());

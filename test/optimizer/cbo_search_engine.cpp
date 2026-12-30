@@ -2892,6 +2892,70 @@ TEST_CASE("CBO formal costing reuses only unrefined logical statistics on identi
 	con.Rollback();
 }
 
+TEST_CASE("CBO retains logical estimates across interleaved group and child statistics",
+          "[cbo][cbo_input_contexts][cbo_owned_statistics]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(FrameworkProjection(1, 42));
+	auto expression = memo.GetRepresentativeExpressionId(root);
+	auto child = memo.GetChildGroups(expression)[0];
+	auto source = memo.GetRepresentativeExpressionId(child);
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	auto view = statistics.GetGroupStatistics(child);
+	RelationStatisticsHelper::ApplyCardinality(view.relation, 0.5);
+	auto fractional = statistics.CreateSnapshot(child, view, budget);
+	auto leaf = FrameworkLeaf(source, 1, 1);
+	auto alternate = FrameworkLeaf(source, 2, 2);
+	alternate.pricing = cbo::MakeFixturePrice([=](const CostContext &plan, SearchBudget &, bool) {
+		FinalizedCandidate result;
+		result.implementation = alternate.implementation;
+		result.properties = alternate.properties->Derive(plan.key->required, {});
+		result.cost = alternate.cost;
+		result.statistics = PlanStatistics {fractional, fractional};
+		return optional<FinalizedCandidate>(std::move(result));
+	});
+	FrameworkProvider provider(memo);
+	provider.candidates = {leaf, alternate};
+	// Seed the fractional input before both parents visit the group estimate.
+	provider.seeds = {2, 3};
+	shared_ptr<const NativeStatisticsSnapshot> prior;
+	idx_t shared = 0, owned = 0;
+	for (idx_t id = 3; id <= 4; id++) {
+		auto parent = FrameworkParent(expression, id, {child});
+		parent.derive_plan_statistics = true;
+		parent.pricing = cbo::MakeFixturePrice([&, parent](const CostContext &plan, SearchBudget &, bool) {
+			REQUIRE(plan.statistics);
+			CHECK(plan.statistics->estimated_rows == 1);
+			if (plan.children.front()->OwnsStatistics()) {
+				CHECK(plan.statistics->cardinality.GetDouble() == 0.5);
+				if (prior) {
+					CHECK(prior == plan.statistics);
+				}
+				prior = plan.statistics;
+				owned++;
+			} else {
+				CHECK(plan.statistics->cardinality.GetDouble() == 1);
+				shared++;
+			}
+			FinalizedCandidate result;
+			result.implementation = plan.implementation;
+			result.properties = parent.properties->Derive(plan.key->required, {});
+			result.cost = parent.cost;
+			return optional<FinalizedCandidate>(std::move(result));
+		});
+		provider.candidates.push_back(std::move(parent));
+	}
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, FrameworkRequest());
+	REQUIRE(result.best);
+	CHECK(owned >= 2);
+	CHECK(shared >= 2);
+	con.Rollback();
+}
+
 TEST_CASE("CBO input snapshots freeze native column metadata", "[cbo][cbo_input_contexts]") {
 	DuckDB db(nullptr);
 	Connection con(db);
