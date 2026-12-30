@@ -1,3 +1,5 @@
+#include "duckdb/optimizer/cbo/xforms/native_rule_adapter.hpp"
+#include "duckdb/optimizer/optimizer.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/optimizer/cbo/engine/physical_search_session.hpp"
 #include "cbo_plan_fixture.hpp"
@@ -210,6 +212,80 @@ TEST_CASE("CBO retains column data through extraction and rescans live shared in
 				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(0, row)));
 				REQUIRE(result->Collection().GetValue(1, row) == Value::BIGINT(int64_t(row)));
 				REQUIRE(Value::NotDistinctFrom(label, result->Collection().GetValue(2, row)));
+			}
+		}
+	}
+}
+
+TEST_CASE("CBO executes both literal VALUES implementations across repeated scans",
+          "[cbo][cbo_plan_selection][cbo_literal_competition]") {
+	const bool folded = GENERATE(false, true);
+	const bool strings = GENERATE(false, true);
+	CAPTURE(folded, strings);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; SET debug_enable_cbo=true"));
+	string sql = "VALUES (9, 'long string payload'), (4, NULL), (9, 'long string payload')";
+	if (!strings) {
+		sql = "VALUES (0)";
+		for (idx_t i = 1; i <= STANDARD_VECTOR_SIZE; i++) {
+			sql += ",(" + to_string(i) + ")";
+		}
+	}
+	auto prepared = con.Prepare(sql);
+	REQUIRE_FALSE(prepared->HasError());
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery(sql);
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	SearchBudget budget(*con.context, 100000);
+	planner.plan = NativeRuleAdapter::NormalizeInput(optimizer, std::move(planner.plan), budget);
+	while (planner.plan->type == LogicalOperatorType::LOGICAL_PROJECTION) {
+		auto child = std::move(planner.plan->children.at(0));
+		planner.plan = std::move(child);
+	}
+	REQUIRE(planner.plan->type == LogicalOperatorType::LOGICAL_EXPRESSION_GET);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	SearchEngine engine(memo, statistics, budget, provider, false);
+	auto result = engine.Optimize(root, required);
+	REQUIRE(result.best);
+	auto &owner = *ClientData::Get(*con.context).prepared_statements.at(Identifier(prepared->GetName()));
+	const auto operation = folded ? CostOperation::FOLDED_VALUES : CostOperation::RUNTIME_VALUES;
+	shared_ptr<const CostContext> selected;
+	for (auto &candidate : engine.GetOptimizationContext(result.best->context).cost_contexts) {
+		if (candidate->input.operation == operation && candidate->IsExecutable() && candidate->cost.feasible) {
+			selected = candidate;
+			break;
+		}
+	}
+	REQUIRE(selected);
+	CHECK(bool(selected->input.column_data_block) == folded);
+	auto tree = NativePlanSelection::ExtractPhysicalTree(memo, root, *selected, provider, budget, *planner.binder);
+	owner.physical_plan = SealAndTranslate(*con.context, std::move(tree));
+	CHECK(owner.physical_plan->Root().type ==
+	      (folded ? PhysicalOperatorType::COLUMN_DATA_SCAN : PhysicalOperatorType::EXPRESSION_SCAN));
+	owner.names = planner.names;
+	owner.types = planner.types;
+	owner.properties = planner.properties;
+	con.Commit();
+	for (idx_t pass = 0; pass < 2; pass++) {
+		auto output = prepared->Execute();
+		REQUIRE_NO_FAIL(*output);
+		if (strings) {
+			REQUIRE(CHECK_COLUMN(*output, 0, {9, 4, 9}));
+			REQUIRE(CHECK_COLUMN(*output, 1, {Value("long string payload"), Value(), Value("long string payload")}));
+		} else {
+			REQUIRE(output->Collection().Count() == STANDARD_VECTOR_SIZE + 1);
+			for (idx_t i = 0; i <= STANDARD_VECTOR_SIZE; i++) {
+				REQUIRE(output->Collection().GetValue(0, i) == Value::INTEGER(int32_t(i)));
 			}
 		}
 	}
@@ -2112,7 +2188,8 @@ TEST_CASE("CBO removes only covering fixed restrictions", "[cbo][cbo_plan_select
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
 		auto &fixed = InstallFixedQuery(con, *prepared, sql);
-		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) == (removed ? 1 : 2));
+		CHECK((SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) +
+		       SelectedPhysicalCount(fixed, PhysicalOperatorType::EXPRESSION_SCAN)) == (removed ? 1 : 2));
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(*result, 0, expected));
@@ -2142,7 +2219,8 @@ TEST_CASE("CBO fixed domains preserve duplicate demand and empty groups",
 		auto prepared = con.Prepare(sql);
 		REQUIRE_FALSE(prepared->HasError());
 		auto &fixed = InstallFixedQuery(con, *prepared, sql);
-		CHECK(SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) == (eligible ? 2 : 1));
+		CHECK((SelectedPhysicalCount(fixed, PhysicalOperatorType::COLUMN_DATA_SCAN) +
+		       SelectedPhysicalCount(fixed, PhysicalOperatorType::EXPRESSION_SCAN)) == (eligible ? 2 : 1));
 		auto result = prepared->Execute();
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(*result, 0, {45010, 45020, 45020, Value(), Value()}));

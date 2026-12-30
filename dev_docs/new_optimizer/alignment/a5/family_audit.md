@@ -168,11 +168,14 @@ CTE/consumer 已进入直接工厂，因此旧库存的 17 类、25 实现不可
 原生空操作 cast，检查转换的绑定数据，并保留原有表达式大小、深度和中断检查。Memo、估价、搜索和固定
 物理构造消费现有投影与扫描合同。
 
-多行常量经 `LogicalExpressionGet` 进入 Memo 和既有关系统计提取，按照行序保存表达式矩阵和自有输出
-绑定。选定的物理图复用 DuckDB 的可折叠表达式扫描工厂，将结果写入受 Buffer Manager 管理的
-`ColumnDataCollection`。固定图验证单行输入、行宽及表达式类型，原生源属性沿用列数据扫描的插入顺序
-和 batch index。成本模型用实际行数和估计行宽记录准备及扫描工作，缓冲区驻留与溢出由原生 Buffer Manager
-控制，变长值的实际峰值留给运行时。准入还允许执行器直接传播 NULL 的绑定转换，保留 NULL 所在列的类型。
+多行常量经 `LogicalExpressionGet` 进入 Memo，按行序保留表达式和绑定。单行 Dummy Scan 上已经全部绑定为
+常量的值可由两种实现竞争。GPORCA 的 `CXformImplementConstTableGet::Transform` 向物理算子传递列描述、
+值矩阵和输出列。DuckDB 对这种已确定的值既能通过 `COLUMN_DATA_SCAN` 读取物化集合，也能由
+`EXPRESSION_SCAN` 逐批返回。含尚待求值的可折叠表达式时仍保留原求值时机。固定图按所选实现验证输入和列类型。
+
+物化路径将结果写入 Buffer Manager 管理的 `ColumnDataCollection`，读写量按行宽和行数计算，缓冲块按列布局
+计价。运行时扫描沿用输入的顺序和 batch index 能力。变长堆和表达式临时内存仍保留延后检查。固定候选测试
+分别执行两种扫描各两次，核对重复值、长字符串、NULL 和跨向量行序。
 
 回归直接查验准入，并在零可选搜索预算下复用缓存 `PREPARE`，检查单行的别名、列序和 NULL，以及
 多行的未排序输入、重复值、长字符串和混合类型列中的 NULL。动态表达式的接入见下节。

@@ -135,7 +135,19 @@ void RegisterShapeRule(NativeRuleRegistry &registry, string name, NativePhysical
 	cbo::ImplementationRule::ChildPredicate child;
 	if constexpr (std::is_same<OP, cbo::PhysicalRuntimeValues>::value) {
 		child = [](const LogicalOperator &op, const LogicalOperator &input) {
-			return input.type != LogicalDummyScan::TYPE || !op.Cast<LogicalExpressionGet>().IsFoldable();
+			auto &values = op.Cast<LogicalExpressionGet>();
+			if (input.type != LogicalDummyScan::TYPE || !values.IsFoldable()) {
+				return true;
+			}
+			// Only literals can move to execution without moving expression evaluation or errors.
+			for (auto &row : values.expressions) {
+				for (auto &entry : row) {
+					if (entry->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT) {
+						return false;
+					}
+				}
+			}
+			return true;
 		};
 	}
 	RegisterPhysicalRule<OP>(registry, std::move(name), implementation, std::move(pattern), std::move(legal),

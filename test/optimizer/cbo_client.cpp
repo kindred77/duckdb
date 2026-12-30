@@ -132,14 +132,14 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 		}
 	});
 	REQUIRE_NO_FAIL(con.Query("SET debug_cbo_budget=0"));
-	idx_t column_scans = 0;
+	idx_t expression_scans = 0;
 	idx_t projections = 0;
 	idx_t dummy_scans = 0;
 	auto &config = ClientConfig::GetConfig(*con.context);
 	config.get_result_collector = [&](ClientContext &context, PreparedStatementData &data) {
 		projections = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::PROJECTION);
 		dummy_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::DUMMY_SCAN);
-		column_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::COLUMN_DATA_SCAN);
+		expression_scans = ClientPhysicalCount(data.physical_plan->Root(), PhysicalOperatorType::EXPRESSION_SCAN);
 		return PhysicalResultCollector::GetResultCollector(context, data);
 	};
 	REQUIRE_NO_FAIL(con.Query("PREPARE cc_literal_values AS "
@@ -168,7 +168,7 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 		CHECK(result->Collection().GetValue(1, 0) == Value("long string payload"));
 		CHECK(result->Collection().GetValue(1, 1).IsNull());
 		CHECK(result->Collection().GetValue(1, 2) == Value("long string payload"));
-		CHECK(column_scans == 1);
+		CHECK(expression_scans == 1);
 	}
 	string values = "(0)";
 	for (idx_t i = 1; i <= STANDARD_VECTOR_SIZE; i++) {
@@ -179,7 +179,7 @@ TEST_CASE("CBO admits literal VALUES rows through native planning", "[cbo][cbo_c
 	REQUIRE(batch_result->Collection().Count() == STANDARD_VECTOR_SIZE + 1);
 	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE - 1) == Value::INTEGER(STANDARD_VECTOR_SIZE - 1));
 	CHECK(batch_result->Collection().GetValue(0, STANDARD_VECTOR_SIZE) == Value::INTEGER(STANDARD_VECTOR_SIZE));
-	CHECK(column_scans == 1);
+	CHECK(expression_scans == 1);
 }
 
 TEST_CASE("CBO runs dynamic VALUES expressions at execution time", "[cbo][cbo_client][cbo_dynamic_values]") {
