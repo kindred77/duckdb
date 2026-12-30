@@ -2205,6 +2205,9 @@ TEST_CASE("CBO snapshot identity includes complete relational statistics", "[cbo
 	SECTION("current domain") {
 		view.relation.columns[0].current_domain.distinct_count = 5;
 	}
+	SECTION("total domain source") {
+		view.relation.columns[0].total_domain.source = DistinctCountSource::EXACT;
+	}
 	SECTION("domain source") {
 		view.relation.columns[0].current_domain.source = DistinctCountSource::EXACT;
 	}

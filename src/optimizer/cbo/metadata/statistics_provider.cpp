@@ -381,6 +381,7 @@ hash_t NativeStatisticsSnapshot::ComputeHash() const {
 	}
 	for (auto &column : statistics.relation.columns) {
 		hash = CombineHash(hash, Hash(column.total_domain.distinct_count.GetIndex()));
+		hash = CombineHash(Hash(hash), Hash(column.current_domain.source));
 		hash = CombineHash(hash, Hash(column.current_domain.distinct_count.GetIndex()));
 	}
 	return hash;
