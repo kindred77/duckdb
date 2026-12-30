@@ -234,7 +234,7 @@ TEST_CASE("CBO runs dynamic VALUES expressions at execution time", "[cbo][cbo_cl
 	CHECK(batch->Collection().GetValue(0, STANDARD_VECTOR_SIZE) == Value::BIGINT(15));
 
 	REQUIRE_NO_FAIL(con.Query("PREPARE cc_values_error AS SELECT * FROM "
-	                          "(VALUES (1), (CAST('invalid' || nextval('cc_values_seq') AS INTEGER))) v(i)"));
+	                          "(VALUES (1 + 2), (CAST('invalid' || nextval('cc_values_seq') AS INTEGER))) v(i)"));
 	auto error = con.Query("EXECUTE cc_values_error");
 	REQUIRE(error->HasError());
 	CHECK(error->GetError().find("Could not convert string 'invalid16'") != string::npos);
