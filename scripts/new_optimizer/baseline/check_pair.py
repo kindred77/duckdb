@@ -271,6 +271,12 @@ def float_joins(args, root, composite=False):
             having = f" HAVING s{op}{boundary}::DOUBLE" if op else ""
             yield f"Q{index + offset}", total + having + ";", repeat
 
+    # A constant argument can round above the boundary when the grand total combines partial states.
+    total = "SELECT sum(0.1::DOUBLE) s FROM levels GROUP BY GROUPING SETS ((h), ()) HAVING grouping(h)=1"
+    for index, suffix in enumerate(("", " AND s>12.8::DOUBLE", " AND s<=12.8::DOUBLE"), 99336):
+        yield f"Q{index}", total + suffix + ";", repeat
+    yield "Q99339", total.replace("0.1::DOUBLE", "0.125::DOUBLE") + ";", repeat
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
