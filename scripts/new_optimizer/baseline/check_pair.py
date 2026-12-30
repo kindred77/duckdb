@@ -115,10 +115,19 @@ def float_joins(args, root, composite=False):
     repeat = ("AABB", "BBAA")
     if composite:
         f, d, e = parquet
-        total = f"select g,sum(v),count(*) from {e} e join {f} f using(b) join {d} d using(k,a) group by g"
+        source = f"from {e} e join {f} f using(b) join {d} d"
+        total = f"select g,sum(v),count(*) {source} using(k,a) group by g"
         for index, op in enumerate(("", ">", "<="), 97001):
             having = f" having sum(v){op}421.7999999999999::double" if op else ""
             yield f"Q{index}", total + having + " order by g;", repeat
+        # Both inputs have k=a. Check membership without projecting the sum, including exact decimal controls.
+        index = 97004
+        for keys, boundary in (("a", "421.7999999999999"), ("k,a", "382.9")):
+            groups = f"select g,count(*) {source} using({keys}) group by g"
+            for arg, typ in (("v", "double"), ("v::decimal(5,1)", "decimal(20,13)")):
+                for op in (">", "<="):
+                    yield f"Q{index}", f"{groups} having sum({arg}){op}{boundary}::{typ} order by g;", repeat
+                    index += 1
         return
     fewer_matches = [*parquet[:2], parquet[3]]
     parquet = parquet[:3]
