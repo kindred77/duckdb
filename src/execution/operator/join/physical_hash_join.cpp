@@ -1237,9 +1237,7 @@ private:
 		const auto state_size = ht.GetPrefixRangeBuildStateSize();
 		D_ASSERT(state_size > 0);
 		const auto memory_budget = JoinFilterPushdownInfo::GetMemoryBudget(sink.context);
-		const auto build_budget = ht.HasSingleEqualityKey()
-		                              ? JoinFilterPushdownInfo::MAX_PREFIX_RANGE_BUILD_MEMORY
-		                              : MinValue(JoinFilterPushdownInfo::MAX_PREFIX_RANGE_BUILD_MEMORY, memory_budget);
+		const auto build_budget = MinValue(JoinFilterPushdownInfo::MAX_PREFIX_RANGE_BUILD_MEMORY, memory_budget);
 		const auto lanes_within_budget = MaxValue<idx_t>(build_budget / state_size, 1);
 		const auto lane_count = MinValue<idx_t>(task_count, lanes_within_budget);
 		prefix_range_lanes.reserve(lane_count);

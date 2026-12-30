@@ -1,0 +1,50 @@
+# name: test/optimizer/cbo/prefix_filter_memory.test
+# description: Keep a single-key exact range bitmap within the runtime filter budget
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET memory_limit='8MiB'
+
+statement ok
+CREATE TABLE probe AS SELECT i%256*263172 AS k FROM range(100000) t(i)
+
+# Keep the build maximum inside the probe domain.
+statement ok
+INSERT INTO probe VALUES (67108870)
+
+statement ok
+CREATE TABLE keys_to_match AS SELECT i*263172 AS k FROM range(255) t(i)
+
+statement ok
+INSERT INTO keys_to_match VALUES (67108863)
+
+statement ok
+ANALYZE
+
+# This span fits the small exact filter limit, but its bitmap alone would consume 8 MiB.
+query I
+SELECT count(*) FROM probe JOIN keys_to_match USING(k)
+----
+99610
+
+statement ok
+SET memory_limit='536870911B'
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN keys_to_match USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN BF\(k\).*
+
+statement ok
+SET memory_limit='536870912B'
+
+query II
+EXPLAIN ANALYZE SELECT count(*) FROM probe JOIN keys_to_match USING(k)
+----
+analyzed_plan	<REGEX>:(?s).*IN PRF\(k\).*

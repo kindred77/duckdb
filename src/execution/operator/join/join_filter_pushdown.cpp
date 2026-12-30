@@ -704,7 +704,8 @@ idx_t JoinFilterPushdownInfo::FilterFinalizer::SetRuntimeFilterBudget(
 	const auto memory_budget = GetMemoryBudget(context);
 	if (ht->HasSingleEqualityKey()) {
 		bloom_filter_bytes = memory_budget;
-		return NumericLimits<idx_t>::Maximum();
+		// Even an exact bitmap can exceed the budget when a few keys span a wide range.
+		return (memory_budget / sizeof(uint64_t)) * 64;
 	}
 
 	vector<bool> runtime_filter_keys(op.conditions.size(), false);
