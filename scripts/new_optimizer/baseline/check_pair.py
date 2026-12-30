@@ -7,7 +7,7 @@ import subprocess
 from tempfile import TemporaryDirectory
 
 
-def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=None):
+def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=None, *, report=False):
     command = [args.driver.resolve(), root, root / name, args.extension.resolve(), mode]
     if budget is not None:
         command.append(str(budget))
@@ -18,7 +18,11 @@ def check_pairs(args, root, mode, batch, verdicts, expected_exit, name, budget=N
         stdout=subprocess.PIPE,
         timeout=30,
     )
-    records = [line.split("\t") for line in run.stdout.splitlines()]
+    lines = run.stdout.splitlines()
+    if report:
+        # Retain passing batches too, including the native repeats from this run.
+        print("\n".join(f"{name}\t{line}" for line in lines), flush=True)
+    records = [line.split("\t") for line in lines]
     paths = {"A": "1", "B": "1" if mode == "aa" else "2"}
     if (
         run.returncode != expected_exit
@@ -371,7 +375,7 @@ def main():
         "--float-joins",
         type=Path,
         metavar="DUCKDB",
-        help="verify exact A/B results at default, zero and intermediate CBO budgets using this build's CLI for Parquet inputs",
+        help="verify exact floating joins across CBO budgets and emit batch-prefixed A/A and A/B driver rows as TSV",
     )
     args = parser.parse_args()
     flag = "current_setting('debug_enable_cbo')"
@@ -443,7 +447,7 @@ def main():
                 for mode, budget in (("aa", None), *modes):
                     name = f"float-joins-{batch[0].split()[0]}-{mode}" + (f"-{budget}" if budget is not None else "")
                     try:
-                        check_pairs(args, root, mode, batch, verdicts, 0, name, budget)
+                        check_pairs(args, root, mode, batch, verdicts, 0, name, budget, report=True)
                     except RuntimeError as error:
                         failures.append(f"{name}\n{error}")
             if failures:
