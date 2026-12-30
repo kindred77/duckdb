@@ -994,22 +994,24 @@ struct AggregateEstimator {
 		double group_state_bytes = 0;
 	};
 
-	static bool SingleGroupingDomain(const LogicalAggregate &aggregate) {
-		auto &sets = aggregate.grouping_sets;
-		return sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size());
+	bool IndependentGroupingDomains(const LogicalAggregate &aggregate, bool has_distinct) const {
+		const auto &sets = aggregate.grouping_sets;
+		if (sets.size() <= 1) {
+			return sets.empty() || sets.front().size() == aggregate.groups.size();
+		}
+		// DISTINCT precludes a cascade of exported states. Each expanded branch updates its own filters.
+		return has_distinct && metadata.grouping_sets_enabled &&
+		       GroupingSetsOptimizer::CanExpandGroupingSets(sets.size());
 	}
 
-	bool SeparateUpdates(const LogicalAggregate &aggregate, const AggregateCostProgress &cursor) const {
+	bool SeparateUpdates(const AggregateCostProgress &cursor) const {
 		auto clustered = cursor.regular_clustered + cursor.distinct_clustered;
 		if (!cursor.order_dependent || !BaseAggregateHashTable::CanCluster(clustered)) {
 			return false;
 		}
 		// DISTINCT replay and filtered updates do not participate in the ordinary sink.
 		clustered -= cursor.filtered_clustered;
-		auto &sets = aggregate.grouping_sets;
-		if (metadata.distinct_rewrite_enabled &&
-		    (SingleGroupingDomain(aggregate) || (sets.size() > 1 && metadata.grouping_sets_enabled &&
-		                                         GroupingSetsOptimizer::CanExpandGroupingSets(sets.size())))) {
+		if (metadata.distinct_rewrite_enabled) {
 			clustered -= cursor.distinct_clustered;
 		}
 		return !BaseAggregateHashTable::CanCluster(clustered);
@@ -1035,9 +1037,9 @@ struct AggregateEstimator {
 		auto &child_columns = cursor.columns;
 		auto &aggregate = PrepareAggregateInput(expression, selected_input, work, cursor, std::move(representative));
 		const auto &snapshot = memo.GetOperatorSnapshot(expression);
-		// Cascaded grouping sets can export states before CASE normalization.
+		// Collect deferred filters before the full set of DISTINCT states is known.
 		const bool check_filters = metadata.case_filter_enabled && implementation == CostOperation::HASH_AGGREGATE &&
-		                           SingleGroupingDomain(aggregate) && !memo.GetExpressionOrigin(expression);
+		                           !memo.GetExpressionOrigin(expression);
 		for (auto &i = cursor.sorted; i < aggregate.expressions.size(); i++) {
 			work.Step();
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
@@ -1070,10 +1072,11 @@ struct AggregateEstimator {
 			cursor.integral_inputs &= args.empty() || (args.size() == 1 && args.front()->GetReturnType().IsIntegral());
 			cursor.order_dependent |= bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
+		const bool independent = IndependentGroupingDomains(aggregate, cursor.has_distinct);
 		// Statistics can remove an all-true conjunction. A projected operand remains a column,
 		// so the conjunction cannot fold away as it would before common expression extraction.
 		if (cursor.order_dependent && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
-		    SingleGroupingDomain(aggregate) && BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
+		    independent && BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
 			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 			    snapshot.GetOperator(), cursor.removed_conjunctions, cursor.sharing_inputs,
 			    [&]() { work.budget.RecordMandatoryWork(); });
@@ -1197,7 +1200,7 @@ struct AggregateEstimator {
 			return *input_statistics;
 		};
 		// Keep order-sensitive updates independent of companions in the same physical hash table.
-		const bool separate_updates = (hash || perfect) && !ungrouped && SeparateUpdates(aggregate, cursor);
+		const bool separate_updates = (hash || perfect) && !ungrouped && independent && SeparateUpdates(cursor);
 		auto &distinct_filters = cursor.distinct_filters;
 		if (cursor.updates) {
 			state_work = *cursor.updates;

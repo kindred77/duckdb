@@ -471,6 +471,11 @@ TEST_CASE("Deferred aggregate filters preserve floating updates when exploration
 	CheckFloatingGroup(con, *observed,
 	                   total + "count(CASE WHEN j=1 THEN 1 END)" + source + "GROUPING SETS ((g),()) ORDER BY g", 2,
 	                   {"SET debug_cbo_budget=8"});
+	for (string suffix : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+		const auto sql = total + "count(CASE WHEN j=1 THEN 1 END),count(DISTINCT j)" + source +
+		                 "GROUPING SETS ((g),())" + suffix + " ORDER BY g";
+		CheckFloatingGroup(con, *observed, sql, 2, {"SET debug_cbo_budget=8", "SET debug_cbo_budget=4096"});
+	}
 }
 
 TEST_CASE("Conditional sums use the same nullability proof before and during exploration",
