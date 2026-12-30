@@ -193,6 +193,20 @@ def float_joins(args, root, composite=False):
             yield f"Q{index}", total + suffix + ";", repeat
             index += 1
 
+    # Repeated empty sets expose each copy of the total computed from three partial states.
+    yield "Q99301", (
+        "CREATE TABLE levels AS SELECT (i%3)::INTEGER h, 0.1::DOUBLE v, 0.125::DOUBLE x FROM range(128) t(i);"
+    ), ("AB",)
+    index = 99302
+    for copies in (1, 7, 8):
+        sets = ", ".join(["(h)"] + ["()"] * copies)
+        total = f"SELECT h, sum(v) AS s, count(*) FROM levels GROUP BY GROUPING SETS ({sets})"
+        for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
+            yield f"Q{index}", total + suffix + " ORDER BY h;", repeat
+            index += 1
+        yield f"Q{index}", total.replace("sum(v)", "sum(x)") + " ORDER BY h;", repeat
+        index += 1
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
