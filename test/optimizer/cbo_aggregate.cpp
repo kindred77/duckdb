@@ -7,6 +7,7 @@
 #include "duckdb/parser/statement/logical_plan_statement.hpp"
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
+#include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
@@ -20,9 +21,9 @@ struct AggregateCandidateInput {
 
 AggregateCandidateInput BindAggregateCandidate(Connection &con, const string &aggregate,
                                                const string &input = "cbo_fact f JOIN cbo_dimension d",
-                                               const string &groups = "d.k") {
+                                               const string &groups = "d.k", const string &condition = "f.k=d.k") {
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT d.k," + aggregate + " FROM " + input + " ON f.k=d.k GROUP BY " + groups);
+	parser.ParseQuery("SELECT d.k," + aggregate + " FROM " + input + " ON " + condition + " GROUP BY " + groups);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	auto plan = std::move(planner.plan);
@@ -119,6 +120,40 @@ TEST_CASE("CBO one-sided aggregate generation bypasses only profitability thresh
 	REQUIRE(CHECK_COLUMN(result, 0, {1, 2}));
 	REQUIRE(Value::NotDistinctFrom(result->Collection().GetValue(1, 0), Value::HUGEINT(60)));
 	REQUIRE(result->Collection().GetValue(1, 1).IsNull());
+	con.Rollback();
+}
+
+TEST_CASE("Partial aggregation keeps a reversed dimension expression on a repeated join key",
+          "[cbo][cbo_aggregate][cbo_pushdown_keys]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	con.BeginTransaction();
+	const bool fact_first = GENERATE(true, false);
+	const string source = fact_first ? "cbo_fact f JOIN cbo_dimension d" : "cbo_dimension d JOIN cbo_fact f";
+	auto input = BindAggregateCandidate(con, "sum(f.v)", source, "d.k", "f.k=d.k AND f.k=d.k%10");
+	auto &join = input.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+	REQUIRE(join.conditions.size() == 2);
+	auto &key = join.conditions.back();
+	std::swap(key.LeftReference(), key.RightReference());
+	Optimizer optimizer(*input.binder, *con.context);
+	PartialAggregatePushdown generator(optimizer);
+	REQUIRE_FALSE(generator.TryGenerateDoubleEagerCandidate(input.plan));
+	REQUIRE(generator.TryGenerateSingleSideCandidate(input.plan));
+	auto &rewritten = input.plan->children.at(0)->children.at(0)->Cast<LogicalComparisonJoin>();
+	REQUIRE(rewritten.conditions.size() == 2);
+	auto &lower = rewritten.children.at(fact_first ? 0 : 1)->Cast<LogicalAggregate>();
+	REQUIRE(lower.groups.size() == 1);
+	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='partial_aggregate_pushdown'"));
+	auto result = con.Query(make_uniq<LogicalPlanStatement>(std::move(input.plan)));
+	REQUIRE_NO_FAIL(*result);
+	REQUIRE(result->RowCount() == 2);
+	for (idx_t row = 0; row < result->RowCount(); row++) {
+		auto group = result->Collection().GetValue(0, row);
+		auto sum = result->Collection().GetValue(1, row);
+		CHECK(
+		    Value::NotDistinctFrom(sum, group == Value::INTEGER(1) ? Value::HUGEINT(60) : Value(LogicalType::HUGEINT)));
+	}
 	con.Rollback();
 }
 

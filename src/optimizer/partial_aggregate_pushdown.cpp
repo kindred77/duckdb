@@ -41,6 +41,20 @@ struct PartialAggregatePushdownHeuristics {
 	static constexpr double MIN_JOIN_RETENTION = 0.7;
 };
 
+// The original join owns the conditions until its replacement has been built.
+struct PushdownJoinKey {
+	reference<JoinCondition> condition;
+	idx_t lhs_side;
+
+	unique_ptr<Expression> &Operand(idx_t side) const {
+		return side == lhs_side ? condition.get().LeftReference() : condition.get().RightReference();
+	}
+
+	const BoundColumnRefExpression &Column(idx_t side) const {
+		return Operand(side)->Cast<BoundColumnRefExpression>();
+	}
+};
+
 struct PartialAggregatePushdownInfo {
 	idx_t aggregate_side;
 	idx_t dimension_side;
@@ -52,7 +66,7 @@ struct PartialAggregatePushdownInfo {
 	unordered_set<TableIndex> side_bindings[2];
 	vector<unique_ptr<Expression>> lower_groups;
 	column_binding_map_t<ColumnBinding> lower_group_map;
-	column_binding_map_t<LogicalType> lower_group_types;
+	vector<PushdownJoinKey> join_keys;
 };
 
 static bool IsSubset(const unordered_set<TableIndex> &bindings, const unordered_set<TableIndex> &side_bindings) {
@@ -304,23 +318,21 @@ static const Expression &GroupInput(const Expression &group) {
 }
 
 // Lower aggregate groups are join keys followed by same-side grouping columns.
-static idx_t CollectLowerSideGroups(TableIndex group_index, const vector<ColumnBinding> &join_keys,
-                                    const vector<LogicalType> &join_key_types,
+static idx_t CollectLowerSideGroups(TableIndex group_index, const vector<PushdownJoinKey> &join_keys,
                                     const vector<unique_ptr<Expression>> &aggr_groups, idx_t side,
                                     const unordered_set<TableIndex> (&side_bindings)[2],
                                     vector<unique_ptr<Expression>> &out_groups,
-                                    column_binding_map_t<ColumnBinding> &out_map,
-                                    column_binding_map_t<LogicalType> &out_types) {
+                                    column_binding_map_t<ColumnBinding> &out_map) {
 	auto add = [&](ColumnBinding binding, const LogicalType &type) {
 		if (out_map.find(binding) != out_map.end()) {
 			return;
 		}
 		out_map[binding] = ColumnBinding(group_index, ProjectionIndex(out_groups.size()));
-		out_types[binding] = type;
 		out_groups.push_back(make_uniq<BoundColumnRefExpression>(type, binding));
 	};
-	for (idx_t k = 0; k < join_keys.size(); k++) {
-		add(join_keys[k], join_key_types[k]);
+	for (auto &key : join_keys) {
+		auto &column = key.Column(side);
+		add(column.Binding(), column.GetReturnType());
 	}
 	const idx_t join_key_count = out_groups.size();
 	for (auto &group : aggr_groups) {
@@ -391,42 +403,28 @@ static bool PassesCardinalityHeuristic(const LogicalComparisonJoin &join, const 
 	           static_cast<double>(dimension_child.estimated_cardinality);
 }
 
-static bool GetJoinSideExpressions(JoinCondition &condition, const PartialAggregatePushdownInfo &info,
-                                   unique_ptr<Expression> *&aggregate_expr, unique_ptr<Expression> *&dimension_expr) {
-	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
-		return false;
-	}
-	auto left_bindings = GetExpressionBindings(condition.GetLHS());
-	auto right_bindings = GetExpressionBindings(condition.GetRHS());
-	if (left_bindings.empty() || right_bindings.empty()) {
-		return false;
-	}
-	if (IsSubset(left_bindings, info.side_bindings[info.aggregate_side]) &&
-	    IsSubset(right_bindings, info.side_bindings[info.dimension_side])) {
-		aggregate_expr = &condition.LeftReference();
-		dimension_expr = &condition.RightReference();
-		return true;
-	}
-	if (IsSubset(right_bindings, info.side_bindings[info.aggregate_side]) &&
-	    IsSubset(left_bindings, info.side_bindings[info.dimension_side])) {
-		aggregate_expr = &condition.RightReference();
-		dimension_expr = &condition.LeftReference();
-		return true;
-	}
-	return false;
-}
-
-static bool ValidateJoinConditions(LogicalComparisonJoin &join, const PartialAggregatePushdownInfo &info) {
+// A dimension that is not grouped below the join can keep its original key expression.
+static bool CollectPushdownKeys(LogicalComparisonJoin &join, const unordered_set<TableIndex> (&side_bindings)[2],
+                                vector<PushdownJoinKey> &keys, optional_idx dimension = optional_idx()) {
 	for (auto &condition : join.conditions) {
-		unique_ptr<Expression> *aggregate_expr;
-		unique_ptr<Expression> *dimension_expr;
-		if (!GetJoinSideExpressions(condition, info, aggregate_expr, dimension_expr)) {
+		if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
 			return false;
 		}
-		ColumnBinding join_key;
-		if (!GetColumnBinding(**aggregate_expr, join_key)) {
+		idx_t lhs, rhs;
+		if (!GetExpressionSide(condition.GetLHS(), side_bindings, lhs) ||
+		    !GetExpressionSide(condition.GetRHS(), side_bindings, rhs) || lhs == rhs) {
 			return false;
 		}
+		PushdownJoinKey key {condition, lhs};
+		for (idx_t side = 0; side < 2; side++) {
+			if (dimension.IsValid() && side == dimension.GetIndex()) {
+				continue;
+			}
+			if (key.Operand(side)->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+				return false;
+			}
+		}
+		keys.push_back(key);
 	}
 	return true;
 }
@@ -481,28 +479,10 @@ static bool AnalyzePushdown(LogicalAggregate &aggr, LogicalComparisonJoin &join,
 	if (apply_heuristics && !PassesCardinalityHeuristic(join, info)) {
 		return false;
 	}
-	if (!ValidateJoinConditions(join, info)) {
+	if (!CollectPushdownKeys(join, info.side_bindings, info.join_keys, info.dimension_side)) {
 		return false;
 	}
 	return HasDimensionGroup(aggr, info, !apply_heuristics && join.join_type == JoinType::INNER);
-}
-
-static void BuildLowerGroupMap(LogicalAggregate &aggr, LogicalComparisonJoin &join,
-                               PartialAggregatePushdownInfo &info) {
-	vector<ColumnBinding> join_keys;
-	vector<LogicalType> join_key_types;
-	for (auto &condition : join.conditions) {
-		unique_ptr<Expression> *aggregate_expr;
-		unique_ptr<Expression> *dimension_expr;
-		GetJoinSideExpressions(condition, info, aggregate_expr, dimension_expr);
-		ColumnBinding binding;
-		GetColumnBinding(**aggregate_expr, binding);
-		join_keys.push_back(binding);
-		join_key_types.push_back((*aggregate_expr)->GetReturnType());
-	}
-	info.join_key_count =
-	    CollectLowerSideGroups(info.lower_group_index, join_keys, join_key_types, aggr.groups, info.aggregate_side,
-	                           info.side_bindings, info.lower_groups, info.lower_group_map, info.lower_group_types);
 }
 
 static bool PassesLowerGroupHeuristic(const LogicalAggregate &aggr, const PartialAggregatePushdownInfo &info) {
@@ -590,20 +570,16 @@ static unique_ptr<LogicalComparisonJoin> CreateJoin(LogicalComparisonJoin &join,
 		new_join->children.push_back(std::move(lower_aggr));
 	}
 
-	for (auto &condition : join.conditions) {
-		unique_ptr<Expression> *aggregate_expr;
-		unique_ptr<Expression> *dimension_expr;
-		GetJoinSideExpressions(condition, info, aggregate_expr, dimension_expr);
-		ColumnBinding join_key;
-		GetColumnBinding(**aggregate_expr, join_key);
-		auto lower_binding = info.lower_group_map[join_key];
+	for (auto &key : info.join_keys) {
+		auto &dimension_expr = key.Operand(info.dimension_side);
+		auto lower_binding = info.lower_group_map.at(key.Column(info.aggregate_side).Binding());
 		auto lower_type = new_join->children[info.aggregate_side]->types[lower_binding.column_index.GetIndex()];
 		auto lower_expr = make_uniq<BoundColumnRefExpression>(lower_type, lower_binding);
 		if (info.aggregate_side == 0) {
-			new_join->conditions.emplace_back(std::move(lower_expr), (*dimension_expr)->Copy(),
+			new_join->conditions.emplace_back(std::move(lower_expr), dimension_expr->Copy(),
 			                                  ExpressionType::COMPARE_EQUAL);
 		} else {
-			new_join->conditions.emplace_back((*dimension_expr)->Copy(), std::move(lower_expr),
+			new_join->conditions.emplace_back(dimension_expr->Copy(), std::move(lower_expr),
 			                                  ExpressionType::COMPARE_EQUAL);
 		}
 	}
@@ -716,7 +692,6 @@ struct DoubleEagerSide {
 	vector<unique_ptr<Expression>> groups;
 	vector<unique_ptr<Expression>> aggregates;
 	column_binding_map_t<ColumnBinding> group_map; // original group/key binding -> lower group binding
-	column_binding_map_t<LogicalType> group_types;
 };
 
 static unique_ptr<BoundAggregateExpression> DEBindAggregate(ClientContext &context, const string &name,
@@ -859,31 +834,6 @@ static bool DEClassifyAggregates(const LogicalAggregate &aggr, const unordered_s
 	return true;
 }
 
-static bool DECollectJoinKeys(LogicalComparisonJoin &join, const unordered_set<TableIndex> (&side_bindings)[2],
-                              vector<ColumnBinding> (&join_keys)[2], vector<LogicalType> (&join_key_types)[2]) {
-	for (auto &cond : join.conditions) {
-		if (!cond.IsComparison() || cond.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
-			return false;
-		}
-		idx_t lhs_side, rhs_side;
-		if (!GetExpressionSide(cond.GetLHS(), side_bindings, lhs_side) ||
-		    !GetExpressionSide(cond.GetRHS(), side_bindings, rhs_side) || lhs_side == rhs_side) {
-			return false;
-		}
-		auto &lhs_expr = lhs_side == 0 ? cond.GetLHS() : cond.GetRHS();
-		auto &rhs_expr = lhs_side == 0 ? cond.GetRHS() : cond.GetLHS();
-		ColumnBinding lkey, rkey;
-		if (!GetColumnBinding(lhs_expr, lkey) || !GetColumnBinding(rhs_expr, rkey)) {
-			return false;
-		}
-		join_keys[0].push_back(lkey);
-		join_key_types[0].push_back(lhs_expr.GetReturnType());
-		join_keys[1].push_back(rkey);
-		join_key_types[1].push_back(rhs_expr.GetReturnType());
-	}
-	return true;
-}
-
 static bool DEValidateGroups(const LogicalAggregate &aggr, const unordered_set<TableIndex> (&side_bindings)[2]) {
 	for (auto &group : aggr.groups) {
 		ColumnBinding b;
@@ -897,12 +847,11 @@ static bool DEValidateGroups(const LogicalAggregate &aggr, const unordered_set<T
 
 static void DECollectLowerGroups(Optimizer &optimizer, const LogicalAggregate &aggr,
                                  const unordered_set<TableIndex> (&side_bindings)[2],
-                                 const vector<ColumnBinding> (&join_keys)[2],
-                                 const vector<LogicalType> (&join_key_types)[2], DoubleEagerSide (&sides)[2]) {
+                                 const vector<PushdownJoinKey> &join_keys, DoubleEagerSide (&sides)[2]) {
 	for (idx_t s = 0; s < 2; s++) {
 		sides[s].group_index = optimizer.binder.GenerateTableIndex();
-		CollectLowerSideGroups(sides[s].group_index, join_keys[s], join_key_types[s], aggr.groups, s, side_bindings,
-		                       sides[s].groups, sides[s].group_map, sides[s].group_types);
+		CollectLowerSideGroups(sides[s].group_index, join_keys, aggr.groups, s, side_bindings, sides[s].groups,
+		                       sides[s].group_map);
 	}
 }
 
@@ -953,17 +902,17 @@ static void DECreateLowerAggregates(LogicalComparisonJoin &join, DoubleEagerSide
 }
 
 static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2],
-                                                      const vector<ColumnBinding> (&join_keys)[2],
-                                                      const vector<LogicalType> (&join_key_types)[2],
+                                                      const vector<PushdownJoinKey> &join_keys,
                                                       unique_ptr<LogicalAggregate> (&lower)[2],
                                                       optional_ptr<const DoubleEagerEstimates> estimates) {
 	auto new_join = make_uniq<LogicalComparisonJoin>(JoinType::INNER);
-	auto lower_key_expr = [&](idx_t s, idx_t k) {
-		auto binding = sides[s].group_map.at(join_keys[s][k]);
-		return make_uniq<BoundColumnRefExpression>(join_key_types[s][k], binding);
-	};
-	for (idx_t k = 0; k < join_keys[0].size(); k++) {
-		new_join->conditions.emplace_back(lower_key_expr(0, k), lower_key_expr(1, k), ExpressionType::COMPARE_EQUAL);
+	for (auto &key : join_keys) {
+		auto lower_key_expr = [&](idx_t side) {
+			auto &column = key.Column(side);
+			return make_uniq<BoundColumnRefExpression>(column.GetReturnType(),
+			                                           sides[side].group_map.at(column.Binding()));
+		};
+		new_join->conditions.emplace_back(lower_key_expr(0), lower_key_expr(1), ExpressionType::COMPARE_EQUAL);
 	}
 	new_join->children.push_back(std::move(lower[0]));
 	new_join->children.push_back(std::move(lower[1]));
@@ -1049,13 +998,12 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 		return false;
 	}
 
-	vector<ColumnBinding> join_keys[2];
-	vector<LogicalType> join_key_types[2];
-	if (!DECollectJoinKeys(join, side_bindings, join_keys, join_key_types) || !DEValidateGroups(aggr, side_bindings)) {
+	vector<PushdownJoinKey> join_keys;
+	if (!CollectPushdownKeys(join, side_bindings, join_keys) || !DEValidateGroups(aggr, side_bindings)) {
 		return false;
 	}
 	DoubleEagerSide sides[2];
-	DECollectLowerGroups(optimizer, aggr, side_bindings, join_keys, join_key_types, sides);
+	DECollectLowerGroups(optimizer, aggr, side_bindings, join_keys, sides);
 
 	DoubleEagerEstimates estimates;
 	if (apply_heuristics) {
@@ -1077,7 +1025,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	unique_ptr<LogicalAggregate> lower[2];
 	DECreateLowerAggregates(join, sides, apply_heuristics ? &estimates : nullptr, lower);
 
-	auto new_join = DECreateJoin(sides, join_keys, join_key_types, lower, apply_heuristics ? &estimates : nullptr);
+	auto new_join = DECreateJoin(sides, join_keys, lower, apply_heuristics ? &estimates : nullptr);
 
 	vector<unique_ptr<Expression>> upper_aggregates;
 	if (!DECreateUpperAggregates(optimizer, aggregates, *new_join, upper_aggregates)) {
@@ -1123,30 +1071,22 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 	     aggr.grouping_sets[0].find(ProjectionIndex(0)) == aggr.grouping_sets[0].end())) {
 		return false;
 	}
-	auto &condition = join.conditions[0];
-	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL) {
-		return false;
-	}
 	PartialAggregatePushdownInfo info;
 	LogicalJoin::GetTableReferences(*join.children[0], info.side_bindings[0]);
 	LogicalJoin::GetTableReferences(*join.children[1], info.side_bindings[1]);
 	info.dimension_side = join.join_type == JoinType::LEFT ? 0 : 1;
 	info.aggregate_side = 1 - info.dimension_side;
-	unique_ptr<Expression> *aggregate_key_expr;
-	unique_ptr<Expression> *owner_key_expr;
-	if (!GetJoinSideExpressions(condition, info, aggregate_key_expr, owner_key_expr)) {
+	if (!CollectPushdownKeys(join, info.side_bindings, info.join_keys)) {
 		return false;
 	}
-	ColumnBinding owner_key;
+	auto &key = info.join_keys.front();
+	const auto owner_key = key.Column(info.dimension_side).Binding();
 	ColumnBinding group_key;
-	if (!GetColumnBinding(**owner_key_expr, owner_key) || !GetColumnBinding(*aggr.groups[0], group_key) ||
-	    group_key != owner_key) {
+	if (!GetColumnBinding(*aggr.groups[0], group_key) || group_key != owner_key) {
 		return false;
 	}
-	ColumnBinding aggregate_key;
-	if (!GetColumnBinding(**aggregate_key_expr, aggregate_key)) {
-		return false;
-	}
+	const auto aggregate_key = key.Column(info.aggregate_side).Binding();
+	auto &aggregate_key_expr = key.Operand(info.aggregate_side);
 	auto &aggregate = aggr.expressions[0]->Cast<BoundAggregateExpression>();
 	auto &aggregate_name = aggregate.Function().GetName();
 	const bool count_star = aggregate_name == "count_star";
@@ -1205,15 +1145,15 @@ bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOper
 	vector<unique_ptr<Expression>> lower_aggregates;
 	lower_aggregates.push_back(aggregate.Copy());
 	auto lower = make_uniq<LogicalAggregate>(lower_group_index, lower_aggregate_index, std::move(lower_aggregates));
-	lower->groups.push_back((*aggregate_key_expr)->Copy());
+	lower->groups.push_back(aggregate_key_expr->Copy());
 	lower->children.push_back(std::move(join.children[info.aggregate_side]));
 	lower->ResolveOperatorTypes();
 	if (lower_cardinality.IsValid()) {
 		lower->SetEstimatedCardinality(lower_cardinality.GetIndex());
 	}
 
-	auto aggregate_key_type = (*aggregate_key_expr)->GetReturnType();
-	*aggregate_key_expr =
+	auto aggregate_key_type = aggregate_key_expr->GetReturnType();
+	aggregate_key_expr =
 	    make_uniq<BoundColumnRefExpression>(aggregate_key_type, ColumnBinding(lower_group_index, ProjectionIndex(0)));
 	join.children[info.aggregate_side] = std::move(lower);
 	join.ResolveOperatorTypes();
@@ -1503,7 +1443,9 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	info.lower_aggregate_index = optimizer.binder.GenerateTableIndex();
 	info.upper_group_index = optimizer.binder.GenerateTableIndex();
 	info.upper_aggregate_index = optimizer.binder.GenerateTableIndex();
-	BuildLowerGroupMap(*aggr, *join, info);
+	info.join_key_count =
+	    CollectLowerSideGroups(info.lower_group_index, info.join_keys, aggr->groups, info.aggregate_side,
+	                           info.side_bindings, info.lower_groups, info.lower_group_map);
 	if (apply_heuristics && !PassesLowerGroupHeuristic(*aggr, info)) {
 		return false;
 	}
