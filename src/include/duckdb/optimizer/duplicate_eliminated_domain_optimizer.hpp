@@ -22,7 +22,21 @@ public:
 	explicit DuplicateEliminatedDomainOptimizer(Optimizer &optimizer);
 
 public:
-	static bool CanOptimizeDomains(const LogicalOperator &op);
+	struct Eligibility {
+		//! Return the consumer scope inherited by the children.
+		bool ObserveOperator(const LogicalOperator &op, bool under_consumer);
+		//! Return false when an expression rules out domain restriction.
+		bool CheckExpression(const Expression &expr);
+		bool CanOptimize() const {
+			return !implicit_bounds && (grouped_input || (groups && shared_input));
+		}
+
+	private:
+		bool groups = false;
+		bool grouped_input = false;
+		bool shared_input = false;
+		bool implicit_bounds = false;
+	};
 	void Optimize(unique_ptr<LogicalOperator> &op);
 
 private:

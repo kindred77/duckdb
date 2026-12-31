@@ -29,7 +29,28 @@ static bool IsDomainConsumer(const LogicalOperator &op) {
 	}
 }
 
-bool DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(const LogicalOperator &op) {
+bool DuplicateEliminatedDomainOptimizer::Eligibility::ObserveOperator(const LogicalOperator &op, bool under_consumer) {
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY && !op.Cast<LogicalAggregate>().groups.empty()) {
+		groups = true;
+		grouped_input |= under_consumer;
+	}
+	shared_input |= under_consumer && op.type == LogicalOperatorType::LOGICAL_CTE_REF;
+	return under_consumer || IsDomainConsumer(op);
+}
+
+bool DuplicateEliminatedDomainOptimizer::Eligibility::CheckExpression(const Expression &expression) {
+	optional_ptr<const BoundAggregateFunction> function;
+	if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
+		function = expression.Cast<BoundAggregateExpression>().Function();
+	} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
+		function = expression.Cast<BoundWindowExpression>().AggregateFunction().get();
+	}
+	implicit_bounds |= function && function->GetName() == "bitstring_agg" && function->HasStatisticsCallback();
+	return !implicit_bounds;
+}
+
+static bool CanOptimizeDomains(const LogicalOperator &op) {
+	DuplicateEliminatedDomainOptimizer::Eligibility eligibility;
 	struct WorkItem {
 	public:
 		//! A grouped input or CTE reader below a consumer can supply a domain.
@@ -38,42 +59,27 @@ bool DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(const LogicalOperato
 	};
 	vector<WorkItem> pending {{op, false}};
 	vector<reference<const Expression>> expressions;
-	bool has_groups = false;
-	bool has_grouped_input = false;
-	bool has_shared_input = false;
 	while (!pending.empty()) {
 		auto item = pending.back();
 		pending.pop_back();
 		auto &current = item.op.get();
-		if (current.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY &&
-		    !current.Cast<LogicalAggregate>().groups.empty()) {
-			has_groups = true;
-			has_grouped_input |= item.under_consumer;
-		}
-		has_shared_input |= item.under_consumer && current.type == LogicalOperatorType::LOGICAL_CTE_REF;
+		const auto under_consumer = eligibility.ObserveOperator(current, item.under_consumer);
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    current, [&](const unique_ptr<Expression> *expression) { expressions.push_back(**expression); });
 		while (!expressions.empty()) {
 			auto &expression = expressions.back().get();
 			expressions.pop_back();
-			optional_ptr<const BoundAggregateFunction> function;
-			if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
-				function = expression.Cast<BoundAggregateExpression>().Function();
-			} else if (expression.GetExpressionClass() == ExpressionClass::BOUND_WINDOW) {
-				function = expression.Cast<BoundWindowExpression>().AggregateFunction().get();
-			}
-			if (function && function->GetName() == "bitstring_agg" && function->HasStatisticsCallback()) {
+			if (!eligibility.CheckExpression(expression)) {
 				return false;
 			}
 			ExpressionIterator::EnumerateChildren(expression,
 			                                      [&](const Expression &child) { expressions.push_back(child); });
 		}
-		auto under_consumer = item.under_consumer || IsDomainConsumer(current);
 		for (auto child = current.children.rbegin(); child != current.children.rend(); ++child) {
 			pending.push_back({**child, under_consumer});
 		}
 	}
-	return has_grouped_input || (has_groups && has_shared_input);
+	return eligibility.CanOptimize();
 }
 
 void DuplicateEliminatedDomainOptimizer::Optimize(unique_ptr<LogicalOperator> &op) {

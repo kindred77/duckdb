@@ -229,6 +229,7 @@ NativeRuleCatalog &BuiltinRules() {
 }
 
 struct InputRuleEligibility {
+	DuplicateEliminatedDomainOptimizer::Eligibility domains;
 	bool key_domains = false;
 	bool computed_projection = false;
 	bool has_mark = false;
@@ -292,6 +293,10 @@ bool CanOptimizeScalars(ClientContext &context, const LogicalOperator &op, idx_t
 		auto current = scalar.back();
 		scalar.pop_back();
 		auto &expression = current.first.get();
+		if (eligible && (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE ||
+		                 expression.GetExpressionClass() == ExpressionClass::BOUND_WINDOW)) {
+			eligible->domains.CheckExpression(expression);
+		}
 		if (expression.GetExpressionClass() == ExpressionClass::BOUND_AGGREGATE) {
 			auto &aggregate = expression.Cast<BoundAggregateExpression>();
 			if (configure_stages && eligible && current.second == 0 &&
@@ -372,7 +377,7 @@ static bool IsFilteredSetJoin(ClientContext &context, const LogicalOperator &inp
 bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t initial_depth, CBOAdmission admission,
                      optional_ptr<InputRuleEligibility> eligible = nullptr, bool configure_stages = false) {
 	context.InterruptCheck();
-	if (HasOptimizerCallbacks(context)) {
+	if (initial_depth >= 1000 || HasOptimizerCallbacks(context)) {
 		return false;
 	}
 	vector<NativeTopKeyPair> pairs;
@@ -382,10 +387,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	}
 	struct CapabilityNode {
 		reference<const LogicalOperator> op;
-		idx_t depth;
+		uint32_t depth;
+		bool under_consumer;
 		optional_idx cte_scope;
 	};
-	vector<CapabilityNode> pending {{plan, initial_depth, {}}};
+	vector<CapabilityNode> pending {{plan, NumericCast<uint32_t>(initial_depth), false, {}}};
 	vector<pair<reference<const LogicalCTE>, optional_idx>> cte_scopes;
 	unordered_set<TableIndex> cte_producers;
 	bool has_delim = false;
@@ -527,6 +533,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 				return false;
 			}
 		}
+		const bool under_consumer = eligible && eligible->domains.ObserveOperator(op, entry.under_consumer);
 		if (op.type == LogicalOperatorType::LOGICAL_MATERIALIZED_CTE ||
 		    op.type == LogicalOperatorType::LOGICAL_RECURSIVE_CTE) {
 			auto &cte = op.Cast<LogicalCTE>();
@@ -536,11 +543,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			}
 			auto scope = cte_scopes.size();
 			cte_scopes.emplace_back(cte, entry.cte_scope);
-			pending.push_back({*cte.children[1], entry.depth + 1, scope});
-			pending.push_back({*cte.children[0], entry.depth + 1, entry.cte_scope});
+			pending.push_back({*cte.children[1], entry.depth + 1, under_consumer, scope});
+			pending.push_back({*cte.children[0], entry.depth + 1, under_consumer, entry.cte_scope});
 		} else {
 			for (auto &child : op.children) {
-				pending.push_back({*child, entry.depth + 1, entry.cte_scope});
+				pending.push_back({*child, entry.depth + 1, under_consumer, entry.cte_scope});
 			}
 		}
 	}
@@ -550,8 +557,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			eligible->filtered_set_join =
 			    grouped_input->expressions.empty() && IsFilteredSetJoin(context, *grouped_input->children.front());
 		}
-		eligible->key_domains =
-		    has_grouped_input && !recursive && DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
+		eligible->key_domains = has_grouped_input && !recursive && eligible->domains.CanOptimize();
 	}
 	return !has_delim || NativeAdmission::HasValidDelimScopes(context, plan);
 }

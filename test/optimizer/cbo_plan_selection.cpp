@@ -2277,6 +2277,18 @@ TEST_CASE("CBO fixed domains preserve duplicate demand and empty groups",
 		REQUIRE_NO_FAIL(*result);
 		REQUIRE(CHECK_COLUMN(*result, 0, {45010, 45020, 45020, Value(), Value()}));
 	};
+	// Statistics-dependent bounds above the join must see the unrestricted domain.
+	for (auto bounds : {string(), string(",0,2000")}) {
+		for (auto over : {string(), string(" OVER ()")}) {
+			auto sql = "SELECT bitstring_agg(d.k" + bounds + ")" + over + ", " + (over.empty() ? "sum(a.s)" : "a.s") +
+			           " FROM (VALUES (1),(2),(2),(NULL),(2000)) d(k) LEFT JOIN "
+			           "(SELECT k,sum(v) s FROM projected_fact GROUP BY k) a USING(k)";
+			CAPTURE(sql);
+			auto joins = ComparisonJoinCandidates(con, sql);
+			CHECK(joins.count(JoinType::LEFT));
+			CHECK(bool(joins.count(JoinType::SEMI)) == !bounds.empty());
+		}
+	}
 	check("sum(v)", true);
 	check("sum(v)::BIGINT", false);
 	REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='duplicate_eliminated_domain'"));
