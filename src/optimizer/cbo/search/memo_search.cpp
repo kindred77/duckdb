@@ -53,11 +53,10 @@ struct MemoSearch::State {
 		}
 	}
 
-	void RecordDependencies(GroupExpressionId expression, RuleId rule) {
-		auto identity = memo.GetLogicalExpressionIdentity(expression);
+	void RecordDependencies(idx_t identity, RuleId rule) {
 		if (rules->HasGlobalExplorationDependency(rule)) {
 			global_expressions.insert(identity);
-		} else if (rules->HasStatisticsExplorationDependency(rule)) {
+		} else if (rules->HasStatisticsExplorationDependency(rule) && !global_expressions.count(identity)) {
 			statistics_rules[identity].insert(rule.index);
 		}
 	}
@@ -144,7 +143,9 @@ struct MemoSearch::State {
 		optional<vector<RuleId>> narrowed;
 		auto apply = [&](RuleId rule, idx_t prefix) {
 			if (rules->RootEligible(expression, rule)) {
-				RecordDependencies(expression, rule);
+				if (cacheable) {
+					RecordDependencies(identity, rule);
+				}
 				if (narrowed) {
 					narrowed->push_back(rule);
 				}
