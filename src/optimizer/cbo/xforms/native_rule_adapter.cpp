@@ -1412,13 +1412,12 @@ MemoBinding MemoBinding::BindGroupLeaves(const Memo &memo, GroupExpressionId exp
 
 struct NativeBindingCursor::State {
 	struct Frame {
-		Frame(GroupId group, const MemoPattern &pattern, optional_ptr<const Frame> parent = nullptr)
-		    : group(group), pattern(pattern), depth(parent ? parent->depth + 1 : 0), parent(parent) {
+		Frame(GroupId group, const MemoPattern &pattern, idx_t depth = 0)
+		    : group(group), pattern(pattern), depth(depth) {
 		}
 		GroupId group;
 		reference<const MemoPattern> pattern;
 		idx_t depth;
-		optional_ptr<const Frame> parent;
 		bool started = false;
 		bool initialized = false;
 		bool opaque_emitted = false;
@@ -1500,7 +1499,8 @@ struct NativeBindingCursor::State {
 				}
 			}
 		}
-		if (memo.ContainsCircularDependencies(expression)) {
+		// Memo rejects indirect cycles. Only an explicit root bypasses NextLogicalGroupExpression's self-loop check.
+		if (!frame.enumerate_members && memo.ContainsCircularDependencies(expression)) {
 			return false;
 		}
 		const auto &pattern = frame.pattern.get();
@@ -1563,7 +1563,7 @@ struct NativeBindingCursor::State {
 			}
 		}
 		const auto origin = this->pattern.input_origin;
-		if (frame.parent && origin != MemoPattern::InputOrigin::ANY &&
+		if (frame.depth != 0 && origin != MemoPattern::InputOrigin::ANY &&
 		    (origin == MemoPattern::InputOrigin::ORIGINAL || type != LogicalOperatorType::LOGICAL_GET) &&
 		    memo.GetExpressionOrigin(expression)) {
 			return false;
@@ -1585,7 +1585,7 @@ struct NativeBindingCursor::State {
 			if (frame.children.size() == index) {
 				const auto &child =
 				    frame.child_pattern ? *frame.child_pattern : frame.pattern.get().Child(index, groups.size());
-				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame));
+				frame.children.push_back(make_uniq<Frame>(groups[index], child, frame.depth + 1));
 			}
 			if (Advance(*frame.children[index])) {
 				frame.children.resize(++index);
@@ -1611,14 +1611,6 @@ struct NativeBindingCursor::State {
 		}
 		if (!frame.initialized) {
 			if (!frame.started) {
-				const auto owner = memo.ResolveGroup(frame.group);
-				if (!frame.pattern.get().group_leaf) {
-					for (auto ancestor = frame.parent; ancestor; ancestor = ancestor->parent) {
-						if (memo.ResolveGroup(ancestor->group) == owner) {
-							return false;
-						}
-					}
-				}
 				if (!Step()) {
 					return false;
 				}

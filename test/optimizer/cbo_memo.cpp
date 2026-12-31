@@ -1131,6 +1131,13 @@ TEST_CASE("CBO Memo direct ancestor aliases preserve reordered executable output
 	MemoBinding binding;
 	CHECK(excluded.Next(binding) == MemoBindingResult::EXHAUSTED);
 	for (auto requested : {ancestor, child}) {
+		NativeBindingCursor cursor(memo, requested, MemoPattern::CreateFilterRegionPattern(), budget);
+		REQUIRE(cursor.Next(binding) == MemoBindingResult::MATCHED);
+		CHECK(binding.group == requested);
+		CHECK(binding.expression == finite);
+		REQUIRE(binding.children.size() == 1);
+		CHECK(binding.children.front().group == memo.GetChildGroups(finite).front());
+		CHECK(cursor.Next(binding) == MemoBindingResult::EXHAUSTED);
 		auto exported = memo.ExtractLogicalPlan(requested, *binder, budget);
 		CHECK(exported->types == vector<LogicalType> {LogicalType::INTEGER, LogicalType::INTEGER});
 		CHECK(exported->GetColumnBindings().size() == 2);
