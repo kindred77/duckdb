@@ -308,13 +308,15 @@ struct AggregateEstimator {
 				objects.push_back(MakeAggregateObject(bound, state_sizes[index]));
 				has_filters |= bool(bound.GetFilter());
 				has_non_distinct |= !bound.IsDistinct();
-				has_distinct |= bound.IsDistinct();
 			}
 			if (aggregate.grouping_sets.empty()) {
 				while (all.size() < aggregate.groups.size()) {
 					work.Step();
 					all.insert(ProjectionIndex(all.size()));
 				}
+			}
+			if (!has_distinct) {
+				return;
 			}
 			while (expressions.size() < aggregate.expressions.size()) {
 				if (!copy) {
@@ -348,6 +350,7 @@ struct AggregateEstimator {
 				expressions.push_back(std::move(copy));
 				child = filter = 0;
 			}
+			info = DistinctAggregateCollectionInfo::Create(expressions);
 		}
 	};
 
@@ -436,7 +439,6 @@ struct AggregateEstimator {
 			if (!ungrouped && !bindings) {
 				cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(cursor.objects);
 			}
-			cursor.info = DistinctAggregateCollectionInfo::Create(cursor.expressions);
 			work.budget.CheckInterrupt();
 			cursor.awaiting_first_output = !cursor.has_distinct && (threads == 1 || count == 1);
 			cursor.empty_state_bytes = ungrouped ? output.group_state_bytes : 0;
@@ -1382,6 +1384,7 @@ struct AggregateEstimator {
 		const auto hash = implementation == CostOperation::HASH_AGGREGATE || (ungrouped && has_distinct);
 		if (hash && !cursor.hash) {
 			cursor.hash = make_uniq<AggregateHashProgress>();
+			cursor.hash->has_distinct = has_distinct;
 			cursor.hash->state_sizes.reserve(state_expressions);
 		}
 		auto &input_statistics = cursor.input_statistics;
