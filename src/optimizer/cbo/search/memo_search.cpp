@@ -1088,6 +1088,9 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 	state->provider_version = version;
 	state->observed_memo_version = state->CurrentVersion();
 }
+const vector<bool> &MemoSearch::GetExplorationRules() const {
+	return state->enabled;
+}
 bool MemoSearch::HasExplorationRules() const {
 	return state->has_exploration_rules;
 }

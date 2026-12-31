@@ -2362,7 +2362,9 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 				state->completed_root = State::CompletedRoot {result.best->context, state->memo.GetRevision(),
 				                                              state->memo.GetExpressionCount()};
 			}
-			state->stage_results.push_back({stage.id, result, exploration_rules, used});
+			// Pricing recovery can reuse the previous stage's jobs but never requests exploration.
+			const auto &active_rules = stage.resume_pricing ? exploration_rules : state->jobs.GetExplorationRules();
+			state->stage_results.push_back({stage.id, result, active_rules, used});
 			if (result.outcome == SearchOutcome::BUDGET_WITH_PLAN ||
 			    result.outcome == SearchOutcome::BUDGET_WITHOUT_PLAN) {
 				return {best ? SearchOutcome::BUDGET_WITH_PLAN : SearchOutcome::BUDGET_WITHOUT_PLAN, std::move(best)};

@@ -6313,6 +6313,56 @@ TEST_CASE("CBO frontier retains a larger conditional estimate with a smaller req
 	con.Rollback();
 }
 
+TEST_CASE("CBO reports only exploration rules admitted in each stage", "[cbo][cbo_stage_mask]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT 42");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	Optimizer optimizer(*planner.binder, *con.context);
+	NativeRuleRegistry registry;
+	for (idx_t stage : {idx_t(10), idx_t(20)}) {
+		NativeRuleDefinition rule;
+		rule.name = "stage_projection_" + to_string(stage);
+		rule.stages = set<idx_t> {stage};
+		rule.pattern = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_PROJECTION,
+		                                                  {MemoPattern::CreateGroupPattern()});
+		rule.legal = [](const MemoBinding &, NativeRuleContext &) {
+			return true;
+		};
+		rule.generate = [](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		};
+		registry.RegisterRule(std::move(rule));
+	}
+	SearchBudget budget(*con.context, 100000);
+	NativeStatisticsProvider statistics(*con.context, memo, budget);
+	PhysicalSearchSession provider(*con.context, memo, statistics);
+	NativeRuleSearch rules(optimizer, memo, budget, registry);
+	SearchEngine engine(memo, statistics, budget, provider, true, 100000, &rules, true);
+	RequiredProperties required;
+	required.columns = provider.GetOutputColumns(root, budget);
+	vector<RuleId> selected {RuleId(0), RuleId(1)};
+	auto result = engine.OptimizeStages(root, required, {{SearchStageId(10), selected}, {SearchStageId(20), selected}});
+	REQUIRE(result.outcome == SearchOutcome::COMPLETED);
+	REQUIRE(engine.GetStageResults().size() == 2);
+	for (const auto &stage : engine.GetStageResults()) {
+		vector<bool> dispatched(2, false);
+		for (auto &event : engine.GetJobEvents()) {
+			if (event.stage == stage.stage.index && event.type == SearchEventType::CREATED &&
+			    event.key.type == SearchTaskType::TRANSFORM) {
+				dispatched.at(event.key.request) = true;
+			}
+		}
+		REQUIRE(dispatched.at(stage.stage.index == 10 ? 0 : 1));
+		CHECK(stage.exploration_rules == dispatched);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO frozen stage rule sets defer native Join exploration while retaining complete implementations",
           "[cbo][cbo_stage_sequence][cbo_a55_stage_rules]") {
 	const auto pruning = GENERATE(false, true);

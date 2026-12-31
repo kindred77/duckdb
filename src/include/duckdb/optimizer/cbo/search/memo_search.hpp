@@ -17,6 +17,8 @@ public:
 	static vector<bool> RuleMask(const vector<RuleId> &selection, idx_t rule_count, SearchBudget &budget);
 	vector<bool> SelectExplorationRules(const optional<vector<RuleId>> &selection) const;
 	void Prepare(idx_t stage = 0, optional<vector<bool>> exploration_rules = nullopt);
+	//! Enabled rules after applying the prepared stage's restrictions.
+	const vector<bool> &GetExplorationRules() const;
 	bool HasExplorationRules() const;
 	MemoState GetState(GroupId group) const;
 	SearchTaskId ScheduleExploration(SearchScheduler &scheduler, GroupId group);
