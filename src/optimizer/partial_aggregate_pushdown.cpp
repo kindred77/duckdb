@@ -69,21 +69,6 @@ struct PartialAggregatePushdownInfo {
 	vector<PushdownJoinKey> join_keys;
 };
 
-static bool IsSubset(const unordered_set<TableIndex> &bindings, const unordered_set<TableIndex> &side_bindings) {
-	for (auto &binding : bindings) {
-		if (side_bindings.find(binding) == side_bindings.end()) {
-			return false;
-		}
-	}
-	return true;
-}
-
-static unordered_set<TableIndex> GetExpressionBindings(const Expression &expr) {
-	unordered_set<TableIndex> bindings;
-	LogicalJoin::GetExpressionBindings(expr, bindings);
-	return bindings;
-}
-
 static bool GetColumnBinding(const Expression &expr, ColumnBinding &binding) {
 	if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
 		return false;
@@ -288,19 +273,21 @@ static bool GetPushdownOperators(LogicalOperator &op, LogicalAggregate *&aggr, L
 
 static bool GetExpressionSide(const Expression &expr, const unordered_set<TableIndex> (&side_bindings)[2],
                               idx_t &side) {
-	auto bindings = GetExpressionBindings(expr);
-	if (bindings.empty()) {
+	bool referenced = false;
+	bool left = true;
+	bool right = true;
+	ExpressionIterator::VisitExpression<BoundColumnRefExpression>(expr, [&](const BoundColumnRefExpression &ref) {
+		D_ASSERT(ref.Depth() == 0);
+		referenced = true;
+		auto table = ref.Binding().table_index;
+		left = left && side_bindings[0].count(table);
+		right = right && side_bindings[1].count(table);
+	});
+	if (!referenced || (!left && !right)) {
 		return false;
 	}
-	if (IsSubset(bindings, side_bindings[0])) {
-		side = 0;
-		return true;
-	}
-	if (IsSubset(bindings, side_bindings[1])) {
-		side = 1;
-		return true;
-	}
-	return false;
+	side = left ? 0 : 1;
+	return true;
 }
 
 // Keep the conversion above the join: unmatched source values may be out of range.
@@ -680,9 +667,8 @@ BuildFinalProjection(Optimizer &optimizer, LogicalAggregate &aggr, unique_ptr<Lo
 //===--------------------------------------------------------------------===//
 
 struct DoubleEagerAggregate {
-	idx_t aggregate_pos = 0;
+	reference<const BoundAggregateExpression> source;
 	idx_t side = 0;          // side that owns the aggregate input; COUNT_STAR uses side 0
-	LogicalType return_type; // original aggregate return type (final projection casts back to this)
 	idx_t partial_pos = 0;   // position of this aggregate's partial within its side's lower aggregate
 };
 
@@ -794,14 +780,6 @@ static bool DEEstimateCollapse(RelationStatsExtractor &extractor, LogicalCompari
 
 static bool DECanRepeatAggregateState(const BoundAggregateExpression &aggr) {
 	auto &name = aggr.Function().GetName();
-	if (name == "decimal_average") {
-		return false;
-	}
-	for (auto &child : aggr.GetChildren()) {
-		if (IsAggregateStateFromFunction(child->GetReturnType(), "decimal_average")) {
-			return false;
-		}
-	}
 	if ((name != "sum" && name != "avg") || aggr.GetChildren().empty()) {
 		return true;
 	}
@@ -811,8 +789,7 @@ static bool DECanRepeatAggregateState(const BoundAggregateExpression &aggr) {
 
 static bool DEClassifyAggregates(const LogicalAggregate &aggr, const unordered_set<TableIndex> (&side_bindings)[2],
                                  vector<DoubleEagerAggregate> &aggregates) {
-	for (idx_t i = 0; i < aggr.expressions.size(); i++) {
-		auto &expr = aggr.expressions[i];
+	for (auto &expr : aggr.expressions) {
 		if (expr->GetExpressionClass() != ExpressionClass::BOUND_AGGREGATE) {
 			return false;
 		}
@@ -821,9 +798,7 @@ static bool DEClassifyAggregates(const LogicalAggregate &aggr, const unordered_s
 		    !bound.Function().HasStateFinalizeCallback() || !DECanRepeatAggregateState(bound)) {
 			return false;
 		}
-		DoubleEagerAggregate de;
-		de.aggregate_pos = i;
-		de.return_type = bound.GetReturnType();
+		DoubleEagerAggregate de {bound};
 		if (!bound.GetChildren().empty()) {
 			if (!GetExpressionSide(*bound.GetChildren()[0], side_bindings, de.side)) {
 				return false;
@@ -855,8 +830,8 @@ static void DECollectLowerGroups(Optimizer &optimizer, const LogicalAggregate &a
 	}
 }
 
-static bool DEBuildLowerSides(Optimizer &optimizer, const LogicalAggregate &aggr,
-                              vector<DoubleEagerAggregate> &aggregates, DoubleEagerSide (&sides)[2]) {
+static bool DEBuildLowerSides(Optimizer &optimizer, vector<DoubleEagerAggregate> &aggregates,
+                              DoubleEagerSide (&sides)[2]) {
 	for (idx_t s = 0; s < 2; s++) {
 		sides[s].aggregate_index = optimizer.binder.GenerateTableIndex();
 		// Only partial states on the opposite side consume this multiplicity.
@@ -874,8 +849,7 @@ static bool DEBuildLowerSides(Optimizer &optimizer, const LogicalAggregate &aggr
 
 	// Per-side exported states for each measured aggregate.
 	for (auto &de : aggregates) {
-		auto aggregate_copy =
-		    unique_ptr_cast<Expression, BoundAggregateExpression>(aggr.expressions[de.aggregate_pos]->Copy());
+		auto aggregate_copy = unique_ptr_cast<Expression, BoundAggregateExpression>(de.source.get().Copy());
 		auto partial = ExportAggregateFunction::Bind(std::move(aggregate_copy));
 		if (!partial->GetReturnType().IsAggregateState()) {
 			return false;
@@ -1018,7 +992,7 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 			return false;
 		}
 	}
-	if (AggregateArgumentsCanThrow(optimizer, op) || !DEBuildLowerSides(optimizer, aggr, aggregates, sides)) {
+	if (AggregateArgumentsCanThrow(optimizer, op) || !DEBuildLowerSides(optimizer, aggregates, sides)) {
 		return false;
 	}
 
@@ -1039,9 +1013,10 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 	    BuildFinalProjection(optimizer, aggr, std::move(upper_aggr), replacement_map,
 	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
 		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
-		                         if (finalized->GetReturnType() != aggregates[j].return_type) {
+		                         const auto &return_type = aggregates[j].source.get().GetReturnType();
+		                         if (finalized->GetReturnType() != return_type) {
 			                         return BoundCastExpression::AddCastToType(optimizer.context, std::move(finalized),
-			                                                                   aggregates[j].return_type);
+			                                                                   return_type);
 		                         }
 		                         return finalized;
 	                         });
