@@ -442,7 +442,7 @@ public:
 	                      SearchStageId stage = SearchStageId(0), OptimizationInputs inputs = {});
 	//! Share completed roots only when implementation availability and pricing are stage independent.
 	enum class StagePricing : uint8_t { PER_STAGE, INVARIANT };
-	SearchResult OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
+	SearchResult OptimizeStages(GroupId group, RequiredProperties required, vector<SearchStage> stages,
 	                            SearchEnvironment environment = {}, OptimizationInputs inputs = {},
 	                            StagePricing pricing = StagePricing::PER_STAGE);
 	const vector<SearchStageResult> &GetStageResults() const;

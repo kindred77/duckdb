@@ -2309,11 +2309,10 @@ SearchResult SearchEngine::OptimizeStage(GroupId group, RequiredProperties requi
 	return state->RunScheduler(stage, resume);
 }
 
-SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required, const vector<SearchStage> &stages,
-                                          SearchEnvironment environment, OptimizationInputs inputs,
-                                          StagePricing pricing) {
+SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties required,
+                                          const vector<SearchStage> sequence, SearchEnvironment environment,
+                                          OptimizationInputs inputs, StagePricing pricing) {
 	return state->Run([&]() -> SearchResult {
-		auto sequence = stages;
 		ValidateStages(sequence, state->budget, [&](const SearchStage &stage) {
 			auto enabled = state->jobs.SelectExplorationRules(stage.exploration_rules);
 			auto entry = state->frozen_stage_rules.try_emplace(stage.id.index, std::move(enabled));
