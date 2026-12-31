@@ -2985,6 +2985,7 @@ vector<RuleId> RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 
 	NativeRuleDefinition eager;
 	eager.name = "double_eager_aggregate_pushdown";
+	eager.stage_independent = true;
 	eager.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	eager.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	eager.pattern = aggregate(MemoPattern::CreateProjectedJoinPattern(

@@ -1536,13 +1536,25 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	con.Rollback();
 }
 
-TEST_CASE("CBO expands each grouping set binding once across stages", "[cbo][cbo_grouping_binding]") {
+TEST_CASE("CBO reuses aggregate bindings across stages without merging distinct inputs",
+          "[cbo][cbo_grouping_binding][cbo_aggregate_binding]") {
+	const auto eager = GENERATE(false, true);
+	const string rule = eager ? "double_eager_aggregate_pushdown" : "native_grouping_sets";
+	CAPTURE(rule);
 	DuckDB db(nullptr);
 	Connection con(db);
+	if (eager) {
+		NativeAggregateTables(con);
+	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),()) UNION ALL "
-	                  "SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),(),())");
+	if (eager) {
+		parser.ParseQuery("SELECT d.k,sum(f.v) FROM native_fact f JOIN native_dim d ON f.k=d.k GROUP BY d.k UNION ALL "
+		                  "SELECT d.k,sum(f.v) FROM native_dim d JOIN native_fact f ON d.k=f.k GROUP BY d.k");
+	} else {
+		parser.ParseQuery("SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),()) UNION ALL "
+		                  "SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),(),())");
+	}
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	planner.plan->ResolveOperatorTypes();
@@ -1555,7 +1567,7 @@ TEST_CASE("CBO expands each grouping set binding once across stages", "[cbo][cbo
 	RegisterNativeAggregateRules(registry);
 	vector<RuleId> rules;
 	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
-		if (registry.GetRuleName(RuleId(i)) == "native_grouping_sets") {
+		if (registry.GetRuleName(RuleId(i)) == rule) {
 			rules.emplace_back(i);
 		}
 	}
