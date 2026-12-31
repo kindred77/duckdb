@@ -389,6 +389,11 @@ def float_joins(args, root, composite=False):
         (99710, "i>=0", f"count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0),{partial}"),
         (99714, "i>=0", f"{partial},{shared}"),
         (99718, "i>=0", f"{shared},{partial}"),
+        # Identical filtered counts after normalization can have different update orders before it.
+        (99722, "j>=0", "count(CASE WHEN j<2 THEN j END) FILTER (WHERE j>=0)"),
+        (99726, "j>=0", "count(j) FILTER (WHERE j>=0 AND j<2)"),
+        (99730, "i>=0", "count(CASE WHEN j=1 THEN j END) FILTER (WHERE j>=0)"),
+        (99734, "i>=0", "count(j) FILTER (WHERE j>=0 AND j=1)"),
     ):
         source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
         for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
