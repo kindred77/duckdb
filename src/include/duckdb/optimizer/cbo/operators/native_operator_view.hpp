@@ -47,6 +47,8 @@ struct NativeScalarProperties {
 	idx_t right_batch_keys = 0;
 	//! Bytes per row of owned fixed-width result and intermediate vectors in this projection.
 	idx_t fixed_projection_width = 0;
+	bool projection_references_only = true;
+	bool has_integer_finalize_output = false;
 	bool fixed_literals_only = true;
 	bool supported_bindings = true;
 	bool can_push_order = true;

@@ -2053,6 +2053,24 @@ TEST_CASE("CBO frozen scalar properties retain binding and evaluation constraint
 	con.Rollback();
 }
 
+TEST_CASE("CBO scalar properties distinguish projection outputs from nested finalizers",
+          "[cbo][cbo_scalar_properties]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE totals(s HUGEINT, n BIGINT)"));
+	con.BeginTransaction();
+	Memo memo;
+	const auto mode = GENERATE(0, 1, 2, 3);
+	const vector<string> outputs {"s, n", "n, 1", "n, __internal_integer_avg_finalize(s, n)",
+	                              "n, __internal_integer_avg_finalize(s, n) + 1"};
+	auto root = BindCandidateQuery(con, memo, "SELECT " + outputs[mode] + " FROM totals");
+	const auto &snapshot = memo.GetOperatorSnapshot(memo.GetRepresentativeExpressionId(root));
+	const auto &scalar = snapshot.GetScalarProperties([]() {});
+	CHECK(scalar.projection_references_only == (mode == 0));
+	CHECK(scalar.has_integer_finalize_output == (mode == 2));
+	con.Rollback();
+}
+
 TEST_CASE("CBO output metadata reads only visit owned output columns", "[cbo][cbo_output_layout]") {
 	DuckDB db(nullptr);
 	Connection con(db);

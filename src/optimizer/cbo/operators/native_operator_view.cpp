@@ -777,6 +777,9 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 				checkpoint();
 				auto &root = *op.expressions[next_root++];
 				result.can_push_order = result.can_push_order && !root.IsVolatile() && !root.CanThrow();
+				if (projection && root.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+					result.projection_references_only = false;
+				}
 				pending.push_back({root, 0, projection, 0});
 			}
 		} else {
@@ -852,6 +855,9 @@ void NativeScalarWalk::Run(const LogicalOperator &op, const std::function<void()
 					const auto type = expression.GetReturnType().InternalType();
 					D_ASSERT(TypeIsConstantSize(type));
 					result.fixed_projection_width += GetTypeIdSize(type);
+					if (!entry.depth && properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY)) {
+						result.has_integer_finalize_output = true;
+					}
 				}
 			}
 			if (projection || op.type == LogicalOperatorType::LOGICAL_FILTER ||

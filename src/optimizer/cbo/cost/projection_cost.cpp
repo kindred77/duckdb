@@ -3,10 +3,8 @@
 #include "../metadata/source_statistics.hpp"
 #include "duckdb/optimizer/cbo/search/binding_prefix_index.hpp"
 #include "duckdb/execution/projection_plan.hpp"
-#include "duckdb/function/scalar/projection_cost.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
-#include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/operator/logical_filter.hpp"
 #include "duckdb/planner/operator/logical_projection.hpp"
 namespace duckdb {
@@ -44,21 +42,6 @@ struct ProjectionCostInputs {
 			}
 		}
 		return *index;
-	}
-
-	void AddExpression(const Expression &expression) {
-		can_omit_projection =
-		    can_omit_projection && expression.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
-		if (expression.GetExpressionClass() != ExpressionClass::BOUND_FUNCTION) {
-			return;
-		}
-		const auto &properties = expression.Cast<BoundFunctionExpression>().Function().GetProperties();
-		if (properties.GetGenericProperties().empty()) {
-			return;
-		}
-		if (properties.GetBooleanProperty(FIXED_RESULT_VECTOR_PROPERTY)) {
-			integer_finalize = integer_finalize || properties.GetBooleanProperty(INTEGER_FINALIZE_PROPERTY);
-		}
 	}
 
 private:
@@ -437,11 +420,8 @@ public:
 			projection->can_omit_projection = false;
 			filter.reset();
 		} else if (!filter) {
-			const auto &expressions = snapshot.GetOperator().expressions;
-			for (; next < expressions.size(); ++next) {
-				work.Step();
-				projection->AddExpression(*expressions[next]);
-			}
+			projection->can_omit_projection = scalar.projection_references_only;
+			projection->integer_finalize = scalar.has_integer_finalize_output;
 			projection->vector_expressions = scalar.batch_projection_nodes;
 			projection->fixed_result_bytes = double(scalar.fixed_projection_width) * STANDARD_VECTOR_SIZE;
 		}
@@ -472,7 +452,6 @@ private:
 	bool pass_through = false;
 	shared_ptr<const CostProgram> filter;
 	BindingPrefixIndex index;
-	idx_t next = 0;
 	shared_ptr<ProjectionCostInputs> projection = make_shared_ptr<ProjectionCostInputs>();
 	ProjectionCostProgress progress;
 };
