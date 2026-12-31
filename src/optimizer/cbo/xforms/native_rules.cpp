@@ -2914,6 +2914,7 @@ vector<RuleId> RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 
 	NativeRuleDefinition grouping;
 	grouping.name = "native_grouping_sets";
+	grouping.stage_independent = true;
 	grouping.option = OptimizerType::GROUPING_SETS;
 	grouping.dependency = NativeRuleDependency::BINDING_LAYOUTS;
 	grouping.pattern = aggregate(MemoPattern::CreateGroupPattern());

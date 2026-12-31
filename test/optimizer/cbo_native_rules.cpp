@@ -1536,6 +1536,45 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 	con.Rollback();
 }
 
+TEST_CASE("CBO expands each grouping set binding once across stages", "[cbo][cbo_grouping_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	con.BeginTransaction();
+	Parser parser(*con.context);
+	parser.ParseQuery("SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),()) UNION ALL "
+	                  "SELECT i, count(*) FROM range(10) t(i) GROUP BY GROUPING SETS ((i),(),())");
+	Planner planner(*con.context);
+	planner.CreatePlan(std::move(parser.statements[0]));
+	planner.plan->ResolveOperatorTypes();
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+	auto inputs = memo.GetChildGroups(memo.GetRepresentativeExpressionId(root));
+	REQUIRE(inputs.size() == 2);
+	NativeRuleRegistry registry;
+	RegisterNativeAggregateRules(registry);
+	vector<RuleId> rules;
+	for (idx_t i = 0; i < registry.GetRuleCount(); i++) {
+		if (registry.GetRuleName(RuleId(i)) == "native_grouping_sets") {
+			rules.emplace_back(i);
+		}
+	}
+	REQUIRE(rules.size() == 1);
+	SearchBudget budget(*con.context, 100000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	for (idx_t stage = 0; stage < 2; stage++) {
+		search.GetMemoSearch().Prepare(stage);
+		for (auto input : inputs) {
+			auto projection = memo.GetRepresentativeExpressionId(input);
+			auto head = memo.GetRepresentativeExpressionId(memo.GetChildGroups(projection).at(0));
+			REQUIRE(search.ApplyRule(head, rules.front()) == NativeRuleResult::COMPLETED);
+		}
+		REQUIRE(search.GetRuleTriggers().size() == 2);
+		REQUIRE(search.GetCandidateRecords().size() == 2);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("CBO reuses completed TopN bindings across stages without merging different orders",
           "[cbo][cbo_topn_binding]") {
 	DuckDB db(nullptr);
