@@ -8,6 +8,7 @@
 #include "duckdb/planner/expression/expression_barrier.hpp"
 #include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_conjunction_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/planner/expression/bound_function_expression.hpp"
 #include "duckdb/planner/expression/bound_operator_expression.hpp"
@@ -895,9 +896,10 @@ CommonSubExpressionOptimizer::SharedAggregateGroups(const LogicalAggregate &sour
 	return result;
 }
 
-idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+idx_t CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
     const LogicalAggregate &aggregate, const vector<idx_t> &filters,
-    const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs, optional_idx grouping_set,
+    const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
+    const std::function<bool(unique_ptr<Expression>)> &survives, optional_idx grouping_set,
     const std::function<void()> &checkpoint) {
 	CSEReplacementState state;
 	state.checkpoint = checkpoint;
@@ -946,18 +948,33 @@ idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 				continue;
 			}
 		}
-		// A shared operand stays non-foldable through nested ANDs. An OR can fold to true independently.
+		// An AND needs all its operands. An OR can still have an independent true branch.
 		vector<reference<const Expression>> pending {filter};
 		while (!pending.empty()) {
 			auto &current = pending.back().get();
 			pending.pop_back();
+			if (current.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
+				auto copy = current.Copy();
+				idx_t slots = 0;
+				auto project = [&](unique_ptr<Expression> &expr, optional_ptr<CSENode> node) {
+					if (node) {
+						expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(), slots++);
+					}
+				};
+				VisitProjectionInputs(copy, *layer, project);
+				if (slots && survives(std::move(copy))) {
+					count++;
+					break;
+				}
+				continue;
+			}
 			for (auto &child : current.Cast<BoundConjunctionExpression>().GetChildren()) {
 				if (layer->Replacement(*child)) {
 					count++;
 					pending.clear();
 					break;
 				}
-				if (child->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+				if (child->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
 					pending.emplace_back(*child);
 				}
 			}

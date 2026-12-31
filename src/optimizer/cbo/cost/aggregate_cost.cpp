@@ -33,6 +33,7 @@
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -1080,7 +1081,6 @@ struct AggregateEstimator {
 			}
 			cursor.prepared = metadata.PrepareFunctionMetadata(expression, work, selected_input, child_columns,
 			                                                   cursor.metadata.get());
-			cursor.metadata.reset();
 		}
 		return cursor.prepared->Cast<LogicalAggregate>();
 	}
@@ -1213,10 +1213,35 @@ struct AggregateEstimator {
 		// so the conjunction cannot fold away as it would before common expression extraction.
 		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
 		    (cursor.bindings || BaseAggregateHashTable::CanCluster(cursor.regular_clustered))) {
+			auto survives = [&](unique_ptr<Expression> predicate) {
+				// Do not invoke arbitrary functions again when checking for a constant disjunct.
+				vector<reference<const Expression>> pending {*predicate};
+				while (!pending.empty()) {
+					work.budget.RecordMandatoryWork();
+					auto &expr = pending.back().get();
+					pending.pop_back();
+					auto type = expr.GetExpressionType();
+					if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION &&
+					    expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+					    expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+					    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+					    type != ExpressionType::OPERATOR_IS_NULL && type != ExpressionType::OPERATOR_IS_NOT_NULL &&
+					    !BoundComparisonExpression::IsComparison(expr)) {
+						return false;
+					}
+					ExpressionIterator::EnumerateChildren(
+					    expr, [&](const Expression &child) { pending.emplace_back(child); });
+				}
+				StatisticsPropagator propagator(context, [&]() { work.budget.RecordMandatoryWork(); });
+				auto &columns = cursor.metadata->columns;
+				propagator.PropagateExpressionStatistics(predicate, std::move(columns));
+				columns = propagator.GetStatisticsMap();
+				return predicate->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT;
+			};
 			auto filtered_count = [&](optional_idx set) {
-				return cursor.filtered_clustered + CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+				return cursor.filtered_clustered + CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
 				                                       aggregate, cursor.removed_conjunctions, cursor.sharing_inputs,
-				                                       set, [&]() { work.budget.RecordMandatoryWork(); });
+				                                       survives, set, [&]() { work.budget.RecordMandatoryWork(); });
 			};
 			if (rewrite == Rewrite::EXPAND) {
 				// Column references do not contribute common expressions. Scalar branches keep filters inline.
@@ -1332,7 +1357,7 @@ struct AggregateEstimator {
 						cursor.removed_conjunctions.push_back(i);
 					} else if (metadata.common_subexpressions_enabled) {
 						auto &filter = original.Cast<BoundAggregateExpression>().GetFilter();
-						if (filter && filter->GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
+						if (filter && filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
 							cursor.removed_conjunctions.push_back(i);
 						}
 					}
@@ -1345,6 +1370,7 @@ struct AggregateEstimator {
 		if (!cursor.separate_updates) {
 			cursor.separate_updates =
 			    grouped_hash && SeparateUpdates(snapshot.GetOperator().Cast<LogicalAggregate>(), cursor, work);
+			cursor.metadata.reset();
 		}
 		cursor.scalar.Run(
 		    aggregate, [&]() { work.Step(); }, nullptr);
@@ -1560,6 +1586,7 @@ struct AggregateEstimator {
 	                                LimitedDistinctProgress &cursor) {
 		auto &cost = result.cost;
 		auto &aggregate = PrepareAggregateInput(expression, owner.children[0].get(), work, cursor);
+		cursor.metadata.reset();
 		if (!cursor.checked) {
 			program.Validate(aggregate);
 			if (!cursor.perfect) {

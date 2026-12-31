@@ -68,11 +68,12 @@ public:
 	static vector<bool> SharedAggregateGroups(const LogicalAggregate &source, const std::function<void()> &checkpoint,
 	                                          optional_ptr<const vector<unique_ptr<Expression>>> prepared = nullptr);
 
-	//! Count filters where sharing projects a conjunct but leaves the conjunction in the aggregate.
+	//! Count filters that remain after projecting shared inputs and folding constants.
 	static idx_t
-	CountSharedConjunctFilters(const LogicalAggregate &aggregate, const vector<idx_t> &filters,
-	                           const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
-	                           optional_idx grouping_set, const std::function<void()> &checkpoint);
+	CountSharedConjunctionFilters(const LogicalAggregate &aggregate, const vector<idx_t> &filters,
+	                              const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
+	                              const std::function<bool(unique_ptr<Expression>)> &survives,
+	                              optional_idx grouping_set, const std::function<void()> &checkpoint);
 
 	//! Owned operator visibility and input index prefixes for one immutable operator.
 	class InputProgress {

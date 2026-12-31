@@ -590,7 +590,7 @@ TEST_CASE("Sharing a filter operand preserves floating group updates", "[cbo][cb
 	                          "CREATE TABLE d AS SELECT i,i%2 j FROM range(512) t(i)"));
 	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
 	auto observed = PlanningObservation::Register(*con.context);
-	for (string predicate : {"j>=0", "j>=0 AND j<2"}) {
+	for (string predicate : {"j>=0", "j>=0 AND j<2", "(j>=0 AND j<2) OR j=0", "(j>=0 AND j<2) OR j<3"}) {
 		for (string extra : {"", ",min(j>=0) FILTER (WHERE j=1)"}) {
 			const string sql = "SELECT g,sum(CASE WHEN g=0 THEN 0.1::DOUBLE ELSE 1 END) s,count(*) FILTER (WHERE " +
 			                   predicate + ")" + extra + " FROM m JOIN d USING(i) GROUP BY g";

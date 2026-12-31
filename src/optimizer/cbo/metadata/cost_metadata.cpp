@@ -163,6 +163,10 @@ unique_ptr<LogicalOperator> CostMetadata::PrepareFunctionMetadata(GroupExpressio
 			}
 		}
 		cursor.propagated = true;
+		if (cursor.propagator && common_subexpressions_enabled &&
+		    node->type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+			cursor.columns = cursor.propagator->GetStatisticsMap();
+		}
 		cursor.propagator.reset();
 		cursor.progress.reset();
 	}
