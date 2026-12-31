@@ -402,6 +402,22 @@ def float_joins(args, root, composite=False):
             ), repeat
         yield f"Q{index + 3}", f"SELECT grouping(g,h) k,sum(0.125::DOUBLE),{states} {source} ORDER BY k;", repeat
 
+    yield from outer_combine_boundaries()
+
+
+def outer_combine_boundaries():
+    # Both orientations deliver 1e16, 1, 1 in that order. A separate unmatched pipeline can combine the ones first.
+    setup = [
+        "CREATE OR REPLACE TABLE m AS SELECT i, 0::INTEGER g, "
+        "CASE i WHEN 0 THEN 10000000000000000 ELSE 1 END::BIGINT v FROM range(3) t(i);",
+        "CREATE OR REPLACE TABLE d AS SELECT IF(i=0,i,NULL) u FROM range(4) t(i);",
+    ]
+    source = " FROM m LEFT JOIN d ON m.i=d.u GROUP BY g"
+    total = "SELECT sum(v::DOUBLE)-1e16 s" + source
+    checks = [total + suffix + ";" for suffix in ("", " HAVING s>0", " HAVING s<=0")]
+    checks.append("SELECT sum(v)" + source + ";")
+    yield from before_after(99801, setup, checks, "INSERT INTO d VALUES (NULL);")
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
@@ -494,6 +510,7 @@ def split_outer_float_joins():
     # One extra NULL key changes the native join orientation without changing any match.
     right = "CREATE OR REPLACE TABLE d AS SELECT i, CASE WHEN i<128 THEN 2*i END u FROM range(237) t(i);"
     yield from before_after(99401, [left, right], checks, "INSERT INTO d VALUES (237,NULL);")
+    yield from outer_combine_boundaries()
 
 
 def main():
