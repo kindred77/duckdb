@@ -390,6 +390,7 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 	unordered_set<TableIndex> cte_producers;
 	bool has_delim = false;
 	bool has_grouped_input = false;
+	optional_ptr<const LogicalOperator> grouped_input;
 	bool recursive = false;
 	idx_t nodes = 0;
 	idx_t expressions = 0;
@@ -409,6 +410,9 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 			const bool grouped = !op.Cast<LogicalAggregate>().groups.empty();
 			if (grouped) {
 				eligible->grouped_aggregates++;
+				if (!entry.cte_scope.IsValid() && op.children.size() == 1) {
+					grouped_input = op;
+				}
 			}
 			auto inner_join = [](const LogicalOperator &input) {
 				return input.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN &&
@@ -433,15 +437,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 					}
 				}
 			}
-			if (grouped && op.expressions.empty() && op.children.size() == 1 && !entry.cte_scope.IsValid()) {
-				eligible->filtered_set_join |= IsFilteredSetJoin(context, *op.children.front());
-			}
 			if (grouped && op.children.size() == 1 && inner_join(*op.children.front())) {
 				eligible->grouped_inner_join = true;
 				for (auto &child : op.children.front()->children) {
 					if (inner_join(*child)) {
 						eligible->grouped_join_graph = true;
-						eligible->grouped_join_layout |= !entry.cte_scope.IsValid() && MatchesGroupedJoinLayout(op);
 						break;
 					}
 				}
@@ -545,6 +545,11 @@ bool CanOptimizePlan(ClientContext &context, const LogicalOperator &plan, idx_t 
 		}
 	}
 	if (eligible) {
+		if (grouped_input && eligible->grouped_aggregates == 1) {
+			eligible->grouped_join_layout = eligible->grouped_join_graph && MatchesGroupedJoinLayout(*grouped_input);
+			eligible->filtered_set_join =
+			    grouped_input->expressions.empty() && IsFilteredSetJoin(context, *grouped_input->children.front());
+		}
 		eligible->key_domains =
 		    has_grouped_input && !recursive && DuplicateEliminatedDomainOptimizer::CanOptimizeDomains(plan);
 	}
@@ -1035,8 +1040,8 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	                              !multi_branch_distinct && !filtered && !range_split && !cte_option && case_filter;
 	const bool early_join = pushdown && simple_outer_aggregate && incumbent && !multi_branch_distinct && build_side &&
 	                        HasLeafJoinInputs(*incumbent, budget, STANDARD_VECTOR_SIZE);
-	const bool set_join = filtered_set_join && grouped_aggregates == 1 && !has_mark && !multi_branch_distinct &&
-	                      !filtered && !cte_option && pushdown && build_side;
+	const bool set_join =
+	    filtered_set_join && !has_mark && !multi_branch_distinct && !filtered && !cte_option && pushdown && build_side;
 	const bool bounded_expansion = set_join || early_join || range_split || distinct_split || grouped_cte ||
 	                               conditional_join ||
 	                               (cte_option && cte_option != OptimizerType::CASE_TO_FILTER_AGGREGATE);
@@ -1113,8 +1118,7 @@ void InputRuleEligibility::ConfigureStages(vector<SearchStage> &stages, const Na
 	} else if (grouped_graph || (filtered_scalar_outer_join && build_side) ||
 	           (partial && grouped_inner_join && !multi_branch_distinct)) {
 		// Price the complete layout before exploring its individual join inputs.
-		if (grouped_join_layout && grouped_aggregates == 1 && pushdown && build_side &&
-		    !policy.disabled.count(OptimizerType::JOIN_ORDER) &&
+		if (grouped_join_layout && pushdown && build_side && !policy.disabled.count(OptimizerType::JOIN_ORDER) &&
 		    !policy.disabled.count(OptimizerType::COLUMN_LIFETIME) &&
 		    !policy.disabled.count(OptimizerType::STATISTICS_PROPAGATION)) {
 			vector<RuleId> layouts, others;
