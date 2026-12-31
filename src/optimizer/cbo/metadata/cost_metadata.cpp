@@ -1,6 +1,8 @@
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "cost_metadata.hpp"
 #include "duckdb/planner/binder.hpp"
+#include "duckdb/planner/filter/expression_filter.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/main/client_context.hpp"
 #include "duckdb/storage/buffer_manager.hpp"
 
@@ -105,6 +107,15 @@ unique_ptr<LogicalOperator> CostMetadata::PrepareFunctionMetadata(GroupExpressio
 	auto &types = cursor.types;
 	auto &columns = cursor.columns;
 	const auto &read_slots = dependencies->local[0];
+	// Only an input in the same slot coordinates can supply scan predicates for these bindings.
+	optional_ptr<const LogicalGet> scan;
+	if (bindings.size() < read_slots.size() && selected_input && !selected_input->enforcer &&
+	    selected_input->statistics && selected_input->statistics->group == children[0]) {
+		auto &source = memo.GetOperatorSnapshot(selected_input->expression).GetOperator();
+		if (source.type == LogicalOperatorType::LOGICAL_GET) {
+			scan = source.Cast<LogicalGet>();
+		}
+	}
 	bindings.reserve(read_slots.size());
 	types.reserve(read_slots.size());
 	while (bindings.size() < read_slots.size()) {
@@ -118,7 +129,15 @@ unique_ptr<LogicalOperator> CostMetadata::PrepareFunctionMetadata(GroupExpressio
 		bindings.push_back(binding);
 		types.push_back(dependency.type);
 		if (column.statistics && columns.find(binding) == columns.end()) {
-			columns.emplace(binding, column.statistics->ToUnique());
+			// Refine the function input without changing shared source ranges or sibling candidates.
+			auto stats = column.statistics->ToUnique();
+			if (scan && binding.table_index == scan->table_index) {
+				auto filter = scan->table_filters.TryGetFilterByColumnIndex(binding.column_index);
+				if (filter && !ExpressionFilter::IsOptionalFilter(*filter)) {
+					StatisticsPropagator::UpdateFilterStatistics(*stats, *filter);
+				}
+			}
+			columns.emplace(binding, std::move(stats));
 		}
 	}
 	if (!cursor.propagated) {

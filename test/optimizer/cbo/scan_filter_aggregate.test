@@ -1,0 +1,45 @@
+# name: test/optimizer/cbo/scan_filter_aggregate.test
+# description: Bind aggregate filters with the constraints of the selected scan
+# group: [cbo]
+
+require exact_vector_size 2048
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE filtered AS SELECT (i%4-1)::INTEGER j, 0::INTEGER g FROM range(512) t(i)
+
+# A redundant aggregate filter leaves a second clustered update available.
+query II
+SELECT g, count(j) FILTER (WHERE j>=0)
+FROM filtered WHERE j>=0 GROUP BY g HAVING sum(0.1::DOUBLE)<38.4000000000001::DOUBLE
+----
+0	384
+
+# The stricter aggregate filter must still run.
+query II
+SELECT g, count(j) FILTER (WHERE j>0)
+FROM filtered WHERE j>=0 GROUP BY g HAVING sum(0.1::DOUBLE)>38.4000000000001::DOUBLE
+----
+0	256
+
+statement ok
+CREATE TABLE nullable_input AS
+SELECT CASE WHEN i%5=0 THEN NULL ELSE (i%2)::INTEGER END j, 0::INTEGER g FROM range(512) t(i)
+
+query II
+SELECT g, count(j) FILTER (WHERE j IS NOT NULL)
+FROM nullable_input WHERE j IS NOT NULL GROUP BY g HAVING sum(0.1::DOUBLE)<40.9000000000001::DOUBLE
+----
+0	409
+
+# A disjunction admitting NULL does not prove non-nullability.
+query II
+SELECT g, count(j) FILTER (WHERE j IS NOT NULL)
+FROM nullable_input WHERE j>=0 OR j IS NULL GROUP BY g HAVING sum(0.1::DOUBLE)>51.2000000000001::DOUBLE
+----
+0	409
