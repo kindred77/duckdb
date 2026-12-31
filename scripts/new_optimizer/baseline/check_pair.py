@@ -287,6 +287,19 @@ def float_joins(args, root, composite=False):
     yield "Q99344", total.replace("ORDER BY h", "ORDER BY h, i") + " ORDER BY h;", repeat
     yield "Q99345", total.replace(" ORDER BY h", "") + " ORDER BY h;", repeat
 
+    # Equal values with different bindings let only the h branch discard the ordering.
+    yield "Q99346", "CREATE TABLE sibling_keys AS SELECT *, h AS j FROM ordered_levels;", ("AB",)
+    index = 99347
+    for states, sets in (
+        ("sum(0.1::DOUBLE) s, sum(v ORDER BY h), count(DISTINCT i)", "(h),(j)"),
+        ("sum(0.1::DOUBLE ORDER BY h) s, count(DISTINCT i)", "(h),(j)"),
+        ("sum(0.1::DOUBLE) s, sum(v ORDER BY h), sum(CASE WHEN i%2=0 THEN 1 ELSE 0 END)", "(h),(j),()"),
+    ):
+        total = f"SELECT grouping(h,j), coalesce(h,j), {states} FROM sibling_keys GROUP BY GROUPING SETS ({sets})"
+        for suffix in ("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"):
+            yield f"Q{index}", total + suffix + " ORDER BY ALL;", repeat
+            index += 1
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
