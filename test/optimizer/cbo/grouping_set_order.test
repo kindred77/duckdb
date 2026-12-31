@@ -96,6 +96,26 @@ FROM readings GROUP BY GROUPING SETS ((h),(h+0))
 HAVING sum(0.1::DOUBLE)<12.8::DOUBLE ORDER BY ALL
 ----
 
+# Statistics can specialize addition on the group while the order key still names the shared expression.
+query III
+SELECT grouping(h,h+2), h+2, sum(v ORDER BY h+2)
+FROM readings GROUP BY GROUPING SETS ((h),(h+2))
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+2	2	16
+2	3	16
+
+# Keys used in separate branches cannot establish shared evaluation for one another.
+query III
+SELECT grouping(abs(h),abs(h+0)), coalesce(abs(h),abs(h+0)), sum(v ORDER BY h)
+FROM readings GROUP BY GROUPING SETS ((abs(h)),(abs(h+0)))
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+1	0	16
+1	1	16
+2	0	16
+2	1	16
+
 statement ok
 SET disabled_optimizers='grouping_sets'
 

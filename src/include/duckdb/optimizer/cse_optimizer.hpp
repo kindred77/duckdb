@@ -17,6 +17,7 @@
 
 namespace duckdb {
 class Binder;
+class LogicalAggregate;
 struct CSEOperatorCounts;
 
 struct CSEPathIndex {
@@ -62,6 +63,11 @@ public:
 
 	//! Conservative root test before binding a projection or aggregate in the Memo.
 	static bool MayHaveCommonSubExpressions(const LogicalOperator &op);
+
+	//! Return the grouping keys visible to aggregate orders, or an empty vector if none changed.
+	static vector<unique_ptr<Expression>> AggregateOrderGroups(const LogicalAggregate &source,
+	                                                           const vector<unique_ptr<Expression>> &prepared,
+	                                                           const std::function<void()> &checkpoint);
 
 	//! Count filters where sharing projects a conjunct but leaves the conjunction in the aggregate.
 	static idx_t

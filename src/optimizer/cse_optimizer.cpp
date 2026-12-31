@@ -316,9 +316,9 @@ struct CSEReplacementState {
 	explicit CSEReplacementState(optional_ptr<CSEAnalysisState> analysis_p = nullptr) : analysis(analysis_p) {
 	}
 
-	optional_ptr<CSENode> Replacement(const Expression &expr) {
+	optional_ptr<CSENode> Replacement(const Expression &expr, bool additional_use = false) {
 		auto found = expression_count.find(expr);
-		if (found == expression_count.end() || found->second.count <= 1 ||
+		if (found == expression_count.end() || (!additional_use && found->second.count <= 1) ||
 		    BoundCaseOperandExpression::HasFreeReference(expr) || ExpressionBarrier::Contains(expr)) {
 			return nullptr;
 		}
@@ -843,6 +843,41 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	result.aggregate_slot_sources = std::move(counts.slot_sources);
 	result.input_slots = std::move(prefix.slots);
 	prefix = InputProgress();
+	return result;
+}
+
+vector<unique_ptr<Expression>>
+CommonSubExpressionOptimizer::AggregateOrderGroups(const LogicalAggregate &source,
+                                                   const vector<unique_ptr<Expression>> &prepared,
+                                                   const std::function<void()> &checkpoint) {
+	D_ASSERT(source.groups.size() == prepared.size());
+	vector<unique_ptr<Expression>> result;
+	optional<CSEReplacementState> state;
+	for (idx_t i = 0; i < prepared.size(); i++) {
+		auto &group = *source.groups[i];
+		if (SkipCSESubtree(group.GetExpressionClass()) || group.Equals(*prepared[i])) {
+			continue;
+		}
+		if (!state) {
+			// Aggregate inputs accompany every branch. Sibling group keys can belong to disjoint sets.
+			state.emplace();
+			state->checkpoint = checkpoint;
+			for (auto &aggregate : source.expressions) {
+				CountExpressions(*aggregate, *state);
+			}
+		}
+		if (!state->Replacement(group, true)) {
+			continue;
+		}
+		// Statistics specialize the projected expression, not the references to its shared slot.
+		if (result.empty()) {
+			result.reserve(prepared.size());
+			for (auto &key : prepared) {
+				result.push_back(key->Copy());
+			}
+		}
+		result[i] = group.Copy();
+	}
 	return result;
 }
 

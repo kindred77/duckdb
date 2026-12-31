@@ -1091,14 +1091,18 @@ struct AggregateEstimator {
 	};
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
+		vector<unique_ptr<Expression>> order_groups;
 		unique_ptr<GroupingOrderProgress> order;
 		shared_ptr<vector<GroupingSetBindings>> bindings;
 		idx_t filtered_clustered = 0;
-		optional<bool> separate_updates;
 		vector<idx_t> removed_conjunctions;
 		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
 		idx_t distinct_clustered = 0;
+		optional<bool> separate_updates;
+		bool checked_order_groups = false;
+		bool update_started = false;
+		bool has_distinct = false;
 		bool order_dependent = false;
 		bool integral_inputs = true;
 		optional<GroupingSetsOptimizer::Rewrite> grouping_rewrite;
@@ -1107,11 +1111,9 @@ struct AggregateEstimator {
 		idx_t first_set = 0;
 		optional<double> first_groups;
 		idx_t update = 0;
-		bool update_started = false;
 		Memo::SlotMappingProgress relation_mapping;
 		optional<RelationStats> input_statistics;
 		unordered_map<idx_t, RelationStats> distinct_filters;
-		bool has_distinct = false;
 		optional<CostAggregateStateWork> updates;
 		double group_state_bytes = 0;
 	};
@@ -1127,8 +1129,8 @@ struct AggregateEstimator {
 	}
 
 	void BindGroupingOrders(const LogicalAggregate &original, LogicalAggregate &aggregate,
-	                        BoundAggregateExpression &bound, AggregateCostProgress &cursor,
-	                        NativeCandidateWork &work) const {
+	                        const vector<unique_ptr<Expression>> &order_groups, BoundAggregateExpression &bound,
+	                        AggregateCostProgress &cursor, NativeCandidateWork &work) const {
 		auto &sets = aggregate.grouping_sets;
 		// Preserve the direct state only where all remaining ordering keys are group keys.
 		if (bound.GetChildren().empty() || bound.StateExportMode() != AggregateStateExportMode::NONE ||
@@ -1137,17 +1139,17 @@ struct AggregateEstimator {
 		}
 		if (!cursor.order) {
 			auto order = bound.GetOrderBys()->Copy();
-			if (order->Simplify(aggregate.groups, sets)) {
+			if (order->Simplify(order_groups, sets)) {
 				return;
 			}
 			auto progress = make_uniq<GroupingOrderProgress>();
 			expression_map_t<ProjectionIndex> keys;
-			for (auto i : ProjectionIndex::GetIndexes(aggregate.groups.size())) {
-				auto entry = keys.emplace(*aggregate.groups[i], i);
+			for (auto i : ProjectionIndex::GetIndexes(order_groups.size())) {
+				auto entry = keys.emplace(*order_groups[i], i);
 				if (!entry.second) {
 					// Simplification can make several grouping slots refer to the same expression.
 					if (progress->previous.empty()) {
-						progress->previous.resize(aggregate.groups.size());
+						progress->previous.resize(order_groups.size());
 					}
 					progress->previous[i] = entry.first->second;
 					entry.first->second = i;
@@ -1257,10 +1259,17 @@ struct AggregateEstimator {
 			}
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
 			if (bound.GetOrderBys()) {
-				if (implementation == CostOperation::HASH_AGGREGATE) {
-					BindGroupingOrders(snapshot.GetOperator().Cast<LogicalAggregate>(), aggregate, bound, cursor, work);
+				auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
+				if (!cursor.checked_order_groups && metadata.common_subexpressions_enabled) {
+					cursor.order_groups = CommonSubExpressionOptimizer::AggregateOrderGroups(
+					    source, aggregate.groups, [&]() { work.budget.RecordMandatoryWork(); });
+					cursor.checked_order_groups = true;
 				}
-				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
+				auto &groups = cursor.order_groups.empty() ? aggregate.groups : cursor.order_groups;
+				if (implementation == CostOperation::HASH_AGGREGATE) {
+					BindGroupingOrders(source, aggregate, groups, bound, cursor, work);
+				}
+				FunctionBinder::BindSortedAggregate(context, bound, groups, aggregate.grouping_sets);
 				work.budget.CheckInterrupt();
 			}
 			cursor.has_distinct |= bound.IsDistinct();
