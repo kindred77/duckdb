@@ -277,6 +277,16 @@ def float_joins(args, root, composite=False):
         yield f"Q{index}", total + suffix + ";", repeat
     yield "Q99339", total.replace("0.1::DOUBLE", "0.125::DOUBLE") + ";", repeat
 
+    # Only the (h) branch can drop ORDER BY h. This changes whether the other SUM can cluster.
+    yield "Q99340", (
+        "CREATE TABLE ordered_levels AS SELECT (i//128)::INTEGER h, i, 0.125::DOUBLE v FROM range(256) t(i);"
+    ), ("AB",)
+    total = "SELECT h, sum(0.1::DOUBLE) s, sum(v ORDER BY h) FROM ordered_levels GROUP BY GROUPING SETS ((h), ())"
+    for index, suffix in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"), 99341):
+        yield f"Q{index}", total + suffix + " ORDER BY h;", repeat
+    yield "Q99344", total.replace("ORDER BY h", "ORDER BY h, i") + " ORDER BY h;", repeat
+    yield "Q99345", total.replace(" ORDER BY h", "") + " ORDER BY h;", repeat
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
