@@ -362,20 +362,29 @@ def float_joins(args, root, composite=False):
 
     # Each sum can match partial aggregation in three of the six direct input orders.
     # The two sets of orders are disjoint, so changing join orientation cannot satisfy both.
-    # Both keys produce [0, 0]. Only the first gives the native optimizer enough evidence
-    # to aggregate both sides before the join, which flips both HAVING decisions.
-    for index, key in ((99601, "i%1"), (99605, "i//2")):
+    # Both key expressions produce [0, 0]. A redundant filter on either input also preserves
+    # every joined row, but can change partial aggregation and the order of the direct join.
+    for index, key, left, right in (
+        (99601, "i%1", "", ""),
+        (99605, "i//2", "", ""),
+        (99608, "i%1", " WHERE i>=0", ""),
+        (99614, "i%1", "", " WHERE i>=0"),
+    ):
         paired = (
-            f"FROM (SELECT {key} a, i%1 g FROM range(2) t(i)) d "
-            "JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i)) f USING (a) GROUP BY g"
+            f"FROM (SELECT {key} a, i%1 g FROM range(2) t(i){left}) d "
+            f"JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i){right}) f USING (a) GROUP BY g"
         )
         yield f"Q{index}", f"SELECT g, count(*), sum(v), sum(w) {paired} ORDER BY g;", repeat
-        for offset, predicate in enumerate(
-            ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE"), 1
-        ):
+        if left or right:
+            predicates = ("sum(v)>0.6::DOUBLE", "sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE", "sum(w)<=3.8::DOUBLE")
+        else:
+            predicates = ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE")
+        for offset, predicate in enumerate(predicates, 1):
             yield f"Q{index + offset}", f"SELECT g, count(*) {paired} HAVING {predicate} ORDER BY g;", repeat
-        if index == 99601:
-            yield "Q99604", f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;", repeat
+        if index != 99605:
+            yield f"Q{index + len(predicates) + 1}", (
+                f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;"
+            ), repeat
 
     # Exported states keep CASE inputs. Folding the original FILTER and folding its conjunction can differ.
     yield "Q99701", (
