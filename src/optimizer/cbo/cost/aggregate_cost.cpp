@@ -1032,11 +1032,15 @@ struct AggregateEstimator {
 		return cursor.prepared->Cast<LogicalAggregate>();
 	}
 
+	struct GroupingOrderProgress {
+		vector<ProjectionIndex> keys;
+		shared_ptr<AggregateObject> direct;
+		idx_t next_set = 0;
+	};
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
-		idx_t next_set = 0;
+		unique_ptr<GroupingOrderProgress> order;
 		optional<bool> expanded;
-		shared_ptr<AggregateObject> direct;
 		shared_ptr<vector<GroupingSetBindings>> bindings;
 		idx_t filtered_clustered = 0;
 		optional<bool> separate_updates;
@@ -1073,29 +1077,49 @@ struct AggregateEstimator {
 		}
 		// The common binder removes orders redundant in every set. Preserve the original
 		// state only for branches where the remaining ordering keys are all group keys.
-		if (!*cursor.expanded || (!cursor.next_set && bound.GetOrderBys()->Copy()->Simplify(aggregate.groups, sets))) {
+		if (!*cursor.expanded) {
 			return;
 		}
-		for (; cursor.next_set < sets.size(); cursor.next_set++) {
-			if (cursor.next_set) {
+		if (!cursor.order) {
+			auto order = bound.GetOrderBys()->Copy();
+			if (order->Simplify(aggregate.groups, sets)) {
+				return;
+			}
+			auto progress = make_uniq<GroupingOrderProgress>();
+			expression_map_t<ProjectionIndex> keys;
+			for (auto i : ProjectionIndex::GetIndexes(aggregate.groups.size())) {
+				keys.emplace(*aggregate.groups[i], i);
+			}
+			for (auto &key : order->orders) {
+				auto entry = keys.find(*key.expression);
+				if (entry == keys.end()) {
+					return;
+				}
+				progress->keys.push_back(entry->second);
+			}
+			cursor.order = std::move(progress);
+		}
+		auto &progress = *cursor.order;
+		for (; progress.next_set < sets.size(); progress.next_set++) {
+			if (progress.next_set) {
 				work.Step();
 			}
-			vector<GroupingSet> one {sets[cursor.next_set]};
-			if (!bound.GetOrderBys()->Copy()->Simplify(aggregate.groups, one)) {
+			auto &set = sets[progress.next_set];
+			if (!std::all_of(progress.keys.begin(), progress.keys.end(),
+			                 [&](ProjectionIndex key) { return set.count(key); })) {
 				continue;
 			}
 			if (!cursor.bindings) {
 				cursor.bindings = make_shared_ptr<vector<GroupingSetBindings>>(sets.size());
 			}
-			if (!cursor.direct) {
-				cursor.direct = make_shared_ptr<AggregateObject>(bound);
+			if (!progress.direct) {
+				progress.direct = make_shared_ptr<AggregateObject>(bound);
 				// The filter is rebound against the final shared payload.
-				cursor.direct->filter = nullptr;
+				progress.direct->filter = nullptr;
 			}
-			cursor.bindings->at(cursor.next_set).states.emplace_back(cursor.sorted, cursor.direct);
+			cursor.bindings->at(progress.next_set).states.emplace_back(cursor.sorted, progress.direct);
 		}
-		cursor.next_set = 0;
-		cursor.direct.reset();
+		cursor.order.reset();
 	}
 
 	bool SeparateUpdates(const LogicalAggregate &aggregate, AggregateCostProgress &cursor,
@@ -1156,7 +1180,7 @@ struct AggregateEstimator {
 		const bool grouped_hash = implementation == CostOperation::HASH_AGGREGATE || perfect;
 		const bool check_filters = metadata.case_filter_enabled && grouped_hash;
 		for (auto &i = cursor.sorted; i < aggregate.expressions.size(); i++) {
-			if (!cursor.next_set) {
+			if (!cursor.order) {
 				work.Step();
 			}
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
