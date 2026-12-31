@@ -9,17 +9,16 @@ namespace duckdb {
 unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggregate(unique_ptr<LogicalOperator> &op) {
 	auto &aggregate = op->Cast<LogicalAggregate>();
 	auto &groups = aggregate.groups;
-	column_binding_set_t group_binding_set;
+	column_binding_set_t direct_bindings;
 	for (const auto &group : groups) {
 		context.FastInterruptCheck();
 		if (group->GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
 			continue;
 		}
 		auto &colref = group->Cast<BoundColumnRefExpression>();
-		if (group_binding_set.find(colref.Binding()) != group_binding_set.end()) {
+		if (!direct_bindings.insert(colref.Binding()).second) {
 			return nullptr; // Duplicate group - don't compress
 		}
-		group_binding_set.insert(colref.Binding());
 	}
 	auto &group_stats = aggregate.group_stats;
 
@@ -32,7 +31,6 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 	// These are excluded from compression by projection
 	// But we can try to compress the expression directly
 	column_binding_set_t referenced_bindings;
-	vector<ColumnBinding> group_bindings(groups.size(), ColumnBinding());
 	vector<CompressedMaterializationType> materialization_types(groups.size(), CompressedMaterializationType::INVALID);
 	vector<unique_ptr<BaseStatistics>> stored_group_stats;
 	stored_group_stats.resize(groups.size());
@@ -54,8 +52,6 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 		context.FastInterruptCheck();
 		auto &group_expr = *groups[group_idx];
 		if (group_expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
-			auto &colref = group_expr.Cast<BoundColumnRefExpression>();
-			group_bindings[group_idx] = colref.Binding();
 			continue; // Will be compressed generically
 		}
 
@@ -69,7 +65,7 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 		try_compress_group(group_idx, group_expr, group_stats[group_idx].get());
 	}
 
-	// Anything referenced in the aggregate functions is also excluded
+	// Aggregate arguments, filters and computed order keys need their original input types.
 	for (idx_t expr_idx = 0; expr_idx < aggregate.expressions.size(); expr_idx++) {
 		context.FastInterruptCheck();
 		const auto &expr = *aggregate.expressions[expr_idx];
@@ -84,7 +80,9 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 		if (aggr_expr.GetOrderBys()) {
 			for (const auto &order : aggr_expr.GetOrderBys()->orders) {
 				const auto &order_expr = *order.expression;
-				if (order_expr.GetExpressionType() != ExpressionType::BOUND_COLUMN_REF) {
+				if (order_expr.GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+					direct_bindings.insert(order_expr.Cast<BoundColumnRefExpression>().Binding());
+				} else {
 					GetReferencedBindings(order_expr, referenced_bindings);
 				}
 			}
@@ -94,20 +92,11 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 	// Create info for compression
 	auto info = make_uniq<CompressedMaterializationInfo>(*op, vector<idx_t> {0}, referenced_bindings);
 
-	// Columns that the aggregate does not read cannot be referenced above it, so leave them uncompressed
-	column_binding_set_t used_bindings;
-	for (const auto &group : groups) {
-		context.FastInterruptCheck();
-		GetReferencedBindings(*group, used_bindings);
-	}
-	for (const auto &expr : aggregate.expressions) {
-		context.FastInterruptCheck();
-		GetReferencedBindings(*expr, used_bindings);
-	}
+	// Only direct group and order keys can be compressed. Other references already vetoed their bindings.
 	auto &child_info = info->child_info[0];
 	for (idx_t binding_idx = 0; binding_idx < child_info.bindings_before.size(); binding_idx++) {
 		context.FastInterruptCheck();
-		if (used_bindings.find(child_info.bindings_before[binding_idx]) == used_bindings.end()) {
+		if (!direct_bindings.count(child_info.bindings_before[binding_idx])) {
 			child_info.can_compress[binding_idx] = false;
 		}
 	}
@@ -127,8 +116,11 @@ unique_ptr<CompressedMaterializationInfo> CompressedMaterialization::PrepareAggr
 			// Compressed non-generically
 			auto entry = info->binding_map.emplace(bindings_out[group_idx], std::move(binding_info));
 			entry.first->second.stats = std::move(stored_group_stats[group_idx]);
-		} else if (group_bindings[group_idx] != ColumnBinding()) {
-			info->binding_map.emplace(group_bindings[group_idx], std::move(binding_info));
+		} else if (groups[group_idx]->GetExpressionType() == ExpressionType::BOUND_COLUMN_REF) {
+			auto binding = groups[group_idx]->Cast<BoundColumnRefExpression>().Binding();
+			if (binding != ColumnBinding()) {
+				info->binding_map.emplace(binding, std::move(binding_info));
+			}
 		}
 	}
 	return info;
