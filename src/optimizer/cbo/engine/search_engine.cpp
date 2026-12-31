@@ -825,20 +825,28 @@ struct SearchEngine::State {
 			return mapping.GetTarget(slot);
 		};
 		// Required columns form a set. Keep the order of sort, distribution and partition keys intact.
-		bool ordered = true;
-		idx_t previous = 0;
-		for (auto &column : required.columns) {
-			budget.RecordMandatoryWork();
-			column.slot = remap(column.slot);
-			ordered = ordered && previous <= column.slot;
-			previous = column.slot;
-		}
-		const auto by_slot = [](const PropertyColumn &left, const PropertyColumn &right) {
-			return left.slot < right.slot;
+		auto remap_columns = [&](vector<PropertyColumn> &columns, optional_ptr<const MemoOutputLayout> layout) {
+			bool ordered = true;
+			idx_t next = 0;
+			for (auto &column : columns) {
+				budget.RecordMandatoryWork();
+				column.slot = remap(column.slot);
+				if (layout && !column.type.EqualsIncludingCollation(layout->GetType(column.slot))) {
+					throw InvalidInputException("CBO relational statistics request changes a column type");
+				}
+				ordered = ordered && column.slot >= next;
+				next = column.slot + 1;
+			}
+			if (!ordered) {
+				std::sort(columns.begin(), columns.end(), [](const PropertyColumn &left, const PropertyColumn &right) {
+					return left.slot < right.slot;
+				});
+				if (layout) {
+					columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+				}
+			}
 		};
-		if (!ordered) {
-			std::sort(required.columns.begin(), required.columns.end(), by_slot);
-		}
+		remap_columns(required.columns, nullptr);
 		for (auto &order : required.order.keys) {
 			order.slot = remap(order.slot);
 		}
@@ -848,17 +856,11 @@ struct SearchEngine::State {
 		for (auto &slot : required.distribution.keys) {
 			slot = remap(slot);
 		}
-		const auto layout = memo.GetOutputLayout(canonical);
-		for (auto &column : inputs.relational.statistics_columns) {
-			budget.RecordMandatoryWork();
-			column.slot = remap(column.slot);
-			if (!column.type.EqualsIncludingCollation(layout.GetType(column.slot))) {
-				throw InvalidInputException("CBO relational statistics request changes a column type");
-			}
-		}
 		auto &columns = inputs.relational.statistics_columns;
-		std::sort(columns.begin(), columns.end(), by_slot);
-		columns.erase(std::unique(columns.begin(), columns.end()), columns.end());
+		if (!columns.empty()) {
+			const auto layout = memo.GetOutputLayout(canonical);
+			remap_columns(columns, layout);
+		}
 		ValidateStatisticsInputs(canonical, required, inputs, stage);
 		return {canonical, std::move(required), *statistics_version, implementation_version, environment,
 		        stage,     std::move(inputs)};

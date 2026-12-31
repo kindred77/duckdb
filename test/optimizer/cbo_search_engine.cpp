@@ -3054,6 +3054,12 @@ TEST_CASE("CBO relational statistics requirements differ from physical output re
 	inputs.relational.statistics_columns = {
 	    {0, LogicalType::INTEGER}, {1, LogicalType::INTEGER}, {0, LogicalType::INTEGER}};
 	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == second.best);
+	inputs.relational.statistics_columns = {{1, LogicalType::INTEGER}, {1, LogicalType::INTEGER}};
+	REQUIRE(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs).best == first.best);
+	inputs.relational.statistics_columns.back().type = LogicalType::BIGINT;
+	SearchEngine invalid(memo, statistics, budget, provider);
+	REQUIRE_THROWS_MATCHES(invalid.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs), std::exception,
+	                       ExceptionMatches(ExceptionType::INVALID_INPUT, Catch::Contains("changes a column type")));
 	inputs.relational.statistics_columns = {{2, LogicalType::INTEGER}};
 	REQUIRE_THROWS(engine.Optimize(root, FrameworkRequest(), {}, SearchStageId(0), inputs));
 	con.Rollback();
