@@ -349,6 +349,17 @@ def float_joins(args, root, composite=False):
             f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY g;"
         ), repeat
 
+    # A unique filtering input can preserve every group's row order but change aggregate batch boundaries.
+    fact, dimension, selector = ranges(2047, 31, 1)
+    by_group = f"{dimension} d USING (a)"
+    by_key = f"{selector} e USING (b)"
+    for index, first, second in ((99506, by_key, by_group), (99508, by_group, by_key)):
+        grouped = f"FROM {fact} f JOIN {first} JOIN {second} GROUP BY g"
+        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
+        yield f"Q{index + 1}", (
+            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=15.8::DOUBLE ORDER BY g;"
+        ), repeat
+
     # Each sum can match partial aggregation in three of the six direct input orders.
     # The two sets of orders are disjoint, so changing join orientation cannot satisfy both.
     # Both keys produce [0, 0]. Only the first gives the native optimizer enough evidence
