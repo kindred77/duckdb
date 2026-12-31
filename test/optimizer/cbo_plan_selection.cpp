@@ -4840,7 +4840,14 @@ TEST_CASE("CBO sealed scan filter projection translates once after search and ex
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE frozen_input(k INTEGER, v VARCHAR, p INTEGER[]); "
 	                          "INSERT INTO frozen_input VALUES (1,'a',[1,NULL]),(-1,'b',[]),(3,NULL,NULL)"));
-	const string sql = "SELECT p, k+2 AS n, v, p AS repeated FROM frozen_input WHERE k > 0";
+	const auto wide = GENERATE(false, true);
+	CAPTURE(wide);
+	string sql = "SELECT p, k+2 AS n, v, p AS repeated FROM frozen_input WHERE k > 0";
+	if (wide) {
+		for (idx_t i = 0; i < 16; i++) {
+			sql += " AND k < " + to_string(4 + i);
+		}
+	}
 	auto expected = con.Query(sql);
 	REQUIRE_NO_FAIL(*expected);
 	for (auto allowance : {idx_t(0), idx_t(100000)}) {

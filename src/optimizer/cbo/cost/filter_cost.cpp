@@ -140,25 +140,22 @@ public:
 		auto &memo = inputs.memo;
 		auto &owner = inputs.owner;
 		auto &work = inputs.work;
-		auto offer = cbo::GetFilterOffer(context);
-		if (offer) {
-			const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
-			const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
-			if (!filter.expressions.empty() && filter.expressions.size() <= 16) {
-				while (terms.size() < filter.expressions.size()) {
-					work.Step();
-					terms.push_back(filter.expressions[terms.size()]->Copy());
-				}
-				auto predicate = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
-				auto bindings = snapshot.GetChildOutputBindings()[0];
-				ColumnBindingResolver resolver(std::move(bindings), snapshot.GetChildOutputTypes()[0]);
-				resolver.VisitExpression(&predicate);
-				const auto &input = cost.inputs[0];
-				if (auto choice = offer(*predicate, cost.extra_cpu_work, input.local_rows, input.has_unknown_rows)) {
-					cost.extra_cpu_work = choice->work;
-					inputs.parameters =
-					    cbo::FreezeParameters(make_shared_ptr<const cbo::FilterImplementation>(std::move(*choice)));
-				}
+		const auto &snapshot = memo.GetOperatorSnapshot(owner.expression);
+		const auto &filter = snapshot.GetOperator().Cast<LogicalFilter>();
+		if (auto offer = cbo::GetFilterOffer(context, filter.expressions.size())) {
+			while (terms.size() < filter.expressions.size()) {
+				work.Step();
+				terms.push_back(filter.expressions[terms.size()]->Copy());
+			}
+			auto predicate = BoundConjunctionExpression::Create(ExpressionType::CONJUNCTION_AND, std::move(terms));
+			auto bindings = snapshot.GetChildOutputBindings()[0];
+			ColumnBindingResolver resolver(std::move(bindings), snapshot.GetChildOutputTypes()[0]);
+			resolver.VisitExpression(&predicate);
+			const auto &input = cost.inputs[0];
+			if (auto choice = offer(*predicate, cost.extra_cpu_work, input.local_rows, input.has_unknown_rows)) {
+				cost.extra_cpu_work = choice->work;
+				inputs.parameters =
+				    cbo::FreezeParameters(make_shared_ptr<const cbo::FilterImplementation>(std::move(*choice)));
 			}
 		}
 		return true;

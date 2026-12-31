@@ -32,7 +32,7 @@ struct FilterImplementation {
 using FilterOffer = std::function<std::optional<FilterImplementation>(const Expression &, double, double, bool)>;
 
 // Host policy adapter. Returned bindings must never repeat selection during translation.
-FilterOffer GetFilterOffer(ClientContext &context);
+FilterOffer GetFilterOffer(ClientContext &context, idx_t conjuncts);
 bool PruneInputs(ClientContext &context, bool normalize = false);
 OperatorOffer GetOperatorOffer(ClientContext &context);
 

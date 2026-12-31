@@ -19,6 +19,7 @@
 #include "cbo_cost_graph.hpp"
 #include "cbo_test_helpers.hpp"
 #include "duckdb/main/client_context_state.hpp"
+#include "duckdb/selfevol/program/filter_program.hpp"
 #include "duckdb/selfevol/runtime/filter_experiment.hpp"
 #include "duckdb/storage/statistics/node_statistics.hpp"
 #include "duckdb/storage/statistics/string_stats.hpp"
@@ -71,6 +72,9 @@
 #include "duckdb/parser/parsed_data/create_table_function_info.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_comparison_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/planner/expression/bound_operator_expression.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/optimizer/relation_properties.hpp"
 #include "duckdb/planner/operator/logical_empty_result.hpp"
@@ -1426,11 +1430,18 @@ struct CandidateStagedScan : TableScanPlan {
 
 TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pricing",
           "[cbo][cbo_native_physical][cbo_filter_progress]") {
-	const auto staged = GENERATE(false, true);
-	CAPTURE(staged);
+	constexpr auto capacity = selfevol::Program::MAX_TERMS;
+	const idx_t width = GENERATE(idx_t(0), idx_t(3), idx_t(16), idx_t(17), selfevol::Program::MAX_TERMS,
+	                             selfevol::Program::MAX_TERMS + 1);
+	const bool staged = width == 0;
+	const bool membership = width > 3;
+	const bool implied = width == capacity ? GENERATE(true, false) : true;
+	const bool eligible = implied && width <= capacity;
+	CAPTURE(width, implied);
 	DuckDB db(nullptr);
 	Connection con(db);
-	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs AS SELECT i a,i+1 b,i+2 c FROM range(8192) t(i)"));
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE inputs AS SELECT i a,i+1 b,i+2 c FROM range(8192) t(i); "
+	                          "CREATE TABLE keys16(k SMALLINT); INSERT INTO keys16 SELECT i FROM range(8192) t(i)"));
 	con.BeginTransaction();
 	using Experiment = selfevol::FilterExperiment;
 	idx_t calls = 0;
@@ -1438,6 +1449,12 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 		Experiment::EnableCosting(*con.context, [&]() {
 			Experiment::Offer offer = [&](const Expression &expr) {
 				calls++;
+				if (membership) {
+					auto binding = selfevol::FilterBinding::Lower(expr);
+					if (!binding || !binding->IsSmallIntSet()) {
+						return std::optional<selfevol::FilterChoice>();
+					}
+				}
 				return std::make_optional(selfevol::FilterChoice {1, 2, 0.5, 0});
 			};
 			return std::make_pair(offer, Experiment::Binder());
@@ -1447,12 +1464,37 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 	REQUIRE_FALSE(active->HasError());
 	auto run = [&](idx_t allowance) {
 		Parser parser(*con.context);
-		parser.ParseQuery("SELECT * FROM inputs WHERE c>1 AND a<5000 AND b!=270");
+		parser.ParseQuery(membership ? "SELECT * FROM keys16 WHERE k>0"
+		                             : "SELECT * FROM inputs WHERE c>1 AND a<5000 AND b!=270");
 		Planner planner(*con.context);
 		planner.CreatePlan(std::move(parser.statements[0]));
 		auto &filter = *planner.plan->children[0];
 		REQUIRE(filter.type == LogicalOperatorType::LOGICAL_FILTER);
-		REQUIRE(filter.expressions.size() >= 3);
+		if (membership) {
+			// Every bound must be implied by the set, even across a pricing suspension.
+			const auto binding = filter.children[0]->GetColumnBindings().front();
+			auto ref = [&]() {
+				return make_uniq<BoundColumnRefExpression>(LogicalType::SMALLINT, binding);
+			};
+			auto key = [](int16_t n) {
+				return make_uniq<BoundConstantExpression>(Value::SMALLINT(n));
+			};
+			vector<unique_ptr<Expression>> args;
+			args.push_back(ref());
+			args.push_back(key(1));
+			args.push_back(key(2));
+			filter.expressions.clear();
+			filter.expressions.push_back(
+			    make_uniq<BoundOperatorExpression>(ExpressionType::COMPARE_IN, LogicalType::BOOLEAN, std::move(args)));
+			while (filter.expressions.size() < width) {
+				auto limit = !implied && filter.expressions.size() + 1 == width
+				                 ? 1
+				                 : NumericCast<int16_t>(filter.expressions.size() + 1);
+				filter.expressions.push_back(
+				    BoundComparisonExpression::Create(ExpressionType::COMPARE_LESSTHANOREQUALTO, ref(), key(limit)));
+			}
+		}
+		REQUIRE(filter.expressions.size() == (staged ? 3 : width));
 		if (staged) {
 			auto &get = filter.children[0]->Cast<LogicalGet>();
 			get.function.get_staged_filter =
@@ -1508,7 +1550,7 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 				}
 			}
 		}
-		REQUIRE(found > 0);
+		REQUIRE((found > 0) == eligible);
 		return std::make_tuple(result.best->cost.total, found, budget.GetConsumedWork(SearchWork::GENERATE));
 	};
 	auto serial = run(20000);
@@ -1517,6 +1559,9 @@ TEST_CASE("CBO filter costing resumes staged scan binding and optional kernel pr
 	auto resumed = run(2);
 	CHECK(serial == resumed);
 	CHECK(offers == calls);
+	if (membership) {
+		CHECK((calls > 0) == (width <= capacity));
+	}
 	if (!staged) {
 		Experiment::Disable(*con.context);
 	}

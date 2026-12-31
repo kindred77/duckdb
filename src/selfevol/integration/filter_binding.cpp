@@ -404,7 +404,11 @@ public:
 private:
 	unique_ptr<selfevol::FilterKernel> kernel;
 };
-FilterOffer GetFilterOffer(ClientContext &context) {
+FilterOffer GetFilterOffer(ClientContext &context, idx_t conjuncts) {
+	// Fixed membership can absorb implied bounds without emitting a binary operator for every term.
+	if (!conjuncts || conjuncts > selfevol::Program::MAX_TERMS) {
+		return {};
+	}
 	auto offer = selfevol::FilterExperiment::Prices(context);
 	if (!offer) {
 		return {};
