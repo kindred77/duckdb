@@ -1,0 +1,31 @@
+# name: test/optimizer/cbo/clustered_update_backoff.test
+# description: A short batch delays clustered updates for one subsequent batch
+# group: [cbo]
+
+require exact_vector_size 2048
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+CREATE TABLE batches AS SELECT (i//2048)::TINYINT k, i FROM range(6144) t(i)
+
+# The first 127 rows trigger backoff. The second batch scatters and the third clusters.
+query II
+SELECT k, count(*) FROM batches
+WHERE i%2048 < CASE WHEN k=0 THEN 127 ELSE 128 END
+GROUP BY k HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY k
+----
+2	128
+
+query II
+SELECT k, count(*) FROM batches
+WHERE i%2048 < 128
+GROUP BY k HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY k
+----
+0	128
+1	128
+2	128

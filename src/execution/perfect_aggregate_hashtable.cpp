@@ -29,10 +29,6 @@ PerfectAggregateHashTable::PerfectAggregateHashTable(ClientContext &context, All
 	layout_ptr->Initialize(std::move(aggregate_objects_p));
 	tuple_size = layout_ptr->GetRowWidth();
 
-	if (CanCluster(clustered_state.n_clustered)) {
-		clustered_state.Initialize();
-	}
-
 	// allocate and null initialize the data
 	owned_data = make_unsafe_uniq_array_uninitialized<data_t>(tuple_size * total_groups);
 	data = owned_data.get();
@@ -201,6 +197,13 @@ bool PerfectAggregateHashTable::AddChunkClustered(uintptr_t *address_data, DataC
 		if (runs > max_sample_runs) {
 			return false;
 		}
+	}
+	// Combine-only tables and batches rejected by sampling need no permutation buffers.
+	if (!clustered_state.arena) {
+		if (!CanCluster(clustered_state.n_clustered)) {
+			return false;
+		}
+		clustered_state.Initialize();
 	}
 	if (!clustered_state.TryBuild(clustered, group_ids_ptr, count)) {
 		return false;
