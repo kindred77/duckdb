@@ -1164,7 +1164,7 @@ bool MemoPattern::MatchesSharedRoot(const Memo &memo, GroupExpressionId expressi
 	return true;
 }
 
-bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+bool MemoPattern::MatchesRootSource(const Memo &memo, GroupExpressionId expression) const {
 	// Both restricted patterns start at an original root. Only descendants may reuse a generated scan.
 	if (input_origin != InputOrigin::ANY && memo.GetExpressionOrigin(expression)) {
 		return false;
@@ -1173,11 +1173,13 @@ bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) c
 	if (!group_leaf && memo.GetAuxiliarySource(expression).IsValid()) {
 		return false;
 	}
-	if (shared_aggregate) {
-		return MatchesSharedRoot(memo, expression);
-	}
-	return CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
-	                    memo.GetChildGroups(expression).size());
+	return !shared_aggregate || MatchesSharedRoot(memo, expression);
+}
+
+bool MemoPattern::CanMatchRoot(const Memo &memo, GroupExpressionId expression) const {
+	return MatchesRootSource(memo, expression) &&
+	       (shared_aggregate || CanMatchRoot(memo.GetOperatorSnapshot(expression).GetOperator().type,
+	                                         memo.GetChildGroups(expression).size()));
 }
 
 bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_count) const {

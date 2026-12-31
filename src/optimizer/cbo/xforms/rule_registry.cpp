@@ -1010,7 +1010,8 @@ bool NativeRuleSearch::RuleMatchesShape(LogicalOperatorType type, idx_t child_co
 
 bool NativeRuleSearch::RootEligible(GroupExpressionId expression, RuleId rule_id) const {
 	const auto &rule = registry.rules[rule_id.index];
-	return registry.Compatible(rule, memo, expression) && rule.pattern.CanMatchRoot(memo, expression) &&
+	// Both dispatch and standalone application already matched the operator and arity.
+	return registry.Compatible(rule, memo, expression) && rule.pattern.MatchesRootSource(memo, expression) &&
 	       (!rule.original_input_predicate || rule.original_input_predicate(memo, expression)) &&
 	       (!rule.root_predicate || rule.root_predicate(memo.GetOperatorSnapshot(expression).GetOperator()));
 }

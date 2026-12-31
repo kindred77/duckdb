@@ -53,6 +53,9 @@ public:
 
 private:
 	friend class NativeBindingCursor;
+	friend class NativeRuleSearch;
+	bool MatchesRootSource(const Memo &memo, GroupExpressionId expression) const;
+
 	bool opaque_inputs = false;
 	bool group_leaf = true;
 	bool join_region = false;
