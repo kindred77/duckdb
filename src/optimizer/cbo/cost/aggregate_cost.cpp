@@ -1219,9 +1219,26 @@ struct AggregateEstimator {
 				                                       set, [&]() { work.budget.RecordMandatoryWork(); });
 			};
 			if (rewrite == Rewrite::EXPAND) {
-				auto first = filtered_count(0);
+				// Column references do not contribute common expressions. Scalar branches keep filters inline.
+				const bool columns_only = std::all_of(
+				    aggregate.groups.begin(), aggregate.groups.end(), [&](const unique_ptr<Expression> &group) {
+					    work.budget.RecordMandatoryWork();
+					    return group->GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF;
+				    });
+				optional_idx scalar, grouped;
+				auto branch_count = [&](idx_t index) {
+					work.budget.RecordMandatoryWork();
+					const bool empty = sets[index].empty();
+					if (!empty && !columns_only)
+						return filtered_count(index);
+					auto &count = empty ? scalar : grouped;
+					if (!count.IsValid())
+						count = filtered_count(index);
+					return count.GetIndex();
+				};
+				auto first = branch_count(0);
 				for (idx_t i = 1; i < sets.size(); i++) {
-					auto count = filtered_count(i);
+					auto count = branch_count(i);
 					if (count != first) {
 						if (cursor.set_filters.empty()) {
 							cursor.set_filters.resize(sets.size(), first);

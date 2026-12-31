@@ -297,6 +297,38 @@ TEST_CASE("CBO registers each source once regardless of repeated table position"
 	CHECK(plan("r2") == early_repeat);
 }
 
+TEST_CASE("CBO shares filter analysis across grouping sets of column references",
+          "[cbo][cbo_optimizer][cbo_group_filter_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE t AS SELECT i,(i%2)::INTEGER j,0::INTEGER g,0::INTEGER h,"
+	                          "0.125::DOUBLE v FROM range(128) t(i)"));
+	auto plan = [&](const string &sets, const string &filter) {
+		con.BeginTransaction();
+		shared_ptr<Binder> binder;
+		auto logical = BindOptimizerQuery(con,
+		                                  "SELECT sum(0.1::DOUBLE),count(*) FILTER (WHERE " + filter +
+		                                      "),sum(DISTINCT v) FROM t GROUP BY GROUPING SETS (" + sets + ")",
+		                                  binder);
+		CostBasedOptimizerOptions options;
+		options.optional_work_limit = 0;
+		CostBasedOptimizer optimizer(*binder, *con.context, options);
+		auto physical = optimizer.Optimize(std::move(logical));
+		REQUIRE(physical);
+		REQUIRE(optimizer.GetInfo().had_incumbent);
+		REQUIRE(optimizer.GetInfo().optional_work == 0);
+		con.Rollback();
+		return optimizer.GetInfo().mandatory_work;
+	};
+	auto extra_work = [&](const string &sets) {
+		auto short_filter = plan(sets, "j>=0 AND j<2");
+		auto long_filter = plan(sets, "j>=0 AND j<2 AND i>=0 AND i<128");
+		REQUIRE(long_filter > short_filter);
+		return long_filter - short_filter;
+	};
+	CHECK(extra_work("(g),(h),(g),(h),(g),(h),(g),(h)") == extra_work("(g),(h)"));
+}
+
 TEST_CASE("CBO reuses DISTINCT facts when scheduling MARK joins", "[cbo][cbo_optimizer][cbo_distinct_input]") {
 	DuckDB db(nullptr);
 	Connection con(db);
