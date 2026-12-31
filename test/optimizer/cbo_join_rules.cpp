@@ -890,6 +890,31 @@ TEST_CASE("CBO native Join rules reserve remaining work as relation count grows"
 	con.Rollback();
 }
 
+TEST_CASE("CBO join enumeration reaches affordable roots with multi-relation predicates",
+          "[cbo][cbo_join_rules][cbo_join_split_work]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cbo_growth(k BIGINT, v BIGINT)"));
+	auto sql = GrowingJoinSQL(2);
+	for (idx_t i = 2; i < 9; i++) {
+		sql += " JOIN cbo_growth t" + to_string(i) + " ON t" + to_string(i) + ".k=coalesce(t" + to_string(i - 1) +
+		       ".k,t" + to_string(i - 2) + ".k)";
+	}
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto input = JoinRuleInput(planner, con, sql);
+	Optimizer optimizer(*planner.binder, *con.context);
+	Memo memo;
+	auto root = memo.InsertLogicalPlan(std::move(input));
+	NativeRuleRegistry registry;
+	registry.RegisterRule(CreateNativeJoinRule());
+	SearchBudget budget(*con.context, 300000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(root), RuleId(0)) == NativeRuleResult::COMPLETED);
+	CHECK(memo.GetLogicalGroupExpressions(root).size() > 1);
+	con.Rollback();
+}
+
 TEST_CASE("CBO native Join candidate coverage matches independent small-space enumeration",
           "[cbo][cbo_join_rules][cbo_a52_join_exhaustive]") {
 	DuckDB db(nullptr);

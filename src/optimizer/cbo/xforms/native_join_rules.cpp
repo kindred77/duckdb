@@ -24,6 +24,20 @@ namespace duckdb {
 namespace {
 struct NativeJoinBudgetExhausted {};
 
+constexpr idx_t JOIN_ENUMERATION_WORK = 65536;
+
+// Each nonempty proper subset of size k visits 2^k - 2 ordered splits before the first root recipe.
+constexpr idx_t MaxJoinLeaves() {
+	idx_t binary = 2, ternary = 3;
+	idx_t leaves = 1;
+	while (ternary + 3 - 3 * binary <= JOIN_ENUMERATION_WORK) {
+		binary *= 2;
+		ternary *= 3;
+		leaves++;
+	}
+	return leaves - 1;
+}
+
 struct JoinRegionCheck {
 	vector<reference<const MemoBinding>> pending;
 	idx_t leaves = 0;
@@ -67,7 +81,7 @@ struct JoinRegionCheck {
 			auto &op = snapshot.GetOperator();
 			if (!checking) {
 				if (op.type == LogicalOperatorType::LOGICAL_GET && node.children.empty()) {
-					if (++leaves > 8) {
+					if (++leaves > MaxJoinLeaves()) {
 						return false;
 					}
 					pending.pop_back();
@@ -164,7 +178,7 @@ private:
 				return false;
 			}
 			const auto count = graph.relation_manager.NumRelations();
-			if (count < 2 || count > 8 || count != scans.size()) {
+			if (count != scans.size()) {
 				return false;
 			}
 			leaves.resize(count);
@@ -574,7 +588,7 @@ NativeRuleDefinition CreateNativeJoinRule() {
 	rule.name = "native_join_graph_alternatives";
 	rule.option = OptimizerType::JOIN_ORDER;
 	rule.binding_limit = 32;
-	rule.work_limit = 65536;
+	rule.work_limit = JOIN_ENUMERATION_WORK;
 	rule.resumable_batch = true;
 	rule.remaining_work_divisor = 4;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
