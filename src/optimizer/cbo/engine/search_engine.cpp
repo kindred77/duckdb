@@ -2329,7 +2329,9 @@ SearchResult SearchEngine::OptimizeStages(GroupId group, RequiredProperties requ
 		for (const auto &stage : sequence) {
 			const auto &exploration_rules = state->frozen_stage_rules.at(stage.id.index);
 			const auto before = state->budget.GetConsumedWork();
-			auto result = OptimizeStage(group, required, environment, stage, exploration_rules, inputs);
+			const bool last = stage.id == state->final_stage;
+			auto result = OptimizeStage(group, last ? std::move(required) : required, environment, stage,
+			                            exploration_rules, last ? std::move(inputs) : inputs);
 			const auto used = state->budget.GetConsumedWork() - before;
 			timed_out = timed_out || result.outcome == SearchOutcome::STAGE_TIMEOUT_WITH_PLAN ||
 			            result.outcome == SearchOutcome::STAGE_TIMEOUT_WITHOUT_PLAN;
