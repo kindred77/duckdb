@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/cbo/cost/aggregate_cost.hpp"
 #include "duckdb/execution/perfect_hash_group.hpp"
 #include "duckdb/optimizer/cbo/operators/physical_blocking.hpp"
 #include "duckdb/optimizer/grouping_sets_optimizer.hpp"
@@ -38,6 +39,62 @@
 
 namespace duckdb {
 namespace cbo {
+static CostBatchWork UniformClusterBatches(double rows, idx_t width, double offset = 0) {
+	constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
+	if (width < sample) {
+		return {};
+	}
+	const auto first = MinValue(rows, double(width) - offset);
+	const auto remaining = rows - first;
+	const auto tail = std::fmod(remaining, width);
+	const auto full = std::floor(remaining / width);
+	return {(first >= sample ? first : 0) + full * width + (tail >= sample ? tail : 0),
+	        (first >= sample) + full + (tail >= sample)};
+}
+
+// Only the first and last repetitions can be clipped by a streaming limit.
+template <class FUNC>
+static void VisitBatchPeriods(double offset, double rows, double period, FUNC visit) {
+	if (offset > 0) {
+		const auto first = MinValue(rows, period - offset);
+		visit(offset, first, 1.0);
+		rows -= first;
+	}
+	const auto whole = std::floor(rows / period);
+	if (whole > 0) {
+		visit(0, period, whole);
+	}
+	const auto tail = std::fmod(rows, period);
+	if (tail > 0) {
+		visit(0, tail, 1.0);
+	}
+}
+
+CostBatchWork ClusteredBatchWork(const CostPipelineLayout::BatchRun &run, double rows) {
+	const auto &cycle = run.cycle;
+	if (!cycle.full_rows) {
+		return UniformClusterBatches(rows, run.batch_rows, run.first_offset);
+	}
+	CostBatchWork result {};
+	auto add = [&](double offset, double count, idx_t width, double copies) {
+		const auto batches = UniformClusterBatches(count, width, std::fmod(offset, double(width)));
+		result.rows += copies * batches.rows;
+		result.chunks += copies * batches.chunks;
+	};
+	VisitBatchPeriods(run.first_offset, rows, cycle.Rows(), [&](double start, double count, double periods) {
+		const auto prefix = MinValue(count, MaxValue(0.0, cycle.prefix_rows - start));
+		add(start, prefix, STANDARD_VECTOR_SIZE, periods);
+		const auto offset = MaxValue(0.0, start - cycle.prefix_rows);
+		VisitBatchPeriods(std::fmod(offset, cycle.ScanRows()), count - prefix, cycle.ScanRows(),
+		                  [&](double pos, double length, double scans) {
+			                  const auto full = MinValue(length, MaxValue(0.0, cycle.full_rows - pos));
+			                  add(pos, full, STANDARD_VECTOR_SIZE, scans * periods);
+			                  add(MaxValue(0.0, pos - cycle.full_rows), length - full, run.batch_rows, scans * periods);
+		                  });
+	});
+	return result;
+}
+
 namespace {
 struct AggregateEstimator {
 	explicit AggregateEstimator(CostMetadata &metadata)
@@ -294,37 +351,16 @@ struct AggregateEstimator {
 		}
 	};
 
-	static CostBatchWork ClusterBatches(double rows, idx_t width, double offset = 0) {
-		constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
-		if (width < sample) {
-			return {};
-		}
-		const auto first = MinValue(rows, double(width) - offset);
-		const auto remaining = rows - first;
-		const auto tail = std::fmod(remaining, width);
-		const auto full = std::floor(remaining / width);
-		return {(first >= sample ? first : 0) + full * width + (tail >= sample ? tail : 0),
-		        (first >= sample) + full + (tail >= sample)};
-	}
-
 	static CostBatchWork ClusterBatches(const CostRelation &input, NativeCandidateWork &work, ClusterProgress &cursor) {
 		if (!input.pipelines) {
-			return ClusterBatches(input.local_rows, input.batch_rows);
+			return UniformClusterBatches(input.local_rows, input.batch_rows);
 		}
 		const auto &runs = input.pipelines->Runs();
 		for (auto &i = cursor.run; i < runs.size(); ++i) {
 			work.Step();
 			const auto &run = runs[i];
 			const auto rows = run.end_rows - (i ? runs[i - 1].end_rows : 0);
-			CostBatchWork batches;
-			if (run.cycle.full_rows) {
-				// Bound eligible chunks within a compressed cycle without expanding its scans.
-				constexpr double sample = ClusteredAggr::SAMPLE_SIZE;
-				batches.chunks = MinValue(run.ChunksThrough(rows), std::floor(rows / sample));
-				batches.rows = MinValue(rows, batches.chunks * STANDARD_VECTOR_SIZE);
-			} else {
-				batches = ClusterBatches(rows, run.batch_rows, run.first_offset);
-			}
+			const auto batches = ClusteredBatchWork(run, rows);
 			cursor.batches.rows += batches.rows;
 			cursor.batches.chunks += batches.chunks;
 		}
@@ -646,7 +682,7 @@ struct AggregateEstimator {
 					AddAggregateUpdates(*cost.aggregate_state_work, bound.Function(), rows, cost.operation);
 					if (!ungrouped) {
 						const auto permutation =
-						    permute ? ClusterBatches(rows, cost.distinct_inputs.back().batch_rows).rows : 0;
+						    permute ? UniformClusterBatches(rows, cost.distinct_inputs.back().batch_rows).rows : 0;
 						add_group_work(set, cost.distinct_inputs.back(), permutation);
 					}
 					if (!group.priced.insert(table).second) {

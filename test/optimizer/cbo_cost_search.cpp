@@ -1,6 +1,7 @@
 #include "catch.hpp"
 #include "test_exception_matcher.hpp"
-#include "duckdb/optimizer/cbo/cost/cost_model.hpp"
+#include "duckdb/optimizer/cbo/cost/aggregate_cost.hpp"
+#include "duckdb/common/clustered_aggregate.hpp"
 #include "duckdb/common/sorting/topn_heap.hpp"
 #include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 
@@ -1848,19 +1849,22 @@ TEST_CASE("CBO prices a sliced repeating pipeline without expanding its batches"
 TEST_CASE("CBO matches repeated packed scans against individual chunks",
           "[cbo][cbo_cte_mixed_cache][cbo_cte_packed_cycle]") {
 	const idx_t full = STANDARD_VECTOR_SIZE;
-	const idx_t scan = full + 17;
+	const idx_t width = GENERATE(7, 128, 255);
+	const idx_t tail = 2 * width + 3;
+	const idx_t scan = full + tail;
 	const idx_t period = full + 3 * scan;
-	const CostPipelineLayout::Cycle cycle {double(full), 17, double(full), 3};
+	const CostPipelineLayout::Cycle cycle {double(full), double(tail), double(full), 3};
 	vector<idx_t> sizes {full};
 	for (idx_t i = 0; i < 3; i++) {
-		sizes.insert(sizes.end(), {full, 7, 7, 3});
+		sizes.insert(sizes.end(), {full, width, width, 3});
 	}
 	for (auto skip : vector<idx_t> {0, 1, full - 1, full, 2 * full, 2 * full + 8, full + scan - 1, full + scan,
 	                                2 * full + scan + 15, period - 1}) {
 		auto rows = 4 * period - skip - 2;
 		CostPipelineLayout compact;
 		CostPipelineLayout expanded;
-		compact.Append(rows, 7, skip, false, false, cycle);
+		compact.Append(rows, width, skip, false, false, cycle);
+		CostBatchWork eligible {};
 		auto offset = skip;
 		for (idx_t iteration = 0; iteration < 4; iteration++) {
 			for (auto size : sizes) {
@@ -1868,10 +1872,18 @@ TEST_CASE("CBO matches repeated packed scans against individual chunks",
 				offset -= removed;
 				auto take = MinValue(rows, size - removed);
 				expanded.Append(take, size, 0, true);
+				if (take >= ClusteredAggr::SAMPLE_SIZE) {
+					eligible.rows += take;
+					eligible.chunks++;
+				}
 				rows -= take;
 			}
 		}
 		REQUIRE(rows == 0);
+		CAPTURE(skip, width);
+		const auto work = cbo::ClusteredBatchWork(compact.Runs().front(), compact.Rows());
+		CHECK(work.rows == eligible.rows);
+		CHECK(work.chunks == eligible.chunks);
 		REQUIRE(compact.Chunks() == expanded.Chunks());
 		for (auto &entry : expanded.Runs()) {
 			for (auto fill : {1, 3, 4, 13, 32}) {
@@ -1886,9 +1898,11 @@ TEST_CASE("CBO matches repeated packed scans against individual chunks",
 		}
 	}
 	CostPipelineLayout large;
-	large.Append(1000000000.0 * period, 7, 0, false, false, cycle);
+	large.Append(1000000000.0 * period, width, 0, false, false, cycle);
 	CHECK(large.Runs().size() == 1);
 	CHECK(large.Chunks() == 13000000000.0);
+	const auto work = cbo::ClusteredBatchWork(large.Runs().front(), large.Rows());
+	CHECK(work.chunks == (width < ClusteredAggr::SAMPLE_SIZE ? 4e9 : 10e9));
 	CHECK(large.Prefix(large.Rows() - 3, 1).rows == large.Rows() - 3);
 	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {double(full), 17, 1, 3}));
 	REQUIRE_THROWS(large.Append(1, 7, 0, false, false, {double(full), 17, 0, 0.5}));
