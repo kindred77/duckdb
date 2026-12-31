@@ -222,7 +222,9 @@ private:
 		frames.resize(count);
 		for (idx_t r = 0; r < count; r++) {
 			auto singleton = idx_t(1) << r;
-			subsets[singleton].push_back(shapes.size());
+			auto &subset = subsets[singleton];
+			subset.relations = graph.set_manager.GetJoinRelation(RelationIndex(r));
+			subset.recipes.push_back(shapes.size());
 			shapes.push_back({singleton, optional_idx(), optional_idx(), {}});
 		}
 		prepared = true;
@@ -236,9 +238,11 @@ private:
 			}
 			for (; split_left; split_left = (split_left - 1) & mask) {
 				const auto right = mask ^ split_left;
+				auto &lhs = subsets[split_left];
+				auto &rhs = subsets[right];
 				if (!split_started) {
 					ConsumeWork();
-					if (subsets[split_left].empty() || subsets[right].empty() || !IsValidJoinSplit(split_left, right)) {
+					if (!lhs.relations || !rhs.relations || !IsValidJoinSplit(*lhs.relations, *rhs.relations)) {
 						continue;
 					}
 					split_started = true;
@@ -261,14 +265,18 @@ private:
 					split = split_predicates.size();
 					split_predicates.push_back(std::move(at_node));
 				}
-				for (; left_index < subsets[split_left].size(); left_index++) {
-					for (; right_index < subsets[right].size(); right_index++) {
+				for (; left_index < lhs.recipes.size(); left_index++) {
+					for (; right_index < rhs.recipes.size(); right_index++) {
 						if (!pending_root) {
 							ConsumeWork();
 							shapes.push_back(
-							    {mask, subsets[split_left][left_index], subsets[right][right_index], split.GetIndex()});
+							    {mask, lhs.recipes[left_index], rhs.recipes[right_index], split.GetIndex()});
 							if (mask != full) {
-								subsets[mask].push_back(shapes.size() - 1);
+								auto &subset = subsets[mask];
+								if (!subset.relations) {
+									subset.relations = graph.set_manager.Union(*lhs.relations, *rhs.relations);
+								}
+								subset.recipes.push_back(shapes.size() - 1);
 								continue;
 							}
 							pending_root = true;
@@ -414,18 +422,7 @@ private:
 		}
 		return result;
 	}
-	JoinRelationSet &GetRelationSet(idx_t mask) {
-		unordered_set<RelationIndex> relations;
-		for (idx_t r = 0; r < graph.relation_manager.NumRelations(); r++) {
-			if (mask & (idx_t(1) << r)) {
-				relations.insert(RelationIndex(r));
-			}
-		}
-		return graph.set_manager.GetJoinRelation(relations);
-	}
-	bool IsValidJoinSplit(idx_t left, idx_t right) {
-		auto &l = GetRelationSet(left);
-		auto &r = GetRelationSet(right);
+	bool IsValidJoinSplit(JoinRelationSet &l, JoinRelationSet &r) {
 		for (auto connection : graph.GetQueryGraphEdges().GetConnections(l, r)) {
 			if (graph.IsConnectionApplicable(connection, l, r) &&
 			    graph.IsJoinOrderCandidate(connection.get().join_operator, connection.get().generated_cross_product, l,
@@ -542,7 +539,12 @@ private:
 
 	bool prepared = false;
 	idx_t full = 0;
-	vector<vector<idx_t>> subsets;
+	// The graph owns the interned relation set shared by all recipes for this subset.
+	struct Subset {
+		optional_ptr<JoinRelationSet> relations;
+		vector<idx_t> recipes;
+	};
+	vector<Subset> subsets;
 	idx_t mask = 3;
 	idx_t split_left = 0;
 	bool split_started = false;
