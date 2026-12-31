@@ -43,3 +43,17 @@ SELECT g, count(j) FILTER (WHERE j IS NOT NULL)
 FROM nullable_input WHERE j>=0 OR j IS NULL GROUP BY g HAVING sum(0.1::DOUBLE)>51.2000000000001::DOUBLE
 ----
 0	409
+
+# A non-null scan and constant allow the same equality proof as a scalar comparison.
+query II
+SELECT g, count(j) FILTER (WHERE j>=0)
+FROM filtered WHERE j IS NOT DISTINCT FROM 0 GROUP BY g HAVING sum(0.1::DOUBLE)=12.8::DOUBLE
+----
+0	128
+
+# DISTINCT must keep NULL rows as well as nonmatching values.
+query III
+SELECT g, count(*), count(j) FILTER (WHERE j IS NOT NULL)
+FROM nullable_input WHERE j IS DISTINCT FROM 0 GROUP BY g
+----
+0	308	205

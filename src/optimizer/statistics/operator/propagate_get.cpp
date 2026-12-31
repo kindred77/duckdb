@@ -71,7 +71,7 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 	}
 	if (propagate_result != FilterPropagateResult::NO_PRUNING_POSSIBLE) {
 		// Update stats here because the caller won't call UpdateFilterStatistics for non-default cases
-		UpdateExpressionFilterStatistics(stats, *original_expr);
+		UpdateExpressionFilterStatistics(stats, *original_expr, stats.CanHaveNull());
 		return propagate_result;
 	}
 	// For NO_PRUNING_POSSIBLE, the caller calls UpdateFilterStatistics which handles stats update
@@ -80,10 +80,11 @@ FilterPropagateResult StatisticsPropagator::PropagateTableFilter(ColumnBinding s
 
 void StatisticsPropagator::UpdateFilterStatistics(BaseStatistics &input, const TableFilter &filter) {
 	auto &expr_filter = ExpressionFilter::GetExpressionFilter(filter, "StatisticsPropagator::UpdateFilterStatistics");
-	UpdateExpressionFilterStatistics(input, *expr_filter.expr);
+	UpdateExpressionFilterStatistics(input, *expr_filter.expr, input.CanHaveNull());
 }
 
-void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr) {
+void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr,
+                                                            bool source_nullable) {
 	switch (expr.GetExpressionClass()) {
 	case ExpressionClass::BOUND_FUNCTION: {
 		if (!BoundComparisonExpression::IsComparison(expr)) {
@@ -98,6 +99,12 @@ void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &inpu
 		auto is_compare_distinct = compare_type == ExpressionType::COMPARE_DISTINCT_FROM ||
 		                           compare_type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
 		if (constant->GetValue().type().InternalType() == input.GetType().InternalType()) {
+			// Sibling constraints must not change the nullability proof as we walk the conjunction.
+			if (is_compare_distinct && !source_nullable && input.GetType().IsNumeric()) {
+				auto constant_stats = BaseStatistics::FromConstant(constant->GetValue());
+				compare_type =
+				    SimplifyDistinctComparison(compare_type, &input, &constant_stats, ComparisonContext::SCALAR);
+			}
 			UpdateFilterStatistics(input, compare_type, constant->GetValue());
 		} else if (!is_compare_distinct) {
 			input.Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
@@ -108,7 +115,7 @@ void StatisticsPropagator::UpdateExpressionFilterStatistics(BaseStatistics &inpu
 		auto &conj = expr.Cast<BoundConjunctionExpression>();
 		if (conj.GetExpressionType() == ExpressionType::CONJUNCTION_AND) {
 			for (auto &child : conj.GetChildren()) {
-				UpdateExpressionFilterStatistics(input, *child);
+				UpdateExpressionFilterStatistics(input, *child, source_nullable);
 			}
 		}
 		break;

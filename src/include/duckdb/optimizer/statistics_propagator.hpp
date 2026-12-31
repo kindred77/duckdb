@@ -154,7 +154,7 @@ private:
 	//! Update filter statistics from a filter with a constant
 	static void UpdateFilterStatistics(BaseStatistics &input, ExpressionType comparison_type, const Value &constant);
 	//! Update filter statistics from an ExpressionFilter expression
-	static void UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr);
+	static void UpdateExpressionFilterStatistics(BaseStatistics &input, const Expression &expr, bool source_nullable);
 
 	//! Propagate statistics through an operator
 	unique_ptr<NodeStatistics> PropagateStatistics(LogicalOperator &node, unique_ptr<LogicalOperator> &node_ptr);
