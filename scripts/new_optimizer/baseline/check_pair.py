@@ -377,6 +377,26 @@ def float_joins(args, root, composite=False):
         if index == 99601:
             yield "Q99604", f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;", repeat
 
+    # Exported states keep CASE inputs. Folding the original FILTER and folding its conjunction can differ.
+    yield "Q99701", (
+        "CREATE TABLE filter_levels AS SELECT i,(i%2)::INTEGER j,0::INTEGER h,0::INTEGER g FROM range(128) t(i);"
+    ), ("AB",)
+    partial = "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j=0)"
+    shared = "count(CASE WHEN i>=0 THEN 1 END) FILTER (WHERE j>=0 AND j<2)"
+    for index, key, states in (
+        (99702, "j>=0", "count(*) FILTER (WHERE j>=0 AND j<2)"),
+        (99706, "j>=0", "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0)"),
+        (99710, "i>=0", f"count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0),{partial}"),
+        (99714, "i>=0", f"{partial},{shared}"),
+        (99718, "i>=0", f"{shared},{partial}"),
+    ):
+        source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
+        for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
+            yield f"Q{index + offset}", (
+                f"SELECT grouping(g,h) k,sum(0.1::DOUBLE) s,{states} {source}{having} ORDER BY k;"
+            ), repeat
+        yield f"Q{index + 3}", f"SELECT grouping(g,h) k,sum(0.125::DOUBLE),{states} {source} ORDER BY k;", repeat
+
 
 def conditional_float_joins():
     repeat = ("AABB", "BBAA")
