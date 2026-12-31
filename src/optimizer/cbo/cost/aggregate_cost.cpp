@@ -371,9 +371,55 @@ struct AggregateEstimator {
 		return BaseAggregateHashTable::CanCluster(clustered_count) && groups < ClusteredAggr::MAX_HOTKEYS / 2;
 	}
 
+	idx_t BindGroupingUpdates(GroupingSetBindings &binding, vector<AggregateObject> &objects, idx_t removed,
+	                          optional_ptr<const DistinctAggregateCollectionInfo> distinct_info,
+	                          NativeCandidateWork &work) const {
+		binding.Apply(objects);
+		auto clustered = BaseAggregateHashTable::CountAggregatesClustered(objects);
+		if (!BaseAggregateHashTable::CanCluster(clustered)) {
+			return clustered;
+		}
+		if (distinct_info && metadata.distinct_rewrite_enabled) {
+			for (auto index : distinct_info->indices) {
+				work.budget.RecordMandatoryWork();
+				auto &object = objects[index];
+				if (!object.filter && object.function.HasStateClusterUpdateCallback()) {
+					removed++;
+				}
+			}
+		}
+		if (BaseAggregateHashTable::CanCluster(clustered - removed)) {
+			return clustered;
+		}
+		// Freeze the same callbacks for execution and layout pricing.
+		auto &states = binding.states;
+		// Direct states arrive in expression order. Appended overrides need no lookup.
+		const auto direct_count = states.size();
+		idx_t next = 0;
+		for (idx_t i = 0; i < objects.size(); i++) {
+			work.budget.RecordMandatoryWork();
+			auto &object = objects[i];
+			if (object.IsDistinct() || object.filter || !CanSeparateUpdates(object.function)) {
+				continue;
+			}
+			object.function.SetStateClusterUpdateCallback(nullptr);
+			clustered--;
+			auto state = make_shared_ptr<AggregateObject>(object);
+			while (next < direct_count && states[next].first < i) {
+				next++;
+			}
+			if (next < direct_count && states[next].first == i) {
+				states[next].second = std::move(state);
+			} else {
+				states.emplace_back(i, std::move(state));
+			}
+		}
+		return clustered;
+	}
+
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &output, AggregateHashProgress &cursor,
-	                               optional_ptr<const vector<GroupingSetBindings>> bindings,
+	                               optional_ptr<vector<GroupingSetBindings>> bindings, idx_t filtered_clustered,
 	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const RelationStats> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
@@ -595,8 +641,8 @@ struct AggregateEstimator {
 				// Each layout owns its descriptors, including any set-specific state replacements.
 				auto objects = set_index + 1 == count ? std::move(cursor.objects) : cursor.objects;
 				if (bindings) {
-					bindings->at(set_index).Apply(objects);
-					cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(objects);
+					cursor.clustered_count = BindGroupingUpdates(bindings->at(set_index), objects, filtered_clustered,
+					                                             distinct_info.get(), work);
 				}
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
 				                                                       cursor.group_validity);
@@ -763,10 +809,13 @@ struct AggregateEstimator {
 		vector<shared_ptr<const BaseStatistics>> statistics;
 	};
 
+	static bool CanSeparateUpdates(const BoundAggregateFunction &function) {
+		return function.HasStateClusterUpdateCallback() && function.HasStateUpdateCallback() &&
+		       function.GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
+	}
+
 	static void DisableOrderSensitiveClustering(BoundAggregateExpression &bound) {
-		if (!bound.IsDistinct() && !bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback() &&
-		    bound.Function().HasStateUpdateCallback() &&
-		    bound.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT) {
+		if (!bound.IsDistinct() && !bound.GetFilter() && CanSeparateUpdates(bound.Function())) {
 			bound.FunctionMutable().SetStateClusterUpdateCallback(nullptr);
 		}
 	}
@@ -1125,12 +1174,12 @@ struct AggregateEstimator {
 	bool SeparateUpdates(const LogicalAggregate &aggregate, AggregateCostProgress &cursor,
 	                     NativeCandidateWork &work) const {
 		auto clustered = cursor.regular_clustered + cursor.distinct_clustered;
-		if (!cursor.order_dependent || !BaseAggregateHashTable::CanCluster(clustered)) {
+		if (!cursor.bindings && (!cursor.order_dependent || !BaseAggregateHashTable::CanCluster(clustered))) {
 			return false;
 		}
 		const auto &sets = aggregate.grouping_sets;
 		using Rewrite = GroupingSetsOptimizer::Rewrite;
-		const auto rewrite = sets.size() > 1 && metadata.grouping_sets_enabled
+		const auto rewrite = !cursor.bindings && sets.size() > 1 && metadata.grouping_sets_enabled
 		                         ? GroupingSetsOptimizer::Classify(aggregate)
 		                         : Rewrite::NONE;
 		if (rewrite == Rewrite::CASCADE) {
@@ -1139,7 +1188,7 @@ struct AggregateEstimator {
 		// Statistics can remove an all-true conjunction. A projected operand remains a column,
 		// so the conjunction cannot fold away as it would before common expression extraction.
 		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
-		    BaseAggregateHashTable::CanCluster(cursor.regular_clustered)) {
+		    (cursor.bindings || BaseAggregateHashTable::CanCluster(cursor.regular_clustered))) {
 			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 			    aggregate, cursor.removed_conjunctions, cursor.sharing_inputs,
 			    [&]() { work.budget.RecordMandatoryWork(); });
@@ -1147,6 +1196,10 @@ struct AggregateEstimator {
 			cursor.sharing_inputs.clear();
 		}
 
+		if (cursor.bindings) {
+			// The number of clustered updates depends on the surviving sort keys.
+			return false;
+		}
 		clustered -= cursor.filtered_clustered;
 		const bool independent = sets.empty() || (sets.size() == 1 && sets.front().size() == aggregate.groups.size()) ||
 		                         rewrite == Rewrite::EXPAND;
@@ -1400,8 +1453,8 @@ struct AggregateEstimator {
 				input = get_input_statistics();
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, cursor.bindings.get(),
-			                          grouping_set_rows, input, distinct_filters, ungrouped, expression,
-			                          selected_input);
+			                          cursor.filtered_clustered, grouping_set_rows, input, distinct_filters, ungrouped,
+			                          expression, selected_input);
 		}
 		if (perfect) {
 			// Only executable candidates retain ranges. Transfer the private metadata after costing.
