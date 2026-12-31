@@ -13,8 +13,9 @@ namespace duckdb {
 struct MemoSearch::State {
 	using Version = pair<idx_t, idx_t>;
 	struct MatchingRules {
-		vector<RuleId> rules;
+		// The first matched entries pass the shape check. The unread suffix starts at next_rule.
 		optional<vector<RuleId>> candidates;
+		idx_t matched = 0;
 		idx_t next_rule = 0;
 	};
 	State(Memo &memo, SearchBudget &budget, optional_ptr<NativeRuleSearch> rules,
@@ -127,14 +128,21 @@ struct MemoSearch::State {
 				return true;
 			}
 		}
+		if (!rules) {
+			return true;
+		}
 		auto key =
 		    make_pair(memo.GetOperatorSnapshot(expression).GetOperator().type, memo.GetChildGroups(expression).size());
 		const auto first_rule = cursor.next;
 		MatchingRules uncached;
 
 		auto &matching = cacheable ? matching_rules[key] : uncached;
+		if (!matching.candidates) {
+			matching.candidates = rules->registry.ExplorationCandidates(key.first, stage_rules);
+		}
+		auto &candidates = *matching.candidates;
 		optional<vector<RuleId>> narrowed;
-		auto apply = [&](RuleId rule) {
+		auto apply = [&](RuleId rule, idx_t prefix) {
 			if (rules->RootEligible(expression, rule)) {
 				RecordDependencies(expression, rule);
 				if (narrowed) {
@@ -144,26 +152,20 @@ struct MemoSearch::State {
 			}
 			// Only publish a complete pass. A resumed suffix cannot certify its prefix.
 			if (cacheable && !first_rule && !narrowed) {
-				auto end = std::lower_bound(matching.rules.begin(), matching.rules.end(), RulePosition(rule), earlier);
-				narrowed.emplace(matching.rules.begin(), end);
+				narrowed.emplace(candidates.begin(), candidates.begin() + prefix);
 			}
 			cursor.next = RulePosition(rule) + 1;
 			return true;
 		};
-		auto first = std::lower_bound(matching.rules.begin(), matching.rules.end(), first_rule, earlier);
-		for (auto rule = first; rule != matching.rules.end(); ++rule) {
-			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(*rule)) {
+		auto end = candidates.begin() + matching.matched;
+		auto first = std::lower_bound(candidates.begin(), end, first_rule, earlier);
+		for (auto rule = first; rule != end; ++rule) {
+			if (!budget.TryConsumeWork(SearchWork::CONTEXT) || !apply(*rule, rule - candidates.begin())) {
 				return false;
 			}
 		}
-		if (!rules) {
-			return true;
-		}
-		if (!matching.candidates) {
-			matching.candidates = rules->registry.ExplorationCandidates(key.first, stage_rules);
-		}
-		while (matching.next_rule < matching.candidates->size()) {
-			auto rule = (*matching.candidates)[matching.next_rule];
+		while (matching.next_rule < candidates.size()) {
+			auto rule = candidates[matching.next_rule];
 			if (RulePosition(rule) < first_rule && !cacheable) {
 				matching.next_rule++;
 				continue;
@@ -172,12 +174,13 @@ struct MemoSearch::State {
 				return false;
 			}
 			const auto applies = rules->RuleMatchesShape(key.first, key.second, rule);
+			const auto prefix = matching.matched;
 			if (applies && cacheable) {
-				matching.rules.push_back(rule);
+				candidates[matching.matched++] = rule;
 			}
 			// Keep root matching progress even if the expression's visitor stops.
 			matching.next_rule++;
-			if (applies && RulePosition(rule) >= first_rule && !apply(rule)) {
+			if (applies && RulePosition(rule) >= first_rule && !apply(rule, prefix)) {
 				return false;
 			}
 		}
