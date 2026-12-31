@@ -11461,7 +11461,7 @@ TEST_CASE("Column lifetime map checkpoints preserve repeated output slots",
 		}
 	}
 	struct Pause {};
-	column_binding_set_t unused;
+	ColumnLifetimeAnalyzer::UnusedColumns unused;
 	vector<ProjectionIndex> projection {ProjectionIndex(0)};
 	for (bool project : {false, true}) {
 		idx_t position = 0;
@@ -11485,7 +11485,8 @@ TEST_CASE("Column lifetime map checkpoints preserve repeated output slots",
 			REQUIRE(position > before);
 		}
 	}
-	CHECK(unused.size() == 9);
+	CHECK(unused.bindings.size() == 9);
+	CHECK_FALSE(unused.AllUnused());
 	CHECK(projection == expected);
 }
 
@@ -11519,6 +11520,16 @@ TEST_CASE("CBO column lifetime resumes wide projection maps and publishes a comp
 	parser.ParseQuery(sql);
 	Planner planner(*con.context);
 	planner.CreatePlan(std::move(parser.statements[0]));
+	if (shape == 1 && GENERATE(false, true)) {
+		auto &filter = planner.plan->children.at(0)->children.at(0)->Cast<LogicalFilter>();
+		auto &scan = filter.children.at(0)->Cast<LogicalGet>();
+		REQUIRE(scan.projection_ids.empty());
+		for (auto slot : ProjectionIndex::GetIndexes(scan.GetColumnIds().size())) {
+			scan.projection_ids.push_back(slot);
+		}
+		scan.projection_ids.emplace_back(0);
+		planner.plan->ResolveOperatorTypes();
+	}
 	if (shape <= 1 && !verify && GENERATE(false, true)) {
 		// Pushdown can separate the output map from the predicates it used to accompany.
 		auto &parent = shape == 0 ? planner.plan : planner.plan->children.at(0);

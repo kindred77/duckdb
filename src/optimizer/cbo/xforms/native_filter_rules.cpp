@@ -367,7 +367,7 @@ struct ColumnLifetimeProjection {
 
 struct ColumnLifetimeVisit {
 	ColumnLifetimeProjection original;
-	vector<column_binding_set_t> unused;
+	vector<ColumnLifetimeAnalyzer::UnusedColumns> unused;
 	idx_t input = 0;
 	idx_t position = 0;
 	vector<reference<const Expression>> pending;
@@ -836,8 +836,7 @@ private:
 				                                                    state.unused[i], checkpoint, state.position);
 				state.position = 0;
 			}
-			if (type == LogicalOperatorType::LOGICAL_FILTER && !layout.children[0].Outputs().empty() &&
-			    state.unused[0].size() == layout.children[0].Outputs().size()) {
+			if (type == LogicalOperatorType::LOGICAL_FILTER && state.unused[0].AllUnused()) {
 				projection.project_none = true;
 			}
 		}

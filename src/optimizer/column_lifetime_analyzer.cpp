@@ -32,7 +32,7 @@ void ColumnLifetimeAnalyzer::ClearProjectionMaps(LogicalOperator &op) {
 
 void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings,
                                                          const column_binding_set_t &required,
-                                                         column_binding_set_t &unused_bindings,
+                                                         UnusedColumns &unused_bindings,
                                                          const std::function<void()> &checkpoint,
                                                          optional_ptr<idx_t> position) {
 	idx_t start = 0;
@@ -42,20 +42,22 @@ void ColumnLifetimeAnalyzer::ExtractUnusedColumnBindings(const vector<ColumnBind
 		}
 		auto &binding = bindings[i];
 		if (!required.count(binding)) {
-			unused_bindings.insert(binding);
+			unused_bindings.bindings.insert(binding);
+		} else {
+			unused_bindings.has_required = true;
 		}
 	}
 }
 
 void ColumnLifetimeAnalyzer::GenerateProjectionMap(const vector<ColumnBinding> &bindings,
-                                                   const column_binding_set_t &unused_bindings,
+                                                   const UnusedColumns &unused_bindings,
                                                    vector<ProjectionIndex> &projection_map,
                                                    const std::function<void()> &checkpoint,
                                                    optional_ptr<idx_t> position) {
 	if (!position || !*position) {
 		projection_map.clear();
 	}
-	if (unused_bindings.empty()) {
+	if (unused_bindings.bindings.empty()) {
 		return;
 	}
 	// now iterate over the result bindings of the child
@@ -65,7 +67,7 @@ void ColumnLifetimeAnalyzer::GenerateProjectionMap(const vector<ColumnBinding> &
 			checkpoint();
 		}
 		// if this binding does not belong to the unused bindings, add it to the projection map
-		if (unused_bindings.find(bindings[i]) == unused_bindings.end()) {
+		if (unused_bindings.bindings.find(bindings[i]) == unused_bindings.bindings.end()) {
 			projection_map.emplace_back(i);
 		}
 	}
@@ -129,8 +131,8 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 			return;
 		}
 
-		column_binding_set_t lhs_unused;
-		column_binding_set_t rhs_unused;
+		UnusedColumns lhs_unused;
+		UnusedColumns rhs_unused;
 		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), column_references, lhs_unused);
 		ExtractUnusedColumnBindings(op.children[1]->GetColumnBindings(), column_references, rhs_unused);
 
@@ -175,7 +177,7 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 			break;
 		}
 
-		column_binding_set_t unused_bindings;
+		UnusedColumns unused_bindings;
 		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), column_references, unused_bindings);
 
 		StandardVisitOperator(op);
@@ -190,16 +192,13 @@ void ColumnLifetimeAnalyzer::VisitOperator(LogicalOperator &op) {
 		}
 
 		// filter, figure out which columns are not needed after the filter
-		column_binding_set_t unused_bindings;
-		const auto original_bindings = op.children[0]->GetColumnBindings();
-		ExtractUnusedColumnBindings(original_bindings, column_references, unused_bindings);
-		const bool empty_output = allow_empty_filter_output && !original_bindings.empty() &&
-		                          unused_bindings.size() == original_bindings.size();
+		UnusedColumns unused_bindings;
+		ExtractUnusedColumnBindings(op.children[0]->GetColumnBindings(), column_references, unused_bindings);
 
 		StandardVisitOperator(op);
 
 		// then generate the projection map
-		if (empty_output || filter.project_none) {
+		if ((allow_empty_filter_output && unused_bindings.AllUnused()) || filter.project_none) {
 			filter.project_none = true;
 			filter.projection_map.clear();
 		} else {

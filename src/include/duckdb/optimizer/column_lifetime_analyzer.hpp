@@ -32,12 +32,21 @@ public:
 	void VisitOperator(LogicalOperator &op) override;
 
 public:
+	struct UnusedColumns {
+		column_binding_set_t bindings;
+		bool has_required = false;
+
+		bool AllUnused() const {
+			return !has_required && !bindings.empty();
+		}
+	};
+
 	static void ClearProjectionMaps(LogicalOperator &op);
 	static void ExtractColumnBindings(const Expression &expr, vector<ColumnBinding> &bindings);
 	static void ExtractUnusedColumnBindings(const vector<ColumnBinding> &bindings, const column_binding_set_t &required,
-	                                        column_binding_set_t &unused, const std::function<void()> &checkpoint = {},
+	                                        UnusedColumns &unused, const std::function<void()> &checkpoint = {},
 	                                        optional_ptr<idx_t> position = nullptr);
-	static void GenerateProjectionMap(const vector<ColumnBinding> &bindings, const column_binding_set_t &unused,
+	static void GenerateProjectionMap(const vector<ColumnBinding> &bindings, const UnusedColumns &unused,
 	                                  vector<ProjectionIndex> &map, const std::function<void()> &checkpoint = {},
 	                                  optional_ptr<idx_t> position = nullptr);
 	static bool CanProjectJoin(const LogicalComparisonJoin &join, ClientContext &context);
