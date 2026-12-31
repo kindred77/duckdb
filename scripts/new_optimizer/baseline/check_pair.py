@@ -309,6 +309,20 @@ def float_joins(args, root, composite=False):
         for offset, suffix in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
             yield f"Q{index + offset}", total + suffix + " ORDER BY ALL;", repeat
 
+    # Equal floating minima can have different signs after combining finer aggregate states.
+    yield "Q99362", (
+        "CREATE TABLE signed_levels AS SELECT ((i+1)%3)::INTEGER h, (i%5)::INTEGER j, "
+        "CASE WHEN i%2=0 THEN '-0'::DOUBLE ELSE 0::DOUBLE END v FROM range(128) t(i);"
+    ), ("AB",)
+    for index, copies in ((99363, 2), (99366, 7)):
+        sets = ", ".join(["(h,j)", "(h)"] + ["()"] * copies)
+        source = (
+            f"FROM (SELECT grouping(h) k, h, min(v) c FROM signed_levels GROUP BY GROUPING SETS ({sets})) s WHERE k=1"
+        )
+        yield f"Q{index}", f"SELECT c {source};", repeat
+        for offset, predicate in enumerate(("signbit(c)", "NOT signbit(c)"), 1):
+            yield f"Q{index + offset}", f"SELECT count(*) {source} GROUP BY c HAVING {predicate};", repeat
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
