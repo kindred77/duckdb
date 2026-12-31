@@ -2637,6 +2637,7 @@ vector<RuleId> RegisterNativeAggregateRules(NativeRuleRegistry &registry) {
 	vector<RuleId> ids;
 	NativeRuleDefinition rule;
 	rule.name = "single_side_aggregate_pushdown";
+	rule.stage_independent = true;
 	rule.dependency = NativeRuleDependency::BINDING_EXPRESSIONS;
 	rule.option = OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN;
 	auto scan = MemoPattern::CreateOperatorPattern(LogicalOperatorType::LOGICAL_GET);

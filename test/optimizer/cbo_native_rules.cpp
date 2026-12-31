@@ -1538,17 +1538,22 @@ TEST_CASE("CBO common expression candidates preserve reordered child and root la
 
 TEST_CASE("CBO reuses aggregate bindings across stages without merging distinct inputs",
           "[cbo][cbo_grouping_binding][cbo_aggregate_binding]") {
-	const auto eager = GENERATE(false, true);
-	const string rule = eager ? "double_eager_aggregate_pushdown" : "native_grouping_sets";
+	const string rule =
+	    GENERATE("native_grouping_sets", "double_eager_aggregate_pushdown", "single_side_aggregate_pushdown");
+	const bool join = rule != "native_grouping_sets";
 	CAPTURE(rule);
 	DuckDB db(nullptr);
 	Connection con(db);
-	if (eager) {
+	if (join) {
 		NativeAggregateTables(con);
 	}
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	if (eager) {
+	if (rule == "single_side_aggregate_pushdown") {
+		parser.ParseQuery(
+		    "SELECT d.k,sum(f.v) FROM native_fact f JOIN native_dim d ON f.k=d.k GROUP BY d.k UNION ALL "
+		    "SELECT d.k,sum(f.v) FROM native_dim d JOIN native_fact f ON d.k=f.k WHERE f.v>0 GROUP BY d.k");
+	} else if (join) {
 		parser.ParseQuery("SELECT d.k,sum(f.v) FROM native_fact f JOIN native_dim d ON f.k=d.k GROUP BY d.k UNION ALL "
 		                  "SELECT d.k,sum(f.v) FROM native_dim d JOIN native_fact f ON d.k=f.k GROUP BY d.k");
 	} else {
