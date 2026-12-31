@@ -39,6 +39,8 @@ struct AggregateObject { // NOLINT: work-around bug in clang-tidy
 	BoundAggregateFunction function;
 	shared_ptr<FunctionDataWrapper> bind_data_wrapper;
 	idx_t child_count;
+	//! Shared payload slots include any ordering columns unused by this grouping set.
+	idx_t payload_count = child_count;
 	idx_t payload_size;
 	AggregateType aggr_type;
 	PhysicalType return_type;

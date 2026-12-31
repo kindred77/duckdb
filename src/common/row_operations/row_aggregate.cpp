@@ -101,7 +101,7 @@ void RowOperations::UpdateStatesClustered(RowOperationsState &state, vector<Aggr
 		auto &aggr = aggregates[aggr_idx];
 		if (filter && (filter_idx >= filter->size() || aggr_idx < (*filter)[filter_idx])) {
 			// Skip all the aggregates that are not in the filter
-			payload_idx += aggr.child_count;
+			payload_idx += aggr.payload_count;
 			if (!skip_addresses) {
 				VectorOperations::AddInPlace(addresses, NumericCast<int64_t>(aggr.payload_size));
 			}
@@ -121,7 +121,7 @@ void RowOperations::UpdateStatesClustered(RowOperationsState &state, vector<Aggr
 		}
 
 		// Move to the next aggregate
-		payload_idx += aggr.child_count;
+		payload_idx += aggr.payload_count;
 		if (!skip_addresses) {
 			VectorOperations::AddInPlace(addresses, NumericCast<int64_t>(aggr.payload_size));
 		}

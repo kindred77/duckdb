@@ -23,6 +23,7 @@ struct AggregateExecution final : cbo::TypedPhysicalBinding<AggregateExecution> 
 	vector<column_t> partition_columns;
 	idx_t max_sample_runs = 0;
 	TupleDataValidityType group_validity = TupleDataValidityType::CAN_HAVE_NULL_VALUES;
+	shared_ptr<const vector<GroupingSetBindings>> bindings;
 	AggregateProjection projection;
 };
 

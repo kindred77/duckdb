@@ -3229,6 +3229,30 @@ TEST_CASE("CBO native aggregate profiles size declared state without constructin
 	con.Rollback();
 }
 
+TEST_CASE("CBO prices the bound aggregate states of each grouping set", "[cbo][cbo_grouping_order_cost]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE inputs AS SELECT i%3 h, i%5 j, i, 0.125::DOUBLE v FROM range(256) t(i)"));
+	con.BeginTransaction();
+	auto width = [&](const string &order) {
+		double bytes = 0;
+		auto sql = "SELECT h,j,sum(v" + order + "),sum(i) FROM inputs GROUP BY GROUPING SETS ((h),(j))";
+		CheckSelectedCostResume(con, sql, false, {}, 0, [&](const CostInput &input) {
+			REQUIRE(input.operation == CostOperation::HASH_AGGREGATE);
+			REQUIRE(input.group_state_bytes > 0);
+			bytes = input.group_state_bytes;
+		});
+		return bytes;
+	};
+	auto direct = width("");
+	auto sorted = width(" ORDER BY i");
+	auto mixed = width(" ORDER BY h");
+	REQUIRE(sorted != direct);
+	CHECK(2 * mixed == direct + sorted);
+	con.Rollback();
+}
+
 TEST_CASE("CBO hash aggregate costs use native tuple and source memory facts", "[cbo][cbo_aggregate_memory]") {
 	DuckDB db(nullptr);
 	Connection con(db);

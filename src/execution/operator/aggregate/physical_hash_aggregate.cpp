@@ -25,8 +25,9 @@ HashAggregateGroupingData::HashAggregateGroupingData(GroupingSet &grouping_set_p
                                                      const GroupedAggregateData &grouped_aggregate_data,
                                                      unique_ptr<DistinctAggregateCollectionInfo> &info,
                                                      TupleDataValidityType group_validity,
-                                                     TupleDataValidityType distinct_validity)
-    : table_data(grouping_set_p, grouped_aggregate_data, group_validity) {
+                                                     TupleDataValidityType distinct_validity,
+                                                     optional_ptr<const GroupingSetBindings> bindings)
+    : table_data(grouping_set_p, grouped_aggregate_data, group_validity, bindings) {
 	if (info) {
 		auto nested_validity = group_validity == TupleDataValidityType::CANNOT_HAVE_NULL_VALUES &&
 		                               distinct_validity == TupleDataValidityType::CANNOT_HAVE_NULL_VALUES
@@ -123,7 +124,8 @@ PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, Client
                                              vector<GroupingSet> grouping_sets_p,
                                              vector<unsafe_vector<ProjectionIndex>> grouping_functions_p,
                                              idx_t estimated_cardinality, TupleDataValidityType group_validity,
-                                             TupleDataValidityType distinct_validity)
+                                             TupleDataValidityType distinct_validity,
+                                             optional_ptr<const vector<GroupingSetBindings>> bindings)
     : PhysicalOperator(physical_plan, PhysicalOperatorType::HASH_GROUP_BY, std::move(types), estimated_cardinality),
       grouping_sets(std::move(grouping_sets_p)) {
 	// get a list of all aggregates to be computed
@@ -160,7 +162,7 @@ PhysicalHashAggregate::PhysicalHashAggregate(PhysicalPlan &physical_plan, Client
 
 	for (idx_t i = 0; i < grouping_sets.size(); i++) {
 		groupings.emplace_back(grouping_sets[i], grouped_aggregate_data, distinct_collection_info, group_validity,
-		                       distinct_validity);
+		                       distinct_validity, bindings ? &bindings->at(i) : nullptr);
 	}
 }
 

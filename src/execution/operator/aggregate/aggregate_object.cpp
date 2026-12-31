@@ -16,6 +16,19 @@ AggregateObject::AggregateObject(BoundAggregateFunction function, optional_ptr<c
       filter(filter) {
 }
 
+void GroupingSetBindings::Apply(vector<AggregateObject> &objects) const {
+	for (auto &entry : states) {
+		auto &target = objects.at(entry.first);
+		auto &direct = *entry.second;
+		D_ASSERT(direct.child_count <= target.child_count && direct.return_type == target.return_type);
+		auto filter = target.filter;
+		auto slots = target.payload_count;
+		target = direct;
+		target.filter = filter;
+		target.payload_count = slots;
+	}
+}
+
 AggregateObject MakeAggregateObject(BoundAggregateExpression &aggr, idx_t state_size) {
 	return AggregateObject(aggr.Function(), aggr.BindInfo().get(), aggr.GetChildren().size(), AlignValue(state_size),
 	                       aggr.GetAggregateType(), aggr.GetReturnType().InternalType(), aggr.GetFilter().get());
@@ -112,7 +125,7 @@ void AggregateFilterDataSet::Initialize(ClientContext &context, const vector<Agg
 				}
 			}
 		}
-		payload_idx += aggr.child_count;
+		payload_idx += aggr.payload_count;
 	}
 }
 

@@ -1,0 +1,51 @@
+# name: test/optimizer/cbo/grouping_set_order.test
+# description: Grouping sets eliminate aggregate ordering independently without shifting sibling inputs
+# group: [cbo]
+
+statement ok
+SET threads=1
+
+statement ok
+SET debug_enable_cbo=true
+
+statement ok
+SET debug_cbo_budget=0
+
+statement ok
+CREATE TABLE readings AS
+SELECT (i//128)::INTEGER h, (i//128)::INTEGER j, i, 0.125::DOUBLE v FROM range(256) t(i)
+
+# Only the h branch can omit the sort, even though j has the same values.
+query III
+SELECT grouping(h,j), coalesce(h,j), sum(v ORDER BY h)
+FROM readings GROUP BY GROUPING SETS ((h),(j))
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+1	0	16
+1	1	16
+
+query III
+SELECT grouping(h,j), coalesce(h,j), sum(v ORDER BY h)
+FROM readings GROUP BY GROUPING SETS ((h),(j))
+HAVING sum(0.1::DOUBLE)<12.8::DOUBLE ORDER BY ALL
+----
+2	0	16
+2	1	16
+
+# The sort column stays in the shared input before the next aggregate's arguments.
+query IIIII
+SELECT h, sum(v ORDER BY h), sum(i), sum(i) FILTER (WHERE i%2=0), count(DISTINCT j)
+FROM readings GROUP BY GROUPING SETS ((h),()) ORDER BY h NULLS LAST
+----
+0	16	8128	4032	1
+1	16	24512	12224	1
+NULL	32	32640	16256	2
+
+statement ok
+SET disabled_optimizers='grouping_sets'
+
+query II
+SELECT h, sum(v ORDER BY h) FROM readings GROUP BY GROUPING SETS ((h),())
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY h
+----
+NULL	32

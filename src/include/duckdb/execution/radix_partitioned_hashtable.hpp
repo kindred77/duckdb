@@ -20,11 +20,13 @@ class LocalSinkState;
 
 class GroupedAggregateHashTable;
 struct AggregatePartition;
+struct GroupingSetBindings;
 
 class RadixPartitionedHashTable {
 public:
 	RadixPartitionedHashTable(GroupingSet &grouping_set, const GroupedAggregateData &op,
-	                          TupleDataValidityType group_validity);
+	                          TupleDataValidityType group_validity,
+	                          optional_ptr<const GroupingSetBindings> bindings = nullptr);
 	unique_ptr<GroupedAggregateHashTable> CreateHT(ClientContext &context, const idx_t capacity,
 	                                               const idx_t radix_bits) const;
 

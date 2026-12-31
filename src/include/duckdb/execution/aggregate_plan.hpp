@@ -17,6 +17,12 @@ AggregateProjection PrepareAggregateProjection(ClientContext &context, vector<un
                                                optional_ptr<vector<GroupingSet>> grouping_sets, bool extract_filters);
 
 struct AggregateObject;
+
+//! Aggregate states that use a different implementation in this grouping set.
+struct GroupingSetBindings {
+	vector<pair<idx_t, shared_ptr<const AggregateObject>>> states;
+	void Apply(vector<AggregateObject> &objects) const;
+};
 class BoundAggregateExpression;
 
 //! Build the native layout descriptor with the unaligned state size from this binding.
@@ -55,9 +61,13 @@ inline bool CanSkipRegularHashAggregateSink(bool has_aggregates, bool has_non_di
 class NativeAggregateRecipe {
 public:
 	NativeAggregateRecipe(vector<unique_ptr<Expression>> expressions_p, vector<unique_ptr<Expression>> groups_p,
-	                      bool order_dependent_p, TupleDataValidityType group_validity_p)
+	                      bool order_dependent_p, TupleDataValidityType group_validity_p,
+	                      shared_ptr<const vector<GroupingSetBindings>> bindings_p)
 	    : expressions(std::move(expressions_p)), groups(std::move(groups_p)), order_dependent(order_dependent_p),
-	      group_validity(group_validity_p) {
+	      group_validity(group_validity_p), bindings(std::move(bindings_p)) {
+	}
+	const shared_ptr<const vector<GroupingSetBindings>> &Bindings() const {
+		return bindings;
 	}
 	TupleDataValidityType GroupValidity() const {
 		return group_validity;
@@ -86,5 +96,6 @@ private:
 	vector<unique_ptr<Expression>> groups;
 	bool order_dependent;
 	TupleDataValidityType group_validity;
+	shared_ptr<const vector<GroupingSetBindings>> bindings;
 };
 } // namespace duckdb

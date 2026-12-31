@@ -25,7 +25,8 @@ struct HashAggregateGroupingData {
 public:
 	HashAggregateGroupingData(GroupingSet &grouping_set_p, const GroupedAggregateData &grouped_aggregate_data,
 	                          unique_ptr<DistinctAggregateCollectionInfo> &info, TupleDataValidityType group_validity,
-	                          TupleDataValidityType distinct_validity);
+	                          TupleDataValidityType distinct_validity,
+	                          optional_ptr<const GroupingSetBindings> bindings);
 
 public:
 	RadixPartitionedHashTable table_data;
@@ -72,7 +73,8 @@ public:
 	                      vector<unique_ptr<Expression>> expressions, vector<unique_ptr<Expression>> groups,
 	                      vector<GroupingSet> grouping_sets, vector<unsafe_vector<ProjectionIndex>> grouping_functions,
 	                      idx_t estimated_cardinality, TupleDataValidityType group_validity,
-	                      TupleDataValidityType distinct_validity);
+	                      TupleDataValidityType distinct_validity,
+	                      optional_ptr<const vector<GroupingSetBindings>> bindings = nullptr);
 
 	//! The grouping sets
 	GroupedAggregateData grouped_aggregate_data;

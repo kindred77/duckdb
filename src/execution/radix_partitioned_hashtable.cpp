@@ -1,4 +1,5 @@
 #include "duckdb/execution/radix_partitioned_hashtable.hpp"
+#include "duckdb/execution/aggregate_plan.hpp"
 #include "duckdb/execution/radix_ht_sink_state.hpp"
 #include "duckdb/execution/radix_ht_adaptivity.hpp"
 
@@ -25,7 +26,8 @@
 namespace duckdb {
 
 RadixPartitionedHashTable::RadixPartitionedHashTable(GroupingSet &grouping_set_p, const GroupedAggregateData &op_p,
-                                                     TupleDataValidityType group_validity_p)
+                                                     TupleDataValidityType group_validity_p,
+                                                     optional_ptr<const GroupingSetBindings> bindings)
     : grouping_set(grouping_set_p), op(op_p), group_validity(group_validity_p) {
 	auto groups_count = op.GroupCount();
 	for (auto group_idx : ProjectionIndex::GetIndexes(groups_count)) {
@@ -42,7 +44,11 @@ RadixPartitionedHashTable::RadixPartitionedHashTable(GroupingSet &grouping_set_p
 	}
 	SetGroupingValues();
 
-	layout_ptr = CreateLayout(group_types, AggregateObject::CreateAggregateObjects(op.bindings), group_validity);
+	auto objects = AggregateObject::CreateAggregateObjects(op.bindings);
+	if (bindings) {
+		bindings->Apply(objects);
+	}
+	layout_ptr = CreateLayout(group_types, std::move(objects), group_validity);
 }
 
 shared_ptr<TupleDataLayout> RadixPartitionedHashTable::CreateLayout(vector<LogicalType> group_types,
@@ -87,7 +93,7 @@ const TupleDataLayout &RadixPartitionedHashTable::GetLayout() const {
 unique_ptr<GroupedAggregateHashTable> RadixPartitionedHashTable::CreateHT(ClientContext &context, const idx_t capacity,
                                                                           const idx_t radix_bits) const {
 	return make_uniq<GroupedAggregateHashTable>(context, BufferAllocator::Get(context), group_types, op.payload_types,
-	                                            op.bindings, capacity, radix_bits, group_validity);
+	                                            layout_ptr->GetAggregates(), capacity, radix_bits, group_validity);
 }
 
 //===--------------------------------------------------------------------===//

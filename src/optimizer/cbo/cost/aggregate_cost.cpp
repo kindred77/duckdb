@@ -373,6 +373,7 @@ struct AggregateEstimator {
 
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &output, AggregateHashProgress &cursor,
+	                               optional_ptr<const vector<GroupingSetBindings>> bindings,
 	                               const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const RelationStats> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
@@ -386,7 +387,7 @@ struct AggregateEstimator {
 		D_ASSERT(grouping_set_rows.empty() || grouping_set_rows.size() == count);
 		if (!cursor.cost) {
 			cursor.PrepareBindings(aggregate, work);
-			if (!ungrouped) {
+			if (!ungrouped && !bindings) {
 				cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(cursor.objects);
 			}
 			cursor.info = DistinctAggregateCollectionInfo::Create(cursor.expressions);
@@ -591,8 +592,12 @@ struct AggregateEstimator {
 					group.keys.push_back(*group.key);
 					group.types.push_back(aggregate.groups[*group.key]->GetReturnType());
 				}
-				// All grouping sets use the same bound states, but each layout owns its descriptors.
+				// Each layout owns its descriptors, including any set-specific state replacements.
 				auto objects = set_index + 1 == count ? std::move(cursor.objects) : cursor.objects;
+				if (bindings) {
+					bindings->at(set_index).Apply(objects);
+					cursor.clustered_count = BaseAggregateHashTable::CountAggregatesClustered(objects);
+				}
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
 				                                                       cursor.group_validity);
 			}
@@ -1029,6 +1034,10 @@ struct AggregateEstimator {
 
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
+		idx_t next_set = 0;
+		optional<bool> expanded;
+		shared_ptr<AggregateObject> direct;
+		shared_ptr<vector<GroupingSetBindings>> bindings;
 		idx_t filtered_clustered = 0;
 		optional<bool> separate_updates;
 		vector<idx_t> removed_conjunctions;
@@ -1050,6 +1059,44 @@ struct AggregateEstimator {
 		optional<CostAggregateStateWork> updates;
 		double group_state_bytes = 0;
 	};
+
+	void BindGroupingOrders(const LogicalAggregate &original, LogicalAggregate &aggregate,
+	                        BoundAggregateExpression &bound, AggregateCostProgress &cursor,
+	                        NativeCandidateWork &work) const {
+		auto &sets = aggregate.grouping_sets;
+		if (sets.size() < 2 || !metadata.grouping_sets_enabled || bound.GetChildren().empty() ||
+		    bound.StateExportMode() != AggregateStateExportMode::NONE) {
+			return;
+		}
+		if (!cursor.expanded) {
+			cursor.expanded = GroupingSetsOptimizer::Classify(original) == GroupingSetsOptimizer::Rewrite::EXPAND;
+		}
+		// The common binder removes orders redundant in every set. Preserve the original
+		// state only for branches where the remaining ordering keys are all group keys.
+		if (!*cursor.expanded || (!cursor.next_set && bound.GetOrderBys()->Copy()->Simplify(aggregate.groups, sets))) {
+			return;
+		}
+		for (; cursor.next_set < sets.size(); cursor.next_set++) {
+			if (cursor.next_set) {
+				work.Step();
+			}
+			vector<GroupingSet> one {sets[cursor.next_set]};
+			if (!bound.GetOrderBys()->Copy()->Simplify(aggregate.groups, one)) {
+				continue;
+			}
+			if (!cursor.bindings) {
+				cursor.bindings = make_shared_ptr<vector<GroupingSetBindings>>(sets.size());
+			}
+			if (!cursor.direct) {
+				cursor.direct = make_shared_ptr<AggregateObject>(bound);
+				// The filter is rebound against the final shared payload.
+				cursor.direct->filter = nullptr;
+			}
+			cursor.bindings->at(cursor.next_set).states.emplace_back(cursor.sorted, cursor.direct);
+		}
+		cursor.next_set = 0;
+		cursor.direct.reset();
+	}
 
 	bool SeparateUpdates(const LogicalAggregate &aggregate, AggregateCostProgress &cursor,
 	                     NativeCandidateWork &work) const {
@@ -1109,9 +1156,14 @@ struct AggregateEstimator {
 		const bool grouped_hash = implementation == CostOperation::HASH_AGGREGATE || perfect;
 		const bool check_filters = metadata.case_filter_enabled && grouped_hash;
 		for (auto &i = cursor.sorted; i < aggregate.expressions.size(); i++) {
-			work.Step();
+			if (!cursor.next_set) {
+				work.Step();
+			}
 			auto &bound = aggregate.expressions[i]->Cast<BoundAggregateExpression>();
 			if (bound.GetOrderBys()) {
+				if (implementation == CostOperation::HASH_AGGREGATE) {
+					BindGroupingOrders(snapshot.GetOperator().Cast<LogicalAggregate>(), aggregate, bound, cursor, work);
+				}
 				FunctionBinder::BindSortedAggregate(context, bound, aggregate.groups, aggregate.grouping_sets);
 				work.budget.CheckInterrupt();
 			}
@@ -1323,8 +1375,9 @@ struct AggregateEstimator {
 			if (has_distinct) {
 				input = get_input_statistics();
 			}
-			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, grouping_set_rows, input,
-			                          distinct_filters, ungrouped, expression, selected_input);
+			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, cursor.bindings.get(),
+			                          grouping_set_rows, input, distinct_filters, ungrouped, expression,
+			                          selected_input);
 		}
 		if (perfect) {
 			// Only executable candidates retain ranges. Transfer the private metadata after costing.
@@ -1337,8 +1390,9 @@ struct AggregateEstimator {
 			group_statistics = std::move(ranges);
 		}
 		const auto validity = cursor.hash ? cursor.hash->group_validity : TupleDataValidityType::CAN_HAVE_NULL_VALUES;
-		return make_shared_ptr<const NativeAggregateRecipe>(
-		    std::move(aggregate.expressions), std::move(aggregate.groups), cursor.order_dependent, validity);
+		return make_shared_ptr<const NativeAggregateRecipe>(std::move(aggregate.expressions),
+		                                                    std::move(aggregate.groups), cursor.order_dependent,
+		                                                    validity, std::move(cursor.bindings));
 	}
 
 	struct LimitedDistinctProgress : AggregateInputProgress {

@@ -26,8 +26,9 @@ public:
 		if (ALGORITHM == CostOperation::HASH_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
 			const auto program = cbo::ReadParameters<NativeAggregateCandidateProgram, false>(recipe.parameters);
 			if (program && program->expressions) {
-				NativeBinding(occurrence.node).Prepare<AggregateExecution>().group_validity =
-				    program->expressions->GroupValidity();
+				auto &prepared = NativeBinding(occurrence.node).Prepare<AggregateExecution>();
+				prepared.group_validity = program->expressions->GroupValidity();
+				prepared.bindings = program->expressions->Bindings();
 			}
 		}
 		if (ALGORITHM == CostOperation::PERFECT_HASH_AGGREGATE && purpose == NativeSelectionPurpose::EXECUTION) {
@@ -213,7 +214,8 @@ private:
 		auto &result = generator.Make<duckdb::PhysicalHashAggregate>(
 		    context, aggregate.types, std::move(aggregate.expressions), std::move(aggregate.groups),
 		    std::move(aggregate.grouping_sets), std::move(aggregate.grouping_functions),
-		    aggregate.estimated_cardinality, prepared.group_validity, aggregate.distinct_validity);
+		    aggregate.estimated_cardinality, prepared.group_validity, aggregate.distinct_validity,
+		    prepared.bindings.get());
 		result.children.emplace_back(input);
 		return result;
 	}
