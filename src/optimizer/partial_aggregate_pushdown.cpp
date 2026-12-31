@@ -251,24 +251,16 @@ static bool IsPushdownJoinType(JoinType join_type) {
 	return join_type == JoinType::INNER || join_type == JoinType::LEFT || join_type == JoinType::RIGHT;
 }
 
-static bool GetPushdownOperators(LogicalOperator &op, LogicalAggregate *&aggr, LogicalComparisonJoin *&join) {
-	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.children.size() != 1) {
+static bool IsPushdownInput(LogicalOperator &op) {
+	if (op.type != LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY || op.children.size() != 1 ||
+	    op.children[0]->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 		return false;
 	}
-	aggr = &op.Cast<LogicalAggregate>();
-	if (!aggr->grouping_functions.empty() || aggr->groups.empty() || aggr->expressions.empty()) {
-		return false;
-	}
-	auto &child = *op.children[0];
-	if (child.type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
-		return false;
-	}
-	join = &child.Cast<LogicalComparisonJoin>();
-	if (JoinContainsDelimGet(*join)) {
-		return false;
-	}
-	return IsPushdownJoinType(join->join_type) && !join->HasProjectionMap() && join->children.size() == 2 &&
-	       !join->conditions.empty();
+	auto &aggr = op.Cast<LogicalAggregate>();
+	auto &join = op.children[0]->Cast<LogicalComparisonJoin>();
+	return aggr.grouping_functions.empty() && !aggr.groups.empty() && !aggr.expressions.empty() &&
+	       IsPushdownJoinType(join.join_type) && !join.HasProjectionMap() && join.children.size() == 2 &&
+	       !join.conditions.empty();
 }
 
 static bool GetExpressionSide(const Expression &expr, const unordered_set<TableIndex> (&side_bindings)[2],
@@ -941,13 +933,8 @@ static unique_ptr<LogicalAggregate> DECreateUpperAggregate(Optimizer &optimizer,
 }
 
 bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
-	LogicalAggregate *aggr_ptr;
-	LogicalComparisonJoin *join_ptr;
-	if (!GetPushdownOperators(*op, aggr_ptr, join_ptr)) {
-		return false;
-	}
-	auto &aggr = *aggr_ptr;
-	auto &join = *join_ptr;
+	auto &aggr = op->Cast<LogicalAggregate>();
+	auto &join = aggr.children[0]->Cast<LogicalComparisonJoin>();
 	if (join.join_type != JoinType::INNER) {
 		return false;
 	}
@@ -1006,16 +993,10 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 //===--------------------------------------------------------------------===//
 
 bool PartialAggregatePushdown::TryOwnerOuterCountPushdown(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
-	LogicalAggregate *aggr_ptr;
-	LogicalComparisonJoin *join_ptr;
-	if (!GetPushdownOperators(*op, aggr_ptr, join_ptr)) {
-		return false;
-	}
-	auto &aggr = *aggr_ptr;
-	auto &join = *join_ptr;
+	auto &aggr = op->Cast<LogicalAggregate>();
+	auto &join = aggr.children[0]->Cast<LogicalComparisonJoin>();
 	if ((join.join_type != JoinType::LEFT && join.join_type != JoinType::RIGHT) || join.conditions.size() != 1 ||
-	    join.HasProjectionMap() || join.HasArbitraryConditions() || aggr.groups.size() != 1 ||
-	    aggr.expressions.size() != 1 || aggr.grouping_sets.size() > 1 || !aggr.grouping_functions.empty() ||
+	    aggr.groups.size() != 1 || aggr.expressions.size() != 1 || aggr.grouping_sets.size() > 1 ||
 	    (!aggr.grouping_sets.empty() &&
 	     aggr.grouping_sets[0].find(ProjectionIndex(0)) == aggr.grouping_sets[0].end())) {
 		return false;
@@ -1242,6 +1223,9 @@ void PartialAggregatePushdown::VisitOperator(unique_ptr<LogicalOperator> &op) {
 	}
 	LogicalOperatorVisitor::VisitOperator(op);
 	FuseInterveningProjections(*op);
+	if (!IsPushdownInput(*op) || JoinContainsDelimGet(*op->children[0])) {
+		return;
+	}
 	if (TryDoubleEagerPushdown(op) || TryOwnerOuterCountPushdown(op) || TryPushdownAggregate(op)) {
 		// Revisit rewritten subtrees so nested aggregate-over-join shapes can be pushed too.
 		LogicalOperatorVisitor::VisitOperator(op);
@@ -1313,7 +1297,7 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 		if (entry.second >= 1000 || ++nodes > 100000) {
 			throw InvalidInputException("Partial aggregate candidate traversal limit exceeded");
 		}
-		bool invalid_scope = false;
+		bool invalid_scope = entry.first.get().type == LogicalOperatorType::LOGICAL_DELIM_GET;
 		LogicalOperatorVisitor::EnumerateExpressions(
 		    entry.first.get(), [&](optional_ptr<const unique_ptr<Expression>> expr) {
 			    ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
@@ -1370,22 +1354,18 @@ bool PartialAggregatePushdown::TryGenerateSingleSideCandidate(unique_ptr<Logical
 			join.ResolveOperatorTypes();
 		}
 	}
-	return TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false);
+	return IsPushdownInput(*op) && (TryOwnerOuterCountPushdown(op, false) || TryPushdownAggregate(op, false));
 }
 
 bool PartialAggregatePushdown::TryGenerateDoubleEagerCandidate(unique_ptr<LogicalOperator> &op) {
-	return PrepareCandidate(op) && TryDoubleEagerPushdown(op, false);
+	return PrepareCandidate(op) && IsPushdownInput(*op) && TryDoubleEagerPushdown(op, false);
 }
 
 bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> &op, bool apply_heuristics) {
-	LogicalAggregate *aggr;
-	LogicalComparisonJoin *join;
-	if (!GetPushdownOperators(*op, aggr, join)) {
-		return false;
-	}
-
+	auto &aggr = op->Cast<LogicalAggregate>();
+	auto &join = aggr.children[0]->Cast<LogicalComparisonJoin>();
 	PartialAggregatePushdownInfo info;
-	if (!AnalyzePushdown(*aggr, *join, info, apply_heuristics)) {
+	if (!AnalyzePushdown(aggr, join, info, apply_heuristics)) {
 		return false;
 	}
 	info.lower_group_index = optimizer.binder.GenerateTableIndex();
@@ -1393,34 +1373,34 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 	info.upper_group_index = optimizer.binder.GenerateTableIndex();
 	info.upper_aggregate_index = optimizer.binder.GenerateTableIndex();
 	info.join_key_count =
-	    CollectLowerSideGroups(info.lower_group_index, info.join_keys, aggr->groups, info.aggregate_side,
+	    CollectLowerSideGroups(info.lower_group_index, info.join_keys, aggr.groups, info.aggregate_side,
 	                           info.side_bindings, info.lower_groups, info.lower_group_map);
-	if (apply_heuristics && !PassesLowerGroupHeuristic(*aggr, info)) {
+	if (apply_heuristics && !PassesLowerGroupHeuristic(aggr, info)) {
 		return false;
 	}
 	// A preserved side of an outer join keeps every row, so the argument is evaluated on all of them either way.
-	if (join->join_type == JoinType::INNER &&
-	    (ExportedAggregatesCanThrow(*aggr) || AggregateArgumentsCanThrow(optimizer, op))) {
+	if (join.join_type == JoinType::INNER &&
+	    (ExportedAggregatesCanThrow(aggr) || AggregateArgumentsCanThrow(optimizer, op))) {
 		return false;
 	}
 
 	vector<unique_ptr<Expression>> lower_aggregates;
 	vector<unique_ptr<Expression>> upper_aggregates;
-	if (!BindPushdownAggregates(optimizer.context, *aggr, info.lower_aggregate_index, lower_aggregates,
+	if (!BindPushdownAggregates(optimizer.context, aggr, info.lower_aggregate_index, lower_aggregates,
 	                            upper_aggregates)) {
 		return false;
 	}
 
 	auto upper_aggr =
 	    make_uniq<LogicalAggregate>(info.upper_group_index, info.upper_aggregate_index, std::move(upper_aggregates));
-	auto projection = BindFinalProjection(optimizer, *aggr, *upper_aggr, false);
+	auto projection = BindFinalProjection(optimizer, aggr, *upper_aggr, false);
 	if (!projection) {
 		return false;
 	}
-	auto lower_aggr = CreateLowerAggregate(optimizer.context, *aggr, *join, info, std::move(lower_aggregates));
-	auto new_join = CreateJoin(*join, info, std::move(lower_aggr));
-	upper_aggr->groups = CreateUpperGroups(*aggr, *new_join, info);
-	op = FinishPushdown(*aggr, std::move(new_join), std::move(upper_aggr), std::move(projection), replacement_map);
+	auto lower_aggr = CreateLowerAggregate(optimizer.context, aggr, join, info, std::move(lower_aggregates));
+	auto new_join = CreateJoin(join, info, std::move(lower_aggr));
+	upper_aggr->groups = CreateUpperGroups(aggr, *new_join, info);
+	op = FinishPushdown(aggr, std::move(new_join), std::move(upper_aggr), std::move(projection), replacement_map);
 	return true;
 }
 

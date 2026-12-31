@@ -8,6 +8,7 @@
 #include "duckdb/planner/planner.hpp"
 #include "duckdb/planner/operator/logical_aggregate.hpp"
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
+#include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
@@ -43,6 +44,32 @@ void CreateAggregateCandidateTables(Connection &con) {
 	REQUIRE_NO_FAIL(con.Query("INSERT INTO cbo_dimension VALUES (1),(1),(2),(NULL)"));
 }
 } // namespace
+
+TEST_CASE("Partial aggregation rejects correlated inputs on either side of a join",
+          "[cbo][cbo_aggregate][cbo_partial_delim]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	con.BeginTransaction();
+	const auto side = GENERATE(0, 1);
+	const auto both = GENERATE(false, true);
+	CAPTURE(side, both);
+	auto input = BindAggregateCandidate(con, "count(f.v)");
+	Optimizer optimizer(*input.binder, *con.context);
+	PartialAggregatePushdown generator(optimizer);
+	auto generate = [&]() {
+		return both ? generator.TryGenerateDoubleEagerCandidate(input.plan)
+		            : generator.TryGenerateSingleSideCandidate(input.plan);
+	};
+	auto &child = input.plan->children.at(0)->children.at(side);
+	auto scan = std::move(child);
+	child = make_uniq<LogicalDelimGet>(scan->GetColumnBindings().at(0).table_index, scan->types);
+	child->ResolveOperatorTypes();
+	REQUIRE_FALSE(generate());
+	child = std::move(scan);
+	REQUIRE(generate());
+	con.Rollback();
+}
 
 TEST_CASE("Rejected partial aggregate finalization keeps the original join reusable",
           "[cbo][cbo_aggregate][cbo_partial_rejection]") {
