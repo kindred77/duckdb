@@ -6073,6 +6073,22 @@ TEST_CASE("CBO exploration reuses immutable root dispatch while respecting local
 	REQUIRE(search.ApplyRule(memo.GetRepresentativeExpressionId(direct), rule) == NativeRuleResult::COMPLETED);
 	CHECK(matches == before + 1);
 	CHECK(calls == 5);
+
+	// A caller-supplied mask cannot enable a rule excluded by the statement policy.
+	NativeRulePolicy policy;
+	policy.enabled = false;
+	NativeRuleSearch restricted(optimizer, memo, budget, registry, policy);
+	auto &restricted_jobs = restricted.GetMemoSearch();
+	restricted_jobs.Prepare(101, sparse);
+	CHECK_FALSE(restricted_jobs.HasExplorationRules());
+	CHECK_FALSE(restricted_jobs.GetExplorationRules()[rule.index]);
+	auto excluded = memo.InsertLogicalPlan(RuleConstant(7, 7));
+	SearchScheduler blocked(budget);
+	restricted_jobs.ScheduleExploration(blocked, excluded);
+	REQUIRE(blocked.ExecuteTasks() == SchedulerResult::COMPLETED);
+	REQUIRE(restricted.ApplyRule(memo.GetRepresentativeExpressionId(excluded), rule) == NativeRuleResult::COMPLETED);
+	CHECK(matches == before + 1);
+	CHECK(calls == 5);
 }
 
 TEST_CASE("CBO dispatch keeps shared aggregate eligibility local to each join",

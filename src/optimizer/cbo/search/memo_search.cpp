@@ -1069,12 +1069,16 @@ vector<bool> MemoSearch::SelectExplorationRules(const optional<vector<RuleId>> &
 
 void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) {
 	state->ValidateScope();
-	auto enabled = exploration_rules ? std::move(*exploration_rules) : SelectExplorationRules(nullopt);
+	const bool supplied = exploration_rules.has_value();
+	auto enabled = supplied ? std::move(*exploration_rules) : SelectExplorationRules(nullopt);
 	if (enabled.size() != GetExplorationRuleCount()) {
 		throw InvalidInputException("CBO stage exploration mask belongs to a different rule registry");
 	}
 	for (idx_t i = 0; i < enabled.size(); i++) {
-		enabled[i] = enabled[i] && state->rules->registry.GetExplorationRule(RuleId(i)).AllowsStage(stage);
+		if (enabled[i]) {
+			const auto &rule = state->rules->registry.GetExplorationRule(RuleId(i));
+			enabled[i] = rule.AllowsStage(stage) && (!supplied || state->rules->IsRuleEnabled(rule));
+		}
 	}
 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
 	const bool semantics_changed =

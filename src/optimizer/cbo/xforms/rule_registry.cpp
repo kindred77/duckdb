@@ -1201,7 +1201,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	D_ASSERT(!saved || saved->cursor);
 	auto group = memo.ResolveGroup(memo.GetExpressionGroup(expression));
 	auto &rule = registry.rules[rule_id.index];
-	if (!rule.AllowsStage(stage) || !IsRuleEnabled(rule)) {
+	// Dispatch already intersected the stage with the statement policy. Live settings can still change.
+	if ((!continuation || !policy) && (!rule.AllowsStage(stage) || !IsRuleEnabled(rule))) {
 		return NativeRuleResult::COMPLETED;
 	}
 	// MemoSearch supplies a continuation slot only after matching the immutable root.
