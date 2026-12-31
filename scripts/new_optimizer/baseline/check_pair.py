@@ -323,6 +323,21 @@ def float_joins(args, root, composite=False):
         for offset, predicate in enumerate(("signbit(c)", "NOT signbit(c)"), 1):
             yield f"Q{index + offset}", f"SELECT count(*) {source} GROUP BY c HAVING {predicate};", repeat
 
+    # Distinct levels can change which tied zero reaches the grand total last.
+    yield "Q99369", (
+        "CREATE TABLE signed_keys AS SELECT * FROM (VALUES (1,2,3,4,'-0'::DOUBLE), "
+        "(0,3,1,2,0::DOUBLE)) t(h,j,a,b,v);"
+    ), ("AB",)
+    levels = ("(h,j,a,b)", "(h,j,a)", "(h,j)", "(h)", "(h,a)", "(a)", "(j)", "(b)")
+    for index, size in ((99370, 7), (99372, 8), (99374, 9)):
+        sets = ", ".join(levels[: size - 1] + ("()",))
+        source = (
+            "FROM (SELECT grouping(h,j,a,b) k, h, max(v) c FROM signed_keys "
+            f"GROUP BY GROUPING SETS ({sets})) s WHERE k=15"
+        )
+        yield f"Q{index}", f"SELECT c {source};", repeat
+        yield f"Q{index + 1}", f"SELECT h {source} AND signbit(c);", repeat
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
