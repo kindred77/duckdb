@@ -107,10 +107,11 @@ unique_ptr<LogicalOperator> CostMetadata::PrepareFunctionMetadata(GroupExpressio
 	auto &types = cursor.types;
 	auto &columns = cursor.columns;
 	const auto &read_slots = dependencies->local[0];
+	// Applying an impossible predicate to an empty input can discard valid source bounds.
 	// Only an input in the same slot coordinates can supply scan predicates for these bindings.
 	optional_ptr<const LogicalGet> scan;
-	if (bindings.size() < read_slots.size() && selected_input && !selected_input->enforcer &&
-	    selected_input->statistics && selected_input->statistics->group == children[0]) {
+	if (bindings.size() < read_slots.size() && input.max_cardinality != optional_idx(0) && selected_input &&
+	    !selected_input->enforcer && selected_input->statistics && selected_input->statistics->group == children[0]) {
 		auto &source = memo.GetOperatorSnapshot(selected_input->expression).GetOperator();
 		if (source.type == LogicalOperatorType::LOGICAL_GET) {
 			scan = source.Cast<LogicalGet>();
