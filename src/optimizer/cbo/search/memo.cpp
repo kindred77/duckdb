@@ -2121,6 +2121,20 @@ hash_t Memo::HashGroupExpression(const GroupExpression &expression, optional_ptr
 		case LogicalOperatorType::LOGICAL_DELIM_GET:
 			hash = CombineHash(hash, normalized->Cast<LogicalDelimGet>().table_index.index);
 			break;
+		case LogicalOperatorType::LOGICAL_COMPARISON_JOIN: {
+			auto &join = normalized->Cast<LogicalComparisonJoin>();
+			// Plain XOR gives every permutation the same hash.
+			auto hash_projection = [&](const vector<ProjectionIndex> &projection) {
+				hash = CombineHash(Hash(hash), projection.size());
+				for (auto slot : projection) {
+					step();
+					hash = CombineHash(Hash(hash), slot.GetIndex());
+				}
+			};
+			hash_projection(join.left_projection_map);
+			hash_projection(join.right_projection_map);
+			break;
+		}
 		case LogicalOperatorType::LOGICAL_DELIM_JOIN: {
 			auto &join = normalized->Cast<LogicalComparisonJoin>();
 			hash = CombineHash(hash, join.delim_flipped);

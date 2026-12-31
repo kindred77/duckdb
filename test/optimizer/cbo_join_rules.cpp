@@ -31,6 +31,8 @@
 #include "duckdb/planner/operator/logical_order.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 
+#include <algorithm>
+
 using namespace duckdb;
 
 namespace {
@@ -887,6 +889,43 @@ TEST_CASE("CBO native Join rules reserve remaining work as relation count grows"
 	auto consumed = budget.GetConsumedWork();
 	CHECK(budget.TryConsumeWork(SearchWork::CONTEXT));
 	CHECK(budget.GetConsumedWork() == consumed + 1);
+	con.Rollback();
+}
+
+TEST_CASE("CBO Memo distinguishes join output permutations before copying operators",
+          "[cbo][cbo_join_rules][cbo_join_projection_hash]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	JoinRuleTables(con);
+	con.BeginTransaction();
+	Planner planner(*con.context);
+	auto plan = JoinRuleInput(planner, con);
+	MemoProfile profile;
+	Memo memo(1000, 100000, &profile);
+	auto root = memo.InsertLogicalPlan(plan->Copy(*con.context));
+	auto source = memo.GetRepresentativeExpressionId(root);
+	auto children = memo.GetChildGroups(source);
+	vector<idx_t> order {0, 1, 2, 3};
+	idx_t count = 0;
+	do {
+		auto copy = plan->Copy(*con.context);
+		auto &join = copy->Cast<LogicalComparisonJoin>();
+		for (auto slot : order) {
+			join.left_projection_map.emplace_back(slot);
+		}
+		join.ResolveOperatorTypes();
+		auto mapping = order;
+		mapping.push_back(4);
+		mapping.push_back(5);
+		auto snapshot = NativeOperatorSnapshot::CaptureOperator(std::move(copy)).snapshot;
+		auto entry = memo.InsertEquivalentExpression(root, std::move(snapshot), children, std::move(mapping));
+		if (!count) {
+			CHECK(entry.expression == source);
+		}
+		count++;
+	} while (std::next_permutation(order.begin(), order.end()));
+	CHECK(memo.GetLogicalGroupExpressions(root).size() == count);
+	CHECK(profile.counters[static_cast<idx_t>(MemoProfileKind::EQUAL)].calls <= 2 * count);
 	con.Rollback();
 }
 
