@@ -12822,6 +12822,46 @@ TEST_CASE("Native projection filter splitting reaches a fixed point while preser
 	con.Rollback();
 }
 
+TEST_CASE("Range partitions follow deep projection chains and check the final filter", "[cbo][cbo_partition_binding]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(
+	    con.Query("SET threads=1; CREATE TABLE partition_keys AS SELECT i::INTEGER k FROM range(5000000) t(i)"));
+	con.BeginTransaction();
+	for (bool volatile_filter : {false, true}) {
+		CAPTURE(volatile_filter);
+		string query = "SELECT k FROM partition_keys";
+		if (volatile_filter) {
+			query += " WHERE random()>0";
+		}
+		for (idx_t i = 0; i < 64; i++) {
+			query = "SELECT k FROM (" + query + ") t";
+		}
+		Parser parser(*con.context);
+		parser.ParseQuery(query + " ORDER BY k");
+		Planner planner(*con.context);
+		planner.CreatePlan(std::move(parser.statements[0]));
+		planner.plan->ResolveOperatorTypes();
+		Optimizer optimizer(*planner.binder, *con.context);
+		Memo memo;
+		auto root = memo.InsertLogicalPlan(std::move(planner.plan));
+		SearchBudget budget(*con.context, 100000);
+		NativeRuleRegistry registry;
+		RegisterNativePartitionedExecutionRules(registry);
+		NativeRuleSearch rules(optimizer, memo, budget, registry);
+		auto status = SchedulerResult::BUDGET_EXHAUSTED;
+		for (idx_t i = 0; i < 1000 && status != SchedulerResult::COMPLETED; i++) {
+			const auto before = budget.GetConsumedWork();
+			SearchBudget::WorkScope scope(budget, 16, SearchBudget::WorkScope::LimitMode::STOP_SEARCH);
+			status = rules.Explore(root);
+			REQUIRE(budget.GetConsumedWork() - before <= 16);
+		}
+		REQUIRE(status == SchedulerResult::COMPLETED);
+		CHECK(rules.GetCandidateRecords().empty() == volatile_filter);
+	}
+	con.Rollback();
+}
+
 TEST_CASE("Range partition bindings follow native input tracing before enumerating unsupported regions",
           "[cbo][cbo_partition_binding]") {
 	const auto shape = GENERATE(idx_t(0), idx_t(1), idx_t(2), idx_t(3), idx_t(4), idx_t(5));

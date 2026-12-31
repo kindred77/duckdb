@@ -160,16 +160,16 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 			};
 		}
 		rule.legal = [](const MemoBinding &binding, NativeRuleContext &context) {
-			auto check = [pending = vector<reference<const MemoBinding>> {binding}, nodes = idx_t(0),
+			auto check = [current = optional_ptr<const MemoBinding>(binding),
 			              started = false](NativeRuleContext &ctx) mutable {
-				while (!pending.empty()) {
+				while (current) {
 					if (!started) {
-						if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE) || ++nodes > 64) {
+						if (!ctx.budget.TryConsumeWork(SearchWork::GENERATE)) {
 							return false;
 						}
 						started = true;
 					}
-					auto &node = pending.back().get();
+					auto &node = *current;
 
 					if (!node.expression.IsValid()) {
 						return false;
@@ -183,11 +183,9 @@ void RegisterNativePartitionedExecutionRules(NativeRuleRegistry &registry) {
 					        [&]() { return ctx.budget.TryConsumeWork(SearchWork::GENERATE); })) {
 						return false;
 					}
-					pending.pop_back();
 					started = false;
-					for (auto &child : node.children) {
-						pending.push_back(child);
-					}
+					D_ASSERT(node.children.size() <= 1);
+					current = node.children.empty() ? nullptr : &node.children.front();
 				}
 				return true;
 			};
