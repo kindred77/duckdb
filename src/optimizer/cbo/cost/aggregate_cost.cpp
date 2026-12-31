@@ -1085,6 +1085,7 @@ struct AggregateEstimator {
 
 	struct GroupingOrderProgress {
 		vector<ProjectionIndex> keys;
+		vector<ProjectionIndex> previous;
 		shared_ptr<AggregateObject> direct;
 		idx_t next_set = 0;
 	};
@@ -1142,7 +1143,15 @@ struct AggregateEstimator {
 			auto progress = make_uniq<GroupingOrderProgress>();
 			expression_map_t<ProjectionIndex> keys;
 			for (auto i : ProjectionIndex::GetIndexes(aggregate.groups.size())) {
-				keys.emplace(*aggregate.groups[i], i);
+				auto entry = keys.emplace(*aggregate.groups[i], i);
+				if (!entry.second) {
+					// Simplification can make several grouping slots refer to the same expression.
+					if (progress->previous.empty()) {
+						progress->previous.resize(aggregate.groups.size());
+					}
+					progress->previous[i] = entry.first->second;
+					entry.first->second = i;
+				}
 			}
 			for (auto &key : order->orders) {
 				auto entry = keys.find(*key.expression);
@@ -1159,8 +1168,15 @@ struct AggregateEstimator {
 				work.Step();
 			}
 			auto &set = sets[progress.next_set];
-			if (!std::all_of(progress.keys.begin(), progress.keys.end(),
-			                 [&](ProjectionIndex key) { return set.count(key); })) {
+			if (!std::all_of(progress.keys.begin(), progress.keys.end(), [&](ProjectionIndex key) {
+				    while (!set.count(key)) {
+					    if (progress.previous.empty() || !progress.previous[key].IsValid()) {
+						    return false;
+					    }
+					    key = progress.previous[key];
+				    }
+				    return true;
+			    })) {
 				continue;
 			}
 			if (!cursor.bindings) {

@@ -300,6 +300,15 @@ def float_joins(args, root, composite=False):
             yield f"Q{index}", total + suffix + " ORDER BY ALL;", repeat
             index += 1
 
+    # Simplification can leave equal keys in different slots. Statistics can also change a computed key.
+    for index, key, order in ((99356, "h+0", "h"), (99359, "h+2", "h+2")):
+        total = (
+            f"SELECT grouping(h,{key}), h, {key}, sum(0.1::DOUBLE) s, sum(v ORDER BY {order}) "
+            f"FROM ordered_levels GROUP BY GROUPING SETS ((h),({key}))"
+        )
+        for offset, suffix in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
+            yield f"Q{index + offset}", total + suffix + " ORDER BY ALL;", repeat
+
     # A short batch for a different group can suppress clustering of the next 128 rows.
     yield "Q99501", (
         "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"

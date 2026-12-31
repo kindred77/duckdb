@@ -79,6 +79,23 @@ HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
 1	1	16	64
 3	NULL	32	128
 
+# Simplification makes both group slots match the order key, even when the first slot is absent.
+query III
+SELECT grouping(h,h+0), coalesce(h,h+0), sum(v ORDER BY h)
+FROM readings GROUP BY GROUPING SETS ((h),(h+0))
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+1	0	16
+1	1	16
+2	0	16
+2	1	16
+
+query III
+SELECT grouping(h,h+0), coalesce(h,h+0), sum(v ORDER BY h)
+FROM readings GROUP BY GROUPING SETS ((h),(h+0))
+HAVING sum(0.1::DOUBLE)<12.8::DOUBLE ORDER BY ALL
+----
+
 statement ok
 SET disabled_optimizers='grouping_sets'
 
