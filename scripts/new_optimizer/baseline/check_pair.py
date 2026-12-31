@@ -405,6 +405,26 @@ def float_joins(args, root, composite=False):
     yield from outer_combine_boundaries()
 
 
+def shared_order_inputs():
+    repeat = ("AABB", "BBAA")
+    # Sharing the whole grouping key and sharing just its ordering operand can yield different update orders.
+    yield "Q99738", (
+        "CREATE TABLE order_slots AS SELECT i,(i%2)::INTEGER j,0::INTEGER g,0.125::DOUBLE v FROM range(128) t(i);"
+    ), ("AB",)
+    for index, key, companion in (
+        (99739, "j>=0 AND j<2", "sum(v ORDER BY j>=0)"),
+        (99742, "(j>=0 AND j<2) AND i>=0", "sum(v ORDER BY j>=0)"),
+        (99745, "j>=0 AND i%2=0", "sum(v ORDER BY j>=0)"),
+        (99748, "j>=0 AND j<2", "list(i ORDER BY j>=0)"),
+        (99751, "j>=0 AND j<2", "list(i ORDER BY j>=0,i DESC)"),
+    ):
+        for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
+            yield f"Q{index + offset}", (
+                f"SELECT g,({key}) k,sum(0.1::DOUBLE) s,count(*) FILTER (WHERE j>=0 AND j<2),{companion} "
+                f"FROM order_slots GROUP BY g,({key}){having} ORDER BY g,k;"
+            ), repeat
+
+
 def outer_combine_boundaries():
     # Both orientations deliver 1e16, 1, 1 in that order. A separate unmatched pipeline can combine the ones first.
     setup = [
@@ -576,6 +596,7 @@ def main():
             failures = []
             for queries_to_check, modes in (
                 (float_joins(args, root), (("observe", None), ("observe-seed", None))),
+                (shared_order_inputs(), (("observe", None), ("observe-seed", None))),
                 (float_joins(args, root, composite=True), (("observe", 37500),)),
                 (unmatched_float_joins(), (("observe", 512),)),
                 (split_outer_float_joins(), (("observe", 4096),)),
