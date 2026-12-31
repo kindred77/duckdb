@@ -423,7 +423,7 @@ struct AggregateEstimator {
 	void PrepareAggregateHashState(LogicalAggregate &aggregate, const SearchEnvironment &environment,
 	                               NativeCandidateWork &work, CostInput &output, AggregateHashProgress &cursor,
 	                               optional_ptr<vector<GroupingSetBindings>> bindings, idx_t filtered_clustered,
-	                               const vector<CardinalityValue> &grouping_set_rows,
+	                               const vector<idx_t> &set_filters, const vector<CardinalityValue> &grouping_set_rows,
 	                               optional_ptr<const RelationStats> input_statistics,
 	                               const unordered_map<idx_t, RelationStats> &distinct_filters, bool ungrouped,
 	                               GroupExpressionId expression, optional_ptr<const CostContext> selected_input) {
@@ -643,8 +643,10 @@ struct AggregateEstimator {
 				// Each layout owns its descriptors, including any set-specific state replacements.
 				auto objects = set_index + 1 == count ? std::move(cursor.objects) : cursor.objects;
 				if (bindings) {
-					cursor.clustered_count = BindGroupingUpdates(bindings->at(set_index), objects, filtered_clustered,
-					                                             distinct_info.get(), work);
+					cursor.clustered_count =
+					    BindGroupingUpdates(bindings->at(set_index), objects,
+					                        set_filters.empty() ? filtered_clustered : set_filters.at(set_index),
+					                        distinct_info.get(), work);
 				}
 				group.layout = RadixPartitionedHashTable::CreateLayout(std::move(group.types), std::move(objects),
 				                                                       cursor.group_validity);
@@ -1095,6 +1097,7 @@ struct AggregateEstimator {
 		unique_ptr<GroupingOrderProgress> order;
 		shared_ptr<vector<GroupingSetBindings>> bindings;
 		idx_t filtered_clustered = 0;
+		vector<idx_t> set_filters;
 		vector<idx_t> removed_conjunctions;
 		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
@@ -1210,9 +1213,29 @@ struct AggregateEstimator {
 		// so the conjunction cannot fold away as it would before common expression extraction.
 		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
 		    (cursor.bindings || BaseAggregateHashTable::CanCluster(cursor.regular_clustered))) {
-			cursor.filtered_clustered += CommonSubExpressionOptimizer::CountSharedConjunctFilters(
-			    aggregate, cursor.removed_conjunctions, cursor.sharing_inputs,
-			    [&]() { work.budget.RecordMandatoryWork(); });
+			auto filtered_count = [&](optional_idx set) {
+				return cursor.filtered_clustered + CommonSubExpressionOptimizer::CountSharedConjunctFilters(
+				                                       aggregate, cursor.removed_conjunctions, cursor.sharing_inputs,
+				                                       set, [&]() { work.budget.RecordMandatoryWork(); });
+			};
+			if (rewrite == Rewrite::EXPAND) {
+				auto first = filtered_count(0);
+				for (idx_t i = 1; i < sets.size(); i++) {
+					auto count = filtered_count(i);
+					if (count != first) {
+						if (cursor.set_filters.empty()) {
+							cursor.set_filters.resize(sets.size(), first);
+							if (!cursor.bindings) {
+								cursor.bindings = make_shared_ptr<vector<GroupingSetBindings>>(sets.size());
+							}
+						}
+						cursor.set_filters[i] = count;
+					}
+				}
+				cursor.filtered_clustered = first;
+			} else {
+				cursor.filtered_clustered = filtered_count(optional_idx());
+			}
 			cursor.removed_conjunctions.clear();
 			cursor.sharing_inputs.clear();
 		}
@@ -1487,8 +1510,8 @@ struct AggregateEstimator {
 				input = get_input_statistics();
 			}
 			PrepareAggregateHashState(aggregate, environment, work, cost, *cursor.hash, cursor.bindings.get(),
-			                          cursor.filtered_clustered, grouping_set_rows, input, distinct_filters, ungrouped,
-			                          expression, selected_input);
+			                          cursor.filtered_clustered, cursor.set_filters, grouping_set_rows, input,
+			                          distinct_filters, ungrouped, expression, selected_input);
 		}
 		if (perfect) {
 			// Only executable candidates retain ranges. Transfer the private metadata after costing.

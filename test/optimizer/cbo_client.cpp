@@ -601,6 +601,30 @@ TEST_CASE("Sharing a filter operand preserves floating group updates", "[cbo][cb
 	}
 }
 
+TEST_CASE("Grouping branches share only their own aggregate inputs", "[cbo][cbo_client][cbo_group_filter_sharing]") {
+	const auto disabled = GENERATE("", "common_subexpressions", "reorder_filter");
+	CAPTURE(disabled);
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i,(i%2)::INTEGER j,0::INTEGER h,"
+	                          "0::INTEGER g,0.125::DOUBLE v FROM range(128) t(i)"));
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
+	auto observed = PlanningObservation::Register(*con.context);
+	auto check = [&](const string &other, const string &key) {
+		const auto sql = "SELECT grouping(g,h),sum(0.1::DOUBLE) s," + other + " FROM t GROUP BY GROUPING SETS ((g,(" +
+		                 key + ")),(h))";
+		for (string having : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, sql + having + " ORDER BY ALL", 2,
+			                   {"SET debug_cbo_budget=0", "SET debug_cbo_budget=8", "SET debug_cbo_budget=4096",
+			                    "RESET debug_cbo_budget"});
+		}
+	};
+	check("count(*) FILTER (WHERE j>=0 AND j<2)", "j>=0");
+	check("count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0)", "j>=0");
+	check("count(*) FILTER (WHERE j>=0 AND j<2),sum(v ORDER BY j>=0)", "j>=0 AND j<2");
+	check("count(*) FILTER (WHERE (j>=0 OR j<2) AND j<2)", "(j>=0 OR j<2) AND j<2");
+}
+
 TEST_CASE("Shared conditions survive a deferred CASE filter", "[cbo][cbo_client][cbo_shared_case_update]") {
 	const auto disabled = GENERATE("", "common_subexpressions", "case_to_filter_aggregate");
 	CAPTURE(disabled);

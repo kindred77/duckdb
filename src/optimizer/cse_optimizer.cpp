@@ -344,8 +344,6 @@ struct CSEReplacementState {
 	bool protected_input = false;
 	//! Whether the root of each aggregate filter stays intact (ungrouped aggregates evaluate their filters directly)
 	bool keep_aggregate_filters = false;
-	//! True when visiting the root of a kept filter; its sub-expressions are still extracted
-	bool at_kept_filter_root = false;
 	//! The kept filters counted so far; identical filters are evaluated once, so they are counted once
 	unordered_set<const_reference<Expression>, ExpressionHashFunction<Expression>, SharedExpressionEquality>
 	    counted_filters;
@@ -513,59 +511,80 @@ void CountExpressions(const Expression &expr, CSEReplacementState &state, bool n
 	}
 }
 
-void PerformCSEReplacement(unique_ptr<Expression> &expr_ptr, CSEReplacementState &state) {
-	Expression &expr = *expr_ptr;
-	const bool kept_filter_root = state.at_kept_filter_root;
-	state.at_kept_filter_root = false;
+Expression &CSEInput(unique_ptr<Expression> &input) {
+	return *input;
+}
+
+const Expression &CSEInput(const Expression &input) {
+	return input;
+}
+
+// Both prediction and rewriting stop at the first expression projected on each path.
+template <class INPUT, class VISITOR>
+void VisitProjectionInputs(INPUT &input, CSEReplacementState &state, VISITOR &visit, bool kept_filter_root = false) {
+	auto &expr = CSEInput(input);
+	if (state.checkpoint) {
+		(*state.checkpoint)();
+	}
 	if (expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF) {
-		auto &bound_column_ref = expr.Cast<BoundColumnRefExpression>();
-		// bound column ref, check if this one has already been recorded in the expression list
-		auto column_entry = state.column_map.find(bound_column_ref.Binding());
-		if (column_entry == state.column_map.end()) {
-			// not there yet: push the expression
-			auto new_col_ref = make_uniq<BoundColumnRefExpression>(
-			    bound_column_ref.GetAlias(), bound_column_ref.GetReturnType(), bound_column_ref.Binding());
-			auto new_column_index = ColumnBinding::PushExpression(state.expressions, std::move(new_col_ref));
-			state.column_map[bound_column_ref.Binding()] = new_column_index;
-			expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, new_column_index));
-		} else {
-			// else: just point the column reference at the existing column
-			expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, column_entry->second));
-		}
+		visit(input, nullptr);
 		return;
 	}
-	// check if this child is eligible for CSE elimination
 	if (!state.protected_input && !kept_filter_root) {
 		if (auto node = state.Replacement(expr)) {
-			// this expression occurs more than once! push it into the projection
-			// check if it has already been pushed into the projection
-			auto alias = expr.GetAlias();
-			auto type = expr.GetReturnType();
-			if (!node->column_index.IsValid()) {
-				// has not been pushed yet: push it
-				node->column_index = ColumnBinding::PushExpression(state.expressions, std::move(expr_ptr));
-			} else {
-				state.cached_expressions.push_back(std::move(expr_ptr));
-			}
-			// replace the original expression with a bound column ref
-			expr_ptr = make_uniq<BoundColumnRefExpression>(alias, type,
-			                                               ColumnBinding(state.projection_index, node->column_index));
+			visit(input, node);
 			return;
 		}
 	}
-	// this expression only occurs once, we can't perform CSE elimination
-	// look into the children to see if we can replace them
 	const auto save_protected_input = state.protected_input;
 	const auto expression_type = expr.GetExpressionType();
 	if (expression_type == ExpressionType::OPERATOR_TRY || expression_type == ExpressionType::OPERATOR_HAS_ERROR ||
 	    ExpressionBarrier::IsBarrier(expr)) {
 		state.protected_input = true;
 	}
-	ExpressionIterator::EnumerateChildren(expr, [&](unique_ptr<Expression> &child) {
-		state.at_kept_filter_root = IsKeptAggregateFilter(state, expr, *child) && !child->IsVolatile();
-		PerformCSEReplacement(child, state);
+	ExpressionIterator::EnumerateChildren(expr, [&](INPUT &child) {
+		auto &value = CSEInput(child);
+		const bool kept = IsKeptAggregateFilter(state, expr, value) && !value.IsVolatile();
+		VisitProjectionInputs(child, state, visit, kept);
 	});
 	state.protected_input = save_protected_input;
+}
+
+void PerformCSEReplacement(unique_ptr<Expression> &root, CSEReplacementState &state) {
+	auto replace = [&](unique_ptr<Expression> &expr_ptr, optional_ptr<CSENode> node) {
+		auto &expr = *expr_ptr;
+		if (!node) {
+			auto &bound_column_ref = expr.Cast<BoundColumnRefExpression>();
+			// bound column ref, check if this one has already been recorded in the expression list
+			auto column_entry = state.column_map.find(bound_column_ref.Binding());
+			if (column_entry == state.column_map.end()) {
+				// not there yet: push the expression
+				auto new_col_ref = make_uniq<BoundColumnRefExpression>(
+				    bound_column_ref.GetAlias(), bound_column_ref.GetReturnType(), bound_column_ref.Binding());
+				auto new_column_index = ColumnBinding::PushExpression(state.expressions, std::move(new_col_ref));
+				state.column_map[bound_column_ref.Binding()] = new_column_index;
+				expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, new_column_index));
+			} else {
+				// else: just point the column reference at the existing column
+				expr_ptr = bound_column_ref.WithBinding(ColumnBinding(state.projection_index, column_entry->second));
+			}
+			return;
+		}
+		// this expression occurs more than once! push it into the projection
+		// check if it has already been pushed into the projection
+		auto alias = expr.GetAlias();
+		auto type = expr.GetReturnType();
+		if (!node->column_index.IsValid()) {
+			// has not been pushed yet: push it
+			node->column_index = ColumnBinding::PushExpression(state.expressions, std::move(expr_ptr));
+		} else {
+			state.cached_expressions.push_back(std::move(expr_ptr));
+		}
+		// replace the original expression with a bound column ref
+		expr_ptr =
+		    make_uniq<BoundColumnRefExpression>(alias, type, ColumnBinding(state.projection_index, node->column_index));
+	};
+	VisitProjectionInputs(root, state, replace);
 }
 
 static bool KeepAggregateFilters(const LogicalOperator &op) {
@@ -576,11 +595,10 @@ static bool KeepAggregateFilters(const LogicalOperator &op) {
 	return aggregate.groups.empty() && aggregate.grouping_sets.size() <= 1;
 }
 
-template <class INPUT>
-void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &state, INPUT input) {
+void CountOperatorExpressions(const LogicalOperator &op, CSEReplacementState &state) {
 	state.keep_aggregate_filters = KeepAggregateFilters(op);
 	LogicalOperatorVisitor::EnumerateExpressions(
-	    op, [&](const unique_ptr<Expression> *child) { CountExpressions(input(**child), state); });
+	    op, [&](const unique_ptr<Expression> *child) { CountExpressions(**child, state); });
 }
 
 bool HasVisibleExpressionTree(const Expression &expr, idx_t remaining_depth, idx_t &candidates,
@@ -878,8 +896,8 @@ CommonSubExpressionOptimizer::SharedAggregateGroups(const LogicalAggregate &sour
 }
 
 idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
-    const LogicalOperator &op, const vector<idx_t> &filters,
-    const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
+    const LogicalAggregate &aggregate, const vector<idx_t> &filters,
+    const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs, optional_idx grouping_set,
     const std::function<void()> &checkpoint) {
 	CSEReplacementState state;
 	state.checkpoint = checkpoint;
@@ -887,12 +905,46 @@ idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 		auto entry = sharing_inputs.find(expr);
 		return entry == sharing_inputs.end() ? expr : *entry->second;
 	};
-	CountOperatorExpressions(op, state, input);
+
+	auto roots = [&](auto visit) {
+		if (!grouping_set.IsValid()) {
+			LogicalOperatorVisitor::EnumerateExpressions(
+			    aggregate, [&](const unique_ptr<Expression> *expr) { visit(input(**expr)); });
+			return;
+		}
+		for (auto key : aggregate.grouping_sets.at(grouping_set.GetIndex())) {
+			visit(*aggregate.groups[key]);
+		}
+		for (auto &expr : aggregate.expressions) {
+			visit(input(*expr));
+		}
+	};
+	state.keep_aggregate_filters = grouping_set.IsValid() ? aggregate.grouping_sets.at(grouping_set.GetIndex()).empty()
+	                                                      : KeepAggregateFilters(aggregate);
+	roots([&](const Expression &expr) { CountExpressions(expr, state); });
+	optional<CSEReplacementState> projected;
 	idx_t count = 0;
 	for (auto index : filters) {
-		auto &filter = *input(*op.expressions[index]).Cast<BoundAggregateExpression>().GetFilter();
+		auto &filter = *input(*aggregate.expressions[index]).Cast<BoundAggregateExpression>().GetFilter();
+		optional_ptr<CSEReplacementState> layer = state;
 		if (state.Replacement(filter)) {
-			continue;
+			// The inserted projection is itself visited by CSE. Count each of its shared inputs once.
+			if (!projected) {
+				projected.emplace();
+				projected->checkpoint = checkpoint;
+				idx_t next = 0;
+				auto record = [&](const Expression &expr, optional_ptr<CSENode> node) {
+					if (node && !node->column_index.IsValid()) {
+						node->column_index = ProjectionIndex(next++);
+						CountExpressions(expr, *projected);
+					}
+				};
+				roots([&](const Expression &expr) { VisitProjectionInputs(expr, state, record); });
+			}
+			layer = *projected;
+			if (layer->Replacement(filter)) {
+				continue;
+			}
 		}
 		// A shared operand stays non-foldable through nested ANDs. An OR can fold to true independently.
 		vector<reference<const Expression>> pending {filter};
@@ -900,7 +952,7 @@ idx_t CommonSubExpressionOptimizer::CountSharedConjunctFilters(
 			auto &current = pending.back().get();
 			pending.pop_back();
 			for (auto &child : current.Cast<BoundConjunctionExpression>().GetChildren()) {
-				if (state.Replacement(*child)) {
+				if (layer->Replacement(*child)) {
 					count++;
 					pending.clear();
 					break;
@@ -931,7 +983,7 @@ void CommonSubExpressionOptimizer::ExtractCommonSubExpressions(LogicalOperator &
 
 	// first we count for each expression with children how many types it occurs
 	CSEReplacementState state;
-	CountOperatorExpressions(op, state, [](const Expression &expr) -> const Expression & { return expr; });
+	CountOperatorExpressions(op, state);
 	// check if there are any expressions to extract
 	bool perform_replacement = false;
 	for (auto &expr : state.expression_count) {

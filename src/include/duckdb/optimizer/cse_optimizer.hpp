@@ -70,9 +70,9 @@ public:
 
 	//! Count filters where sharing projects a conjunct but leaves the conjunction in the aggregate.
 	static idx_t
-	CountSharedConjunctFilters(const LogicalOperator &op, const vector<idx_t> &filters,
+	CountSharedConjunctFilters(const LogicalAggregate &aggregate, const vector<idx_t> &filters,
 	                           const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
-	                           const std::function<void()> &checkpoint);
+	                           optional_idx grouping_set, const std::function<void()> &checkpoint);
 
 	//! Owned operator visibility and input index prefixes for one immutable operator.
 	class InputProgress {

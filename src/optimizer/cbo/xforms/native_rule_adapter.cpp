@@ -1,3 +1,4 @@
+#include "duckdb/optimizer/projection_batch.hpp"
 #include "conditional_aggregate.hpp"
 #include "compression_rules.hpp"
 #include "duckdb/function/aggregate/distributive_functions.hpp"
@@ -387,6 +388,34 @@ bool CanPruneReaderFilter(const LogicalOperator &op, Optimizer &optimizer, Searc
 	return false;
 }
 
+void ReorderProjectedInput(ExpressionHeuristics &heuristics, Expression &input) {
+	idx_t index = 0;
+	ExpressionIterator::EnumerateChildren(input, [&](unique_ptr<Expression> &child) {
+		if (PassesProjectionBatch(input, index++)) {
+			ReorderProjectedInput(heuristics, *child);
+		} else {
+			heuristics.VisitExpression(&child);
+		}
+	});
+}
+
+void ReorderInput(ExpressionHeuristics &heuristics, LogicalOperator &op) {
+	if (op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
+		auto &aggregate = op.Cast<LogicalAggregate>();
+		if (!aggregate.groups.empty() || aggregate.grouping_sets.size() > 1) {
+			for (auto &group : aggregate.groups) {
+				ReorderProjectedInput(heuristics, *group);
+			}
+			for (auto &expr : aggregate.expressions) {
+				ExpressionIterator::EnumerateChildren(
+				    *expr, [&](unique_ptr<Expression> &child) { ReorderProjectedInput(heuristics, *child); });
+			}
+			return;
+		}
+	}
+	heuristics.ReorderLocal(op);
+}
+
 void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBudget &budget, bool prepare_values) {
 	const bool prepare_aggregates = !optimizer.OptimizerDisabled(OptimizerType::AGGREGATE_FUNCTION_REWRITER) ||
 	                                !optimizer.OptimizerDisabled(OptimizerType::DISTINCT_AGGREGATE_REWRITE);
@@ -407,7 +436,7 @@ void PrepareOperatorInputs(Optimizer &optimizer, LogicalOperator &root, SearchBu
 		}
 		auto &op = entry.first.get();
 		if (reorder && ReserveInputPass(budget, 1)) {
-			heuristics.ReorderLocal(op);
+			ReorderInput(heuristics, op);
 		}
 		if (prepare_aggregates && op.type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY) {
 			auto &aggregate = op.Cast<LogicalAggregate>();
