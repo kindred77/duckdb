@@ -146,6 +146,33 @@ static void BuildCascade(const vector<GroupingSet> &grouping_sets, vector<Groupi
 	}
 }
 
+static unique_ptr<LogicalOperator> BuildGroupingUnion(const LogicalAggregate &aggr, TableIndex union_index,
+                                                      vector<unique_ptr<LogicalOperator>> branches,
+                                                      column_binding_map_t<ColumnBinding> &replacement_map) {
+	const auto group_count = aggr.groups.size();
+	const auto aggregate_count = aggr.expressions.size();
+	const idx_t column_count = group_count + aggregate_count + aggr.grouping_functions.size();
+	unique_ptr<LogicalOperator> result = make_uniq<LogicalSetOperation>(union_index, column_count, std::move(branches),
+	                                                                    LogicalOperatorType::LOGICAL_UNION, true);
+	if (aggr.has_estimated_cardinality) {
+		result->SetEstimatedCardinality(aggr.estimated_cardinality);
+	}
+	for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
+		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
+		    ColumnBinding(union_index, ProjectionIndex(group_idx));
+	}
+	for (idx_t aggregate_idx = 0; aggregate_idx < aggregate_count; aggregate_idx++) {
+		replacement_map[ColumnBinding(aggr.aggregate_index, ProjectionIndex(aggregate_idx))] =
+		    ColumnBinding(union_index, ProjectionIndex(group_count + aggregate_idx));
+	}
+	for (idx_t grouping_idx = 0; grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
+		replacement_map[ColumnBinding(aggr.groupings_index, ProjectionIndex(grouping_idx))] =
+		    ColumnBinding(union_index, ProjectionIndex(group_count + aggregate_count + grouping_idx));
+	}
+
+	return result;
+}
+
 bool GroupingSetsOptimizer::TryExpandGroupingSets(unique_ptr<LogicalOperator> &op) {
 	auto &aggr = op->Cast<LogicalAggregate>();
 	const idx_t group_count = aggr.groups.size();
@@ -219,13 +246,7 @@ bool GroupingSetsOptimizer::TryExpandGroupingSets(unique_ptr<LogicalOperator> &o
 		branches[grouping_set_idx] = std::move(projection);
 	}
 
-	const idx_t column_count = group_count + aggregate_count + aggr.grouping_functions.size();
-	const auto union_index = optimizer.binder.GenerateTableIndex();
-	unique_ptr<LogicalOperator> result = make_uniq<LogicalSetOperation>(union_index, column_count, std::move(branches),
-	                                                                    LogicalOperatorType::LOGICAL_UNION, true);
-	if (aggr.has_estimated_cardinality) {
-		result->SetEstimatedCardinality(aggr.estimated_cardinality);
-	}
+	auto result = BuildGroupingUnion(aggr, optimizer.binder.GenerateTableIndex(), std::move(branches), replacement_map);
 
 	auto cte_name = Identifier(StringUtil::Format("__grouping_sets_input_cte_%llu", cte_index.index));
 	auto input = LogicalProjection::CreateIdentity(optimizer.binder.GenerateTableIndex(), std::move(op->children[0]));
@@ -233,19 +254,6 @@ bool GroupingSetsOptimizer::TryExpandGroupingSets(unique_ptr<LogicalOperator> &o
 	                                           std::move(result), CTEMaterialize::CTE_MATERIALIZE_DEFAULT);
 	if (aggr.has_estimated_cardinality) {
 		result->SetEstimatedCardinality(aggr.estimated_cardinality);
-	}
-
-	for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
-		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_idx));
-	}
-	for (idx_t aggregate_idx = 0; aggregate_idx < aggregate_count; aggregate_idx++) {
-		replacement_map[ColumnBinding(aggr.aggregate_index, ProjectionIndex(aggregate_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_count + aggregate_idx));
-	}
-	for (idx_t grouping_idx = 0; grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
-		replacement_map[ColumnBinding(aggr.groupings_index, ProjectionIndex(grouping_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_count + aggregate_count + grouping_idx));
 	}
 
 	result->ResolveOperatorTypes();
@@ -417,14 +425,8 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 		}
 		// GROUPING() function calls are constant within a grouping set (see RadixPartitionedHashTable)
 		for (auto &grouping_function : aggr.grouping_functions) {
-			int64_t grouping_value = 0;
-			for (idx_t i = 0; i < grouping_function.size(); i++) {
-				if (grouping_set.find(grouping_function[i]) == grouping_set.end()) {
-					// we do not group on this column in this grouping set
-					grouping_value += 1LL << (grouping_function.size() - (i + 1));
-				}
-			}
-			proj_exprs.push_back(make_uniq<BoundConstantExpression>(Value::BIGINT(grouping_value)));
+			proj_exprs.push_back(
+			    make_uniq<BoundConstantExpression>(Value::BIGINT(GetGroupingValue(grouping_set, grouping_function))));
 		}
 
 		auto branch = make_uniq<LogicalProjection>(optimizer.binder.GenerateTableIndex(), std::move(proj_exprs));
@@ -437,13 +439,7 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 	levels[0].aggregate->children.push_back(std::move(aggr.children[0]));
 
 	// union the branches together
-	const idx_t column_count = group_count + aggregate_count + aggr.grouping_functions.size();
-	const auto union_index = optimizer.binder.GenerateTableIndex();
-	unique_ptr<LogicalOperator> result = make_uniq<LogicalSetOperation>(union_index, column_count, std::move(branches),
-	                                                                    LogicalOperatorType::LOGICAL_UNION, true);
-	if (aggr.has_estimated_cardinality) {
-		result->SetEstimatedCardinality(aggr.estimated_cardinality);
-	}
+	auto result = BuildGroupingUnion(aggr, optimizer.binder.GenerateTableIndex(), std::move(branches), replacement_map);
 
 	// wrap the result in the materialized CTEs, finest level outermost so that coarser levels can reference it
 	for (idx_t level_idx = levels.size(); level_idx > 0; level_idx--) {
@@ -462,20 +458,6 @@ bool GroupingSetsOptimizer::TryRewriteGroupingSets(unique_ptr<LogicalOperator> &
 			cte->SetEstimatedCardinality(aggr.estimated_cardinality);
 		}
 		result = std::move(cte);
-	}
-
-	// replace the bindings of the original aggregate with the union output
-	for (idx_t group_idx = 0; group_idx < group_count; group_idx++) {
-		replacement_map[ColumnBinding(aggr.group_index, ProjectionIndex(group_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_idx));
-	}
-	for (idx_t aggr_idx = 0; aggr_idx < aggregate_count; aggr_idx++) {
-		replacement_map[ColumnBinding(aggr.aggregate_index, ProjectionIndex(aggr_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_count + aggr_idx));
-	}
-	for (idx_t grouping_idx = 0; grouping_idx < aggr.grouping_functions.size(); grouping_idx++) {
-		replacement_map[ColumnBinding(aggr.groupings_index, ProjectionIndex(grouping_idx))] =
-		    ColumnBinding(union_index, ProjectionIndex(group_count + aggregate_count + grouping_idx));
 	}
 
 	result->ResolveOperatorTypes();
