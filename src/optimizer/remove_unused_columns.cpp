@@ -197,7 +197,6 @@ RemoveUnusedColumns::RewriteRecursiveCTEReferences(LogicalRecursiveCTE &rec,
 
 bool RemoveUnusedColumns::TryPruneRecursiveCTE(LogicalRecursiveCTE &rec) {
 	D_ASSERT(mode == RemoveUnusedColumnsMode::APPLY);
-	GetCTEMap().insert({rec.table_index, MaterializedCTEInfo()});
 	if (!rec.union_all || !rec.key_targets.empty() || everything_referenced ||
 	    !LogicalSubtreeIsRepeatable(*rec.children[0]) || !LogicalSubtreeIsRepeatable(*rec.children[1])) {
 		return false;
@@ -1080,6 +1079,8 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 		return;
 	}
 	case LogicalOperatorType::LOGICAL_RECURSIVE_CTE: {
+		auto &rec = op.Cast<LogicalRecursiveCTE>();
+		GetCTEMap().insert({rec.table_index, MaterializedCTEInfo()});
 		if (analyze) {
 			LogicalOperatorVisitor::VisitOperatorExpressions(op);
 			for (auto &child : op.children) {
@@ -1088,7 +1089,6 @@ void RemoveUnusedColumns::VisitOperator(unique_ptr<LogicalOperator> &op_ref) {
 			}
 			return;
 		}
-		auto &rec = op.Cast<LogicalRecursiveCTE>();
 		if (!TryPruneRecursiveCTE(rec)) {
 			everything_referenced = true;
 			break;
