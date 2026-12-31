@@ -366,7 +366,7 @@ struct ColumnLifetimeProjection {
 };
 
 struct ColumnLifetimeVisit {
-	ColumnLifetimeProjection original;
+	vector<ProjectionIndex> map;
 	vector<ColumnLifetimeAnalyzer::UnusedColumns> unused;
 	idx_t input = 0;
 	idx_t position = 0;
@@ -823,7 +823,6 @@ private:
 				return false;
 			}
 			layout.visit = make_uniq<ColumnLifetimeVisit>();
-			layout.visit->original = projection;
 			layout.visit->unused.resize(projection.maps.size());
 		}
 		auto &state = *layout.visit;
@@ -837,6 +836,7 @@ private:
 				state.position = 0;
 			}
 			if (type == LogicalOperatorType::LOGICAL_FILTER && state.unused[0].AllUnused()) {
+				state.changed = true;
 				projection.project_none = true;
 			}
 		}
@@ -852,16 +852,16 @@ private:
 			if (projection.maps.empty()) {
 				continue;
 			}
-			if (projection.project_none) {
-				projection.maps[i].clear();
-			} else {
-				ColumnLifetimeAnalyzer::GenerateProjectionMap(layout.children[i].Outputs(), state.unused[i],
-				                                              projection.maps[i], checkpoint, state.position);
+			if (!projection.project_none) {
+				ColumnLifetimeAnalyzer::GenerateProjectionMap(layout.children[i].Outputs(), state.unused[i], state.map,
+				                                              checkpoint, state.position);
 				state.position = 0;
 			}
+			state.changed |= state.map != projection.maps[i];
+			projection.maps[i].swap(state.map);
+			state.map.clear();
 		}
-		layout.changed = state.changed || projection.maps != state.original.maps ||
-		                 projection.project_none != state.original.project_none;
+		layout.changed = state.changed;
 		if (*layout.changed) {
 			layout.RefreshOutputs();
 		}
