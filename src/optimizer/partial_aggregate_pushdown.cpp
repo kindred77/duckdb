@@ -1258,6 +1258,21 @@ static bool MatchesBoundImplementation(ClientContext &context, const BoundAggreg
 	return rebound && aggregate.Equals(*rebound);
 }
 
+static bool HasNonLocalInput(const Expression &expr) {
+	switch (expr.GetExpressionClass()) {
+	case ExpressionClass::BOUND_COLUMN_REF:
+		return expr.Cast<BoundColumnRefExpression>().Depth() != 0;
+	case ExpressionClass::BOUND_REF:
+	case ExpressionClass::BOUND_SUBQUERY:
+		return true;
+	default:
+		bool found = false;
+		ExpressionIterator::EnumerateChildren(
+		    expr, [&](const Expression &child) { found = found || HasNonLocalInput(child); });
+		return found;
+	}
+}
+
 bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator> &op) {
 	optimizer.context.InterruptCheck();
 	if (optimizer.OptimizerDisabled(OptimizerType::PARTIAL_AGGREGATE_PUSHDOWN) || !op ||
@@ -1298,16 +1313,10 @@ bool PartialAggregatePushdown::PrepareCandidate(const unique_ptr<LogicalOperator
 			throw InvalidInputException("Partial aggregate candidate traversal limit exceeded");
 		}
 		bool invalid_scope = entry.first.get().type == LogicalOperatorType::LOGICAL_DELIM_GET;
-		LogicalOperatorVisitor::EnumerateExpressions(
-		    entry.first.get(), [&](optional_ptr<const unique_ptr<Expression>> expr) {
-			    ExpressionIterator::VisitExpression<BoundColumnRefExpression>(
-			        **expr,
-			        [&](const BoundColumnRefExpression &ref) { invalid_scope = invalid_scope || ref.Depth() != 0; });
-			    for (auto type : {ExpressionClass::BOUND_REF, ExpressionClass::BOUND_SUBQUERY}) {
-				    ExpressionIterator::VisitExpressionClass(**expr, type,
-				                                             [&](const Expression &) { invalid_scope = true; });
-			    }
-		    });
+		LogicalOperatorVisitor::EnumerateExpressions(entry.first.get(),
+		                                             [&](optional_ptr<const unique_ptr<Expression>> expr) {
+			                                             invalid_scope = invalid_scope || HasNonLocalInput(**expr);
+		                                             });
 		if (invalid_scope) {
 			return false;
 		}

@@ -10,7 +10,10 @@
 #include "duckdb/planner/operator/logical_comparison_join.hpp"
 #include "duckdb/planner/operator/logical_delim_get.hpp"
 #include "duckdb/planner/operator/logical_order.hpp"
+#include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
+#include "duckdb/planner/expression/bound_reference_expression.hpp"
+#include "duckdb/planner/expression/bound_subquery_expression.hpp"
 
 using namespace duckdb;
 
@@ -45,13 +48,13 @@ void CreateAggregateCandidateTables(Connection &con) {
 }
 } // namespace
 
-TEST_CASE("Partial aggregation rejects correlated inputs on either side of a join",
+TEST_CASE("Partial aggregation rejects nonlocal inputs and preserves the original binding",
           "[cbo][cbo_aggregate][cbo_partial_delim]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	CreateAggregateCandidateTables(con);
 	con.BeginTransaction();
-	const auto side = GENERATE(0, 1);
+	const auto side = GENERATE(0, 1, 2);
 	const auto both = GENERATE(false, true);
 	CAPTURE(side, both);
 	auto input = BindAggregateCandidate(con, "count(f.v)");
@@ -61,12 +64,24 @@ TEST_CASE("Partial aggregation rejects correlated inputs on either side of a joi
 		return both ? generator.TryGenerateDoubleEagerCandidate(input.plan)
 		            : generator.TryGenerateSingleSideCandidate(input.plan);
 	};
-	auto &child = input.plan->children.at(0)->children.at(side);
-	auto scan = std::move(child);
-	child = make_uniq<LogicalDelimGet>(scan->GetColumnBindings().at(0).table_index, scan->types);
-	child->ResolveOperatorTypes();
-	REQUIRE_FALSE(generate());
-	child = std::move(scan);
+	if (side < 2) {
+		auto &child = input.plan->children.at(0)->children.at(side);
+		auto scan = std::move(child);
+		child = make_uniq<LogicalDelimGet>(scan->GetColumnBindings().at(0).table_index, scan->types);
+		child->ResolveOperatorTypes();
+		REQUIRE_FALSE(generate());
+		child = std::move(scan);
+	} else {
+		auto &arg = input.plan->expressions.at(0)->Cast<BoundAggregateExpression>().GetChildrenMutable().at(0);
+		auto original = std::move(arg);
+		arg = original->Cast<BoundColumnRefExpression>().WithDepth(1);
+		REQUIRE_FALSE(generate());
+		arg = make_uniq<BoundReferenceExpression>(original->GetReturnType(), 0);
+		REQUIRE_FALSE(generate());
+		arg = make_uniq<BoundSubqueryExpression>(original->GetReturnType());
+		REQUIRE_FALSE(generate());
+		arg = std::move(original);
+	}
 	REQUIRE(generate());
 	con.Rollback();
 }
