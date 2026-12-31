@@ -846,16 +846,16 @@ optional<CommonSubExpressionAnalysis> CommonSubExpressionOptimizer::Analyze(cons
 	return result;
 }
 
-vector<unique_ptr<Expression>>
-CommonSubExpressionOptimizer::AggregateOrderGroups(const LogicalAggregate &source,
-                                                   const vector<unique_ptr<Expression>> &prepared,
-                                                   const std::function<void()> &checkpoint) {
-	D_ASSERT(source.groups.size() == prepared.size());
-	vector<unique_ptr<Expression>> result;
+vector<bool>
+CommonSubExpressionOptimizer::SharedAggregateGroups(const LogicalAggregate &source,
+                                                    const std::function<void()> &checkpoint,
+                                                    optional_ptr<const vector<unique_ptr<Expression>>> prepared) {
+	D_ASSERT(!prepared || source.groups.size() == prepared->size());
+	vector<bool> result;
 	optional<CSEReplacementState> state;
-	for (idx_t i = 0; i < prepared.size(); i++) {
+	for (idx_t i = 0; i < source.groups.size(); i++) {
 		auto &group = *source.groups[i];
-		if (SkipCSESubtree(group.GetExpressionClass()) || group.Equals(*prepared[i])) {
+		if (SkipCSESubtree(group.GetExpressionClass()) || (prepared && group.Equals(*(*prepared)[i]))) {
 			continue;
 		}
 		if (!state) {
@@ -869,14 +869,10 @@ CommonSubExpressionOptimizer::AggregateOrderGroups(const LogicalAggregate &sourc
 		if (!state->Replacement(group, true)) {
 			continue;
 		}
-		// Statistics specialize the projected expression, not the references to its shared slot.
 		if (result.empty()) {
-			result.reserve(prepared.size());
-			for (auto &key : prepared) {
-				result.push_back(key->Copy());
-			}
+			result.resize(source.groups.size());
 		}
-		result[i] = group.Copy();
+		result[i] = true;
 	}
 	return result;
 }

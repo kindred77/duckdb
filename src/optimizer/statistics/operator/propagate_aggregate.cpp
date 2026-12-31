@@ -573,6 +573,8 @@ void StatisticsPropagator::PropagateAggregateGroups(LogicalAggregate &aggr,
                                                     optional_ptr<vector<bool>> group_key_nullable,
                                                     optional_ptr<idx_t> next_group) {
 	// handle the groups: simply propagate statistics and assign the stats to the group binding
+	auto preserve = preserve_group_keys ? preserve_group_keys(aggr) : vector<bool>();
+	D_ASSERT(preserve.empty() || preserve.size() == aggr.groups.size());
 	aggr.group_stats.resize(aggr.groups.size());
 	if (group_key_nullable) {
 		group_key_nullable->resize(aggr.groups.size());
@@ -581,7 +583,9 @@ void StatisticsPropagator::PropagateAggregateGroups(LogicalAggregate &aggr,
 	const bool group_rows_can_repeat = aggr.grouping_sets.size() > 1;
 	idx_t first = 0;
 	for (auto &group_idx = next_group ? *next_group : first; group_idx < aggr.groups.size(); group_idx++) {
-		auto stats = PropagateExpression(aggr.groups[group_idx]);
+		auto &key = aggr.groups[group_idx];
+		auto copy = !preserve.empty() && preserve[group_idx] ? key->Copy() : nullptr;
+		auto stats = PropagateExpression(copy ? copy : key);
 		if (group_key_nullable) {
 			(*group_key_nullable)[group_idx] = !stats || stats->CanHaveNull();
 		}

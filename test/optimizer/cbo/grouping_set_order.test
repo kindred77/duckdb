@@ -116,6 +116,16 @@ HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
 2	0	16
 2	1	16
 
+# Folding a redundant filter must preserve the shared ordering key.
+query III
+SELECT grouping(h,h+2), h+2, sum(v ORDER BY h+2) FILTER (i>=0)
+FROM readings GROUP BY GROUPING SETS ((h+2),(h),())
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+2	2	16
+2	3	16
+3	NULL	32
+
 statement ok
 SET disabled_optimizers='grouping_sets'
 

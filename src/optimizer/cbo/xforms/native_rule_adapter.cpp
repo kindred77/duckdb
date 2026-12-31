@@ -7,6 +7,7 @@
 #include "duckdb/optimizer/column_lifetime_analyzer.hpp"
 #include "duckdb/optimizer/column_origin.hpp"
 #include "duckdb/optimizer/common_aggregate_optimizer.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
 #include "duckdb/planner/operator/logical_cteref.hpp"
 #include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
@@ -1004,6 +1005,18 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		const auto mode = (simplify_join || simplify_filters) ? StatisticsPropagationMode::FILTER_SIMPLIFICATION
 		                                                      : StatisticsPropagationMode::FULL;
 		StatisticsPropagator propagator(optimizer, root, mode);
+		if (!optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBEXPRESSIONS)) {
+			// Preserve shared slots until aggregate ordering has been bound in the Memo.
+			propagator.preserve_group_keys = [&](const LogicalAggregate &aggr) {
+				for (auto &expr : aggr.expressions) {
+					if (expr->Cast<BoundAggregateExpression>().GetOrderBys()) {
+						return CommonSubExpressionOptimizer::SharedAggregateGroups(
+						    aggr, [&]() { budget.RecordMandatoryWork(); });
+					}
+				}
+				return vector<bool>();
+			};
+		}
 		propagator.PropagateStatistics(root);
 		if (copy_owner) {
 			plan = std::move(root->children[0]);

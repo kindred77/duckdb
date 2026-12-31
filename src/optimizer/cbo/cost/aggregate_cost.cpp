@@ -1261,8 +1261,13 @@ struct AggregateEstimator {
 			if (bound.GetOrderBys()) {
 				auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
 				if (!cursor.checked_order_groups && metadata.common_subexpressions_enabled) {
-					cursor.order_groups = CommonSubExpressionOptimizer::AggregateOrderGroups(
-					    source, aggregate.groups, [&]() { work.budget.RecordMandatoryWork(); });
+					auto shared = CommonSubExpressionOptimizer::SharedAggregateGroups(
+					    source, [&]() { work.budget.RecordMandatoryWork(); }, &aggregate.groups);
+					// Statistics specialize the projected expression, not the references to its shared slot.
+					for (idx_t key = 0; key < shared.size(); key++) {
+						cursor.order_groups.push_back(
+						    (shared[key] ? source.groups[key] : aggregate.groups[key])->Copy());
+					}
 					cursor.checked_order_groups = true;
 				}
 				auto &groups = cursor.order_groups.empty() ? aggregate.groups : cursor.order_groups;

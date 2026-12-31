@@ -91,6 +91,9 @@ public:
 	//! Propagate local expressions using explicit input metadata, without a logical tree or optimizer.
 	explicit StatisticsPropagator(ClientContext &context, std::function<void()> expression_checkpoint = {});
 
+	//! Keys whose statistics should be derived without rewriting their expressions.
+	std::function<vector<bool>(const LogicalAggregate &)> preserve_group_keys;
+
 	//! Propagate bottom-up, returning a subtree with resolved types (including any replacement operators).
 	unique_ptr<NodeStatistics> PropagateStatistics(unique_ptr<LogicalOperator> &node_ptr);
 	//! Propagate statistics through a standalone expression, given the statistics of the columns it references
