@@ -716,6 +716,9 @@ private:
 				}
 				state.slot = 0;
 			}
+			if (state.unchanged) {
+				layout.replacements.clear();
+			}
 			if (!layout.projected_outputs) {
 				layout.RefreshOutputs();
 			}
