@@ -662,11 +662,17 @@ TEST_CASE("Repeated scan pushdown separates mandatory filters from optional and 
 	auto get = MakeRepeatedPushdownScan();
 	auto &scan = *get;
 	auto static_hint = ExpressionFilter::CreateComparisonFilter(ExpressionType::COMPARE_LESSTHAN, Value::INTEGER(50));
-	for (float threshold : {0.5f, 0.5f, 0.8f}) {
+	auto push_hint = [&](float threshold, idx_t vectors) {
 		scan.table_filters.PushFilter(ProjectionIndex(0),
 		                              make_uniq<ExpressionFilter>(CreateSelectivityOptionalFilterExpression(
-		                                  static_hint->expr->Copy(), LogicalType::INTEGER, threshold, 8)));
-	}
+		                                  static_hint->expr->Copy(), LogicalType::INTEGER, threshold, vectors)));
+	};
+	push_hint(0.5f, 8);
+	auto first = scan.table_filters.Copy();
+	push_hint(0.5f, 8);
+	REQUIRE(scan.table_filters.Equals(*first));
+	push_hint(0.8f, 8);
+	push_hint(0.5f, 16);
 	auto dynamic = make_shared_ptr<DynamicFilterData>(ExpressionType::COMPARE_EQUAL, Value::INTEGER(0));
 	reference_map_t<const Expression, idx_t> runtime_expressions;
 	for (idx_t i = 0; i < 2; i++) {
@@ -674,6 +680,10 @@ TEST_CASE("Repeated scan pushdown separates mandatory filters from optional and 
 		                                              LogicalType::INTEGER);
 		runtime_expressions.emplace(*wrapper, runtime_expressions.size());
 		scan.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(wrapper)));
+		auto adaptive = CreateSelectivityOptionalFilterExpression(
+		    CreateDynamicFilterExpression(dynamic, LogicalType::INTEGER), LogicalType::INTEGER, 0.5f, 8);
+		runtime_expressions.emplace(*adaptive, runtime_expressions.size());
+		scan.table_filters.PushFilter(ProjectionIndex(0), make_uniq<ExpressionFilter>(std::move(adaptive)));
 		auto nested = BoundComparisonExpression::Create(
 		    ExpressionType::COMPARE_EQUAL,
 		    CreateOptionalFilterExpression(CreateDynamicFilterExpression(dynamic, LogicalType::INTEGER),
@@ -695,8 +705,8 @@ TEST_CASE("Repeated scan pushdown separates mandatory filters from optional and 
 		conjuncts.push_back(
 		    scan.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>().expr->Copy());
 		LogicalFilter::SplitPredicates(conjuncts);
-		// Two static configurations, four runtime wrappers (including nested ones), and the stronger predicate.
-		REQUIRE(conjuncts.size() == 7);
+		// Three static configurations, six runtime wrappers (including nested ones), and the stronger predicate.
+		REQUIRE(conjuncts.size() == 10);
 		idx_t runtime_count = 0;
 		idx_t mandatory_count = 0;
 		auto expected =
@@ -717,7 +727,7 @@ TEST_CASE("Repeated scan pushdown separates mandatory filters from optional and 
 			runtime_count++;
 		}
 		REQUIRE(mandatory_count == 1);
-		REQUIRE(runtime_count == 4);
+		REQUIRE(runtime_count == 6);
 		idx_t surviving_runtime_count = 0;
 		auto &scan_expr = scan.table_filters.GetFilterByColumnIndex(ProjectionIndex(0)).Cast<ExpressionFilter>().expr;
 		ExpressionIterator::VisitExpression<BoundFunctionExpression>(

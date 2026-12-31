@@ -2355,7 +2355,7 @@ TEST_CASE("Native filters encode only surviving row targets and preserve rowid p
 	}
 }
 
-TEST_CASE("CBO residual range disjunctions reach a scan-filter fixed point", "[cbo][cbo_scan_filter_fixedpoint]") {
+TEST_CASE("CBO residual filters reach a scan-filter fixed point", "[cbo][cbo_scan_filter_fixedpoint]") {
 	const bool full_search = GENERATE(false, true);
 	CAPTURE(full_search);
 	DuckDB db(nullptr);
@@ -2365,7 +2365,8 @@ TEST_CASE("CBO residual range disjunctions reach a scan-filter fixed point", "[c
 	                          "(3,0.0,NULL,''),(4,1,true,'z'),(5,'-Infinity'::DOUBLE,false,'a'||chr(0)),"
 	                          "(6,'Infinity'::DOUBLE,true,'z'||chr(0)),(7,'NaN'::DOUBLE,false,NULL),(8,NULL,NULL,'m'); "
 	                          "SET max_execution_time=5000"));
-	for (const auto &condition : {"n NOT BETWEEN -1::DOUBLE AND 1::DOUBLE", "n < -1::DOUBLE OR n > 1::DOUBLE"}) {
+	for (const auto &condition :
+	     {"n NOT BETWEEN -1::DOUBLE AND 1::DOUBLE", "n < -1::DOUBLE OR n > 1::DOUBLE", "n IN (-1::DOUBLE,1::DOUBLE)"}) {
 		const auto sql = "SELECT * FROM bounded_native WHERE " + string(condition) + " ORDER BY id";
 		REQUIRE_NO_FAIL(con.Query("SET debug_enable_cbo=false"));
 		auto expected = con.Query(sql);
