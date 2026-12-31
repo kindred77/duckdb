@@ -802,7 +802,7 @@ private:
 
 	// Only ordinary updates that survive CASE conversion can keep a companion on the clustered path.
 	static bool NeedsClusteredCompanion(const LogicalAggregate &aggr, optional_ptr<idx_t> clustered = nullptr) {
-		idx_t remaining = 0;
+		idx_t guaranteed = 0;
 		bool sensitive = false;
 		for (auto &expr : aggr.expressions) {
 			auto &state = expr->Cast<BoundAggregateExpression>();
@@ -816,10 +816,13 @@ private:
 			if (MatchConditionalAggregate(state, input)) {
 				continue;
 			}
-			remaining++;
+			// Only some grouping sets may eliminate the sort and expose the direct update.
+			if (!state.GetOrderBys()) {
+				guaranteed++;
+			}
 			sensitive |= state.Function().GetOrderDependent() == AggregateOrderDependent::ORDER_DEPENDENT;
 		}
-		return sensitive && !BaseAggregateHashTable::CanCluster(remaining);
+		return sensitive && !BaseAggregateHashTable::CanCluster(guaranteed);
 	}
 
 	optional<bool> needs_clustered_companion;

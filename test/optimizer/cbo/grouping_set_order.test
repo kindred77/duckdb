@@ -61,6 +61,24 @@ HAVING sum(0.1::DOUBLE ORDER BY h)<12.8::DOUBLE ORDER BY ALL
 2	0	128
 2	1	128
 
+# A row count needed by the empty set must not make the j branch cluster.
+query IIII
+SELECT grouping(h,j), coalesce(h,j), sum(v ORDER BY h), sum(CASE WHEN i%2=0 THEN 1 ELSE 0 END)
+FROM readings GROUP BY GROUPING SETS ((h),(j),())
+HAVING sum(0.1::DOUBLE)<12.8::DOUBLE ORDER BY ALL
+----
+2	0	16	64
+2	1	16	64
+
+query IIII
+SELECT grouping(h,j), coalesce(h,j), sum(v ORDER BY h), sum(CASE WHEN i%2=0 THEN 1 ELSE 0 END)
+FROM readings GROUP BY GROUPING SETS ((h),(j),())
+HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY ALL
+----
+1	0	16	64
+1	1	16	64
+3	NULL	32	128
+
 statement ok
 SET disabled_optimizers='grouping_sets'
 
