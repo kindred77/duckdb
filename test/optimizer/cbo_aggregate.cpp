@@ -44,6 +44,28 @@ void CreateAggregateCandidateTables(Connection &con) {
 }
 } // namespace
 
+TEST_CASE("Rejected partial aggregate finalization keeps the original join reusable",
+          "[cbo][cbo_aggregate][cbo_partial_rejection]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	CreateAggregateCandidateTables(con);
+	con.BeginTransaction();
+	auto input = BindAggregateCandidate(con, "count(f.v),sum(f.v)");
+	Optimizer optimizer(*input.binder, *con.context);
+	PartialAggregatePushdown generator(optimizer);
+	auto &measure = *input.plan->expressions.back();
+	auto original_type = measure.GetReturnType();
+	// Inject a mismatch between the required result and the exported state's finalizer.
+	measure.SetReturnType(LogicalType::VARCHAR);
+	REQUIRE_FALSE(generator.TryGenerateSingleSideCandidate(input.plan));
+	auto &join = input.plan->children.at(0)->Cast<LogicalComparisonJoin>();
+	REQUIRE(join.children.at(0));
+	REQUIRE(join.children.at(1));
+	measure.SetReturnType(original_type);
+	REQUIRE(generator.TryGenerateSingleSideCandidate(input.plan));
+	con.Rollback();
+}
+
 TEST_CASE("Double eager aggregation counts only inputs that repeat opposite states",
           "[cbo][cbo_aggregate][cbo_double_eager][cbo_eager_counts]") {
 	DuckDB db(nullptr);

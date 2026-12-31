@@ -597,22 +597,6 @@ static vector<unique_ptr<Expression>> CreateUpperGroups(LogicalAggregate &aggr, 
 	return upper_groups;
 }
 
-static unique_ptr<LogicalAggregate> CreateUpperAggregate(LogicalAggregate &aggr,
-                                                         unique_ptr<LogicalComparisonJoin> new_join,
-                                                         const PartialAggregatePushdownInfo &info,
-                                                         vector<unique_ptr<Expression>> upper_aggregates) {
-	// Keep upper outputs distinct from the original aggregate during re-traversal.
-	auto upper_aggr =
-	    make_uniq<LogicalAggregate>(info.upper_group_index, info.upper_aggregate_index, std::move(upper_aggregates));
-	upper_aggr->groups = CreateUpperGroups(aggr, *new_join, info);
-	upper_aggr->grouping_sets = aggr.grouping_sets;
-	upper_aggr->grouping_functions = aggr.grouping_functions;
-	upper_aggr->children.push_back(std::move(new_join));
-	upper_aggr->ResolveOperatorTypes();
-	CopyCardinality(*upper_aggr, aggr);
-	return upper_aggr;
-}
-
 static void AddReplacement(column_binding_map_t<ColumnBinding> &replacement_map, ColumnBinding key,
                            ColumnBinding value) {
 #ifdef D_ASSERT_IS_ENABLED
@@ -625,40 +609,52 @@ static void AddReplacement(column_binding_map_t<ColumnBinding> &replacement_map,
 	replacement_map[key] = value;
 }
 
-template <class BUILD_VALUE>
-static unique_ptr<LogicalProjection>
-BuildFinalProjection(Optimizer &optimizer, LogicalAggregate &aggr, unique_ptr<LogicalAggregate> upper_aggr,
-                     column_binding_map_t<ColumnBinding> &replacement_map, BUILD_VALUE &&build_value) {
+// Bind all results before moving either join input or publishing replacement bindings.
+static unique_ptr<LogicalProjection> BindFinalProjection(Optimizer &optimizer, const LogicalAggregate &aggr,
+                                                         const LogicalAggregate &upper, bool allow_cast) {
 	const auto proj_index = optimizer.binder.GenerateTableIndex();
-	const auto group_count = aggr.groups.size();
 	vector<unique_ptr<Expression>> expressions;
-	expressions.reserve(group_count + aggr.expressions.size());
-
-	for (idx_t i = 0; i < group_count; i++) {
-		AddReplacement(replacement_map, ColumnBinding(aggr.group_index, ProjectionIndex(i)),
-		               ColumnBinding(proj_index, ProjectionIndex(i)));
+	expressions.reserve(aggr.groups.size() + aggr.expressions.size());
+	for (idx_t i = 0; i < aggr.groups.size(); i++) {
 		expressions.push_back(make_uniq<BoundColumnRefExpression>(
-		    upper_aggr->types[i], ColumnBinding(upper_aggr->group_index, ProjectionIndex(i))));
+		    aggr.groups[i]->GetReturnType(), ColumnBinding(upper.group_index, ProjectionIndex(i))));
 	}
-
 	for (idx_t j = 0; j < aggr.expressions.size(); j++) {
-		auto ref = make_uniq<BoundColumnRefExpression>(upper_aggr->types[group_count + j],
-		                                               ColumnBinding(upper_aggr->aggregate_index, ProjectionIndex(j)));
-		auto value = build_value(j, std::move(ref));
-		if (!value) {
-			return nullptr;
+		auto &original = aggr.expressions[j]->Cast<BoundAggregateExpression>();
+		unique_ptr<Expression> value = make_uniq<BoundColumnRefExpression>(
+		    upper.expressions[j]->GetReturnType(), ColumnBinding(upper.aggregate_index, ProjectionIndex(j)));
+		if (original.StateExportMode() == AggregateStateExportMode::NONE) {
+			value = optimizer.BindScalarFunction("finalize", std::move(value));
 		}
-		AddReplacement(replacement_map, ColumnBinding(aggr.aggregate_index, ProjectionIndex(j)),
-		               ColumnBinding(proj_index, ProjectionIndex(group_count + j)));
+		if (value->GetReturnType() != original.GetReturnType()) {
+			if (!allow_cast) {
+				return nullptr;
+			}
+			value = BoundCastExpression::AddCastToType(optimizer.context, std::move(value), original.GetReturnType());
+		}
 		expressions.push_back(std::move(value));
 	}
+	return make_uniq<LogicalProjection>(proj_index, std::move(expressions));
+}
 
-	auto projection = make_uniq<LogicalProjection>(proj_index, std::move(expressions));
-	if (upper_aggr->has_estimated_cardinality) {
-		projection->SetEstimatedCardinality(upper_aggr->estimated_cardinality);
-	}
-	projection->children.push_back(std::move(upper_aggr));
+static unique_ptr<LogicalProjection>
+FinishPushdown(const LogicalAggregate &aggr, unique_ptr<LogicalComparisonJoin> join, unique_ptr<LogicalAggregate> upper,
+               unique_ptr<LogicalProjection> projection, column_binding_map_t<ColumnBinding> &replacement_map) {
+	upper->grouping_sets = aggr.grouping_sets;
+	upper->children.push_back(std::move(join));
+	upper->ResolveOperatorTypes();
+	CopyCardinality(*upper, aggr);
+	projection->children.push_back(std::move(upper));
 	projection->ResolveOperatorTypes();
+	CopyCardinality(*projection, aggr);
+	for (idx_t i = 0; i < aggr.groups.size(); i++) {
+		AddReplacement(replacement_map, ColumnBinding(aggr.group_index, ProjectionIndex(i)),
+		               ColumnBinding(projection->table_index, ProjectionIndex(i)));
+	}
+	for (idx_t j = 0; j < aggr.expressions.size(); j++) {
+		AddReplacement(replacement_map, ColumnBinding(aggr.aggregate_index, ProjectionIndex(j)),
+		               ColumnBinding(projection->table_index, ProjectionIndex(aggr.groups.size() + j)));
+	}
 	return projection;
 }
 
@@ -898,11 +894,12 @@ static unique_ptr<LogicalComparisonJoin> DECreateJoin(DoubleEagerSide (&sides)[2
 }
 
 static bool DECreateUpperAggregates(Optimizer &optimizer, const vector<DoubleEagerAggregate> &aggregates,
-                                    LogicalComparisonJoin &new_join, vector<unique_ptr<Expression>> &upper_aggregates) {
+                                    const DoubleEagerSide (&sides)[2],
+                                    vector<unique_ptr<Expression>> &upper_aggregates) {
 	auto lower_ref = [&](idx_t side, idx_t position) {
-		auto &lower = new_join.children[side]->Cast<LogicalAggregate>();
+		auto &lower = sides[side];
 		auto binding = ColumnBinding(lower.aggregate_index, ProjectionIndex(position));
-		return make_uniq<BoundColumnRefExpression>(lower.types[lower.groups.size() + position], binding);
+		return make_uniq<BoundColumnRefExpression>(lower.aggregates[position]->GetReturnType(), binding);
 	};
 	for (auto &de : aggregates) {
 		vector<unique_ptr<Expression>> arg;
@@ -921,7 +918,6 @@ static bool DECreateUpperAggregates(Optimizer &optimizer, const vector<DoubleEag
 }
 
 static unique_ptr<LogicalAggregate> DECreateUpperAggregate(Optimizer &optimizer, LogicalAggregate &aggr,
-                                                           unique_ptr<LogicalComparisonJoin> new_join,
                                                            const unordered_set<TableIndex> (&side_bindings)[2],
                                                            const DoubleEagerSide (&sides)[2],
                                                            vector<unique_ptr<Expression>> upper_aggregates) {
@@ -941,10 +937,6 @@ static unique_ptr<LogicalAggregate> DECreateUpperAggregate(Optimizer &optimizer,
 		auto binding = sides[gs].group_map.at(ref.Binding());
 		upper_aggr->groups.push_back(make_uniq<BoundColumnRefExpression>(ref.GetReturnType(), binding));
 	}
-	upper_aggr->grouping_sets = aggr.grouping_sets;
-	upper_aggr->children.push_back(std::move(new_join));
-	upper_aggr->ResolveOperatorTypes();
-	CopyCardinality(*upper_aggr, aggr);
 	return upper_aggr;
 }
 
@@ -996,34 +988,16 @@ bool PartialAggregatePushdown::TryDoubleEagerPushdown(unique_ptr<LogicalOperator
 		return false;
 	}
 
+	vector<unique_ptr<Expression>> upper_aggregates;
+	if (!DECreateUpperAggregates(optimizer, aggregates, sides, upper_aggregates)) {
+		return false;
+	}
+	auto upper_aggr = DECreateUpperAggregate(optimizer, aggr, side_bindings, sides, std::move(upper_aggregates));
+	auto projection = BindFinalProjection(optimizer, aggr, *upper_aggr, true);
 	unique_ptr<LogicalAggregate> lower[2];
 	DECreateLowerAggregates(join, sides, apply_heuristics ? &estimates : nullptr, lower);
-
 	auto new_join = DECreateJoin(sides, join_keys, lower, apply_heuristics ? &estimates : nullptr);
-
-	vector<unique_ptr<Expression>> upper_aggregates;
-	if (!DECreateUpperAggregates(optimizer, aggregates, *new_join, upper_aggregates)) {
-		return false;
-	}
-
-	auto upper_aggr =
-	    DECreateUpperAggregate(optimizer, aggr, std::move(new_join), side_bindings, sides, std::move(upper_aggregates));
-
-	auto projection =
-	    BuildFinalProjection(optimizer, aggr, std::move(upper_aggr), replacement_map,
-	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
-		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
-		                         const auto &return_type = aggregates[j].source.get().GetReturnType();
-		                         if (finalized->GetReturnType() != return_type) {
-			                         return BoundCastExpression::AddCastToType(optimizer.context, std::move(finalized),
-			                                                                   return_type);
-		                         }
-		                         return finalized;
-	                         });
-	if (!projection) {
-		return false;
-	}
-	op = std::move(projection);
+	op = FinishPushdown(aggr, std::move(new_join), std::move(upper_aggr), std::move(projection), replacement_map);
 	return true;
 }
 
@@ -1437,29 +1411,16 @@ bool PartialAggregatePushdown::TryPushdownAggregate(unique_ptr<LogicalOperator> 
 		return false;
 	}
 
-	auto lower_aggr = CreateLowerAggregate(optimizer.context, *aggr, *join, info, std::move(lower_aggregates));
-	auto new_join = CreateJoin(*join, info, std::move(lower_aggr));
-	auto upper_aggr = CreateUpperAggregate(*aggr, std::move(new_join), info, std::move(upper_aggregates));
-	auto final_projection =
-	    BuildFinalProjection(optimizer, *aggr, std::move(upper_aggr), replacement_map,
-	                         [&](idx_t j, unique_ptr<Expression> ref) -> unique_ptr<Expression> {
-		                         auto &original = aggr->expressions[j]->Cast<BoundAggregateExpression>();
-		                         if (original.StateExportMode() != AggregateStateExportMode::NONE) {
-			                         // the consumers of an exported aggregate expect the state: pass the
-			                         // combined state on instead of finalizing it
-			                         D_ASSERT(ref->GetReturnType() == original.GetReturnType());
-			                         return ref;
-		                         }
-		                         auto finalized = optimizer.BindScalarFunction("finalize", std::move(ref));
-		                         if (finalized->GetReturnType() != original.GetReturnType()) {
-			                         return nullptr; // state does not round-trip back to the original type
-		                         }
-		                         return finalized;
-	                         });
-	if (!final_projection) {
+	auto upper_aggr =
+	    make_uniq<LogicalAggregate>(info.upper_group_index, info.upper_aggregate_index, std::move(upper_aggregates));
+	auto projection = BindFinalProjection(optimizer, *aggr, *upper_aggr, false);
+	if (!projection) {
 		return false;
 	}
-	op = std::move(final_projection);
+	auto lower_aggr = CreateLowerAggregate(optimizer.context, *aggr, *join, info, std::move(lower_aggregates));
+	auto new_join = CreateJoin(*join, info, std::move(lower_aggr));
+	upper_aggr->groups = CreateUpperGroups(*aggr, *new_join, info);
+	op = FinishPushdown(*aggr, std::move(new_join), std::move(upper_aggr), std::move(projection), replacement_map);
 	return true;
 }
 
