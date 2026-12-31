@@ -225,7 +225,7 @@ private:
 			auto &subset = subsets[singleton];
 			subset.relations = graph.set_manager.GetJoinRelation(RelationIndex(r));
 			subset.recipes.push_back(shapes.size());
-			shapes.push_back({singleton, optional_idx(), optional_idx(), {}});
+			shapes.push_back({optional_idx(), optional_idx(), 0, 0});
 		}
 		prepared = true;
 		return true;
@@ -245,32 +245,35 @@ private:
 					if (!lhs.relations || !rhs.relations || !IsValidJoinSplit(*lhs.relations, *rhs.relations)) {
 						continue;
 					}
+					split_begin = split_predicates.size();
 					split_started = true;
 				}
-				if (!split.IsValid()) {
-					for (; predicate_index < predicates.size(); predicate_index++) {
-						ConsumeWork();
-						auto &predicate = predicates[predicate_index];
-						auto total = predicate.left | predicate.right;
-						if ((total & mask) == total && (total & split_left) && (total & right)) {
-							at_node.push_back(predicate_index);
-							has_comparison |= CanOrientPredicate(predicate, split_left, right) ||
-							                  CanOrientPredicate(predicate, right, split_left);
-						}
-					}
-					if (!has_comparison) {
-						FinishSplit();
+				for (; predicate_index < predicates.size(); predicate_index++) {
+					ConsumeWork();
+					auto &predicate = predicates[predicate_index];
+					auto total = predicate.left | predicate.right;
+					if ((total & mask) != total || !(total & split_left) || !(total & right)) {
 						continue;
 					}
-					split = split_predicates.size();
-					split_predicates.push_back(std::move(at_node));
+					auto direction = Orientation::RESIDUAL;
+					if (CanOrientPredicate(predicate, split_left, right)) {
+						direction = Orientation::FORWARD;
+					} else if (CanOrientPredicate(predicate, right, split_left)) {
+						direction = Orientation::REVERSED;
+					}
+					split_predicates.push_back({predicate_index, direction});
+					has_comparison |= direction != Orientation::RESIDUAL;
+				}
+				if (!has_comparison) {
+					FinishSplit();
+					continue;
 				}
 				for (; left_index < lhs.recipes.size(); left_index++) {
 					for (; right_index < rhs.recipes.size(); right_index++) {
 						if (!pending_root) {
 							ConsumeWork();
-							shapes.push_back(
-							    {mask, lhs.recipes[left_index], rhs.recipes[right_index], split.GetIndex()});
+							shapes.push_back({lhs.recipes[left_index], rhs.recipes[right_index], split_begin,
+							                  split_predicates.size()});
 							if (mask != full) {
 								auto &subset = subsets[mask];
 								if (!subset.relations) {
@@ -294,10 +297,12 @@ private:
 
 	void FinishSplit() {
 		split_started = false;
-		split = optional_idx();
+		// Only non-root recipes can be referenced by a later split.
+		if (!has_comparison || mask == full) {
+			split_predicates.resize(split_begin);
+		}
 		predicate_index = left_index = 0;
 		has_comparison = false;
-		at_node.clear();
 	}
 
 	void EmitRecipe(NativeCandidateEmitter &emit) {
@@ -382,11 +387,16 @@ private:
 		}
 		vector<Predicate>().swap(merged);
 	}
+	enum class Orientation : uint8_t { FORWARD, REVERSED, RESIDUAL };
+	struct SplitPredicate {
+		idx_t index;
+		Orientation direction;
+	};
 	struct Shape {
-		idx_t mask;
 		optional_idx left;
 		optional_idx right;
-		idx_t split;
+		idx_t begin;
+		idx_t end;
 	};
 	struct Leaf {
 		GroupId group;
@@ -456,16 +466,13 @@ private:
 		}
 		auto &join = frame.join;
 		auto &residuals = frame.residuals;
-		const auto left_mask = shapes[shape.left.GetIndex()].mask;
-		const auto right_mask = shapes[shape.right.GetIndex()].mask;
-		const auto &indices = split_predicates[shape.split];
-		for (; frame.predicate_index < indices.size(); frame.predicate_index++) {
+		for (; frame.predicate_index < shape.end - shape.begin; frame.predicate_index++) {
 			ConsumeWork();
-			auto p = indices[frame.predicate_index];
-			auto &predicate = predicates[p];
-			if (CanOrientPredicate(predicate, left_mask, right_mask)) {
+			const auto &entry = split_predicates[shape.begin + frame.predicate_index];
+			auto &predicate = predicates[entry.index];
+			if (entry.direction == Orientation::FORWARD) {
 				join->conditions.push_back(predicate.condition.Copy());
-			} else if (CanOrientPredicate(predicate, right_mask, left_mask)) {
+			} else if (entry.direction == Orientation::REVERSED) {
 				auto condition = predicate.condition.Copy();
 				condition.Swap();
 				join->conditions.push_back(std::move(condition));
@@ -521,7 +528,7 @@ private:
 	QueryGraphManager::BuildProgress graph_progress;
 	vector<Predicate> predicates;
 	vector<Shape> shapes;
-	vector<vector<idx_t>> split_predicates;
+	vector<SplitPredicate> split_predicates;
 	vector<Leaf> leaves;
 	column_binding_map_t<idx_t> original_positions;
 
@@ -548,8 +555,7 @@ private:
 	idx_t mask = 3;
 	idx_t split_left = 0;
 	bool split_started = false;
-	optional_idx split;
-	vector<idx_t> at_node;
+	idx_t split_begin = 0;
 	idx_t predicate_index = 0;
 	bool has_comparison = false;
 	idx_t left_index = 0;
