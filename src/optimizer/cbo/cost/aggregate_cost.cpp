@@ -1089,7 +1089,6 @@ struct AggregateEstimator {
 	struct AggregateCostProgress : AggregateInputProgress {
 		idx_t sorted = 0;
 		unique_ptr<GroupingOrderProgress> order;
-		optional<bool> expanded;
 		shared_ptr<vector<GroupingSetBindings>> bindings;
 		idx_t filtered_clustered = 0;
 		optional<bool> separate_updates;
@@ -1099,6 +1098,7 @@ struct AggregateEstimator {
 		idx_t distinct_clustered = 0;
 		bool order_dependent = false;
 		bool integral_inputs = true;
+		optional<GroupingSetsOptimizer::Rewrite> grouping_rewrite;
 		idx_t max_sample_runs = 0;
 		unique_ptr<AggregateHashProgress> hash;
 		idx_t first_set = 0;
@@ -1113,20 +1113,23 @@ struct AggregateEstimator {
 		double group_state_bytes = 0;
 	};
 
+	GroupingSetsOptimizer::Rewrite GroupingRewrite(const LogicalAggregate &original,
+	                                               AggregateCostProgress &cursor) const {
+		if (!cursor.grouping_rewrite) {
+			cursor.grouping_rewrite = metadata.grouping_sets_enabled && original.grouping_sets.size() > 1
+			                              ? GroupingSetsOptimizer::Classify(original)
+			                              : GroupingSetsOptimizer::Rewrite::NONE;
+		}
+		return *cursor.grouping_rewrite;
+	}
+
 	void BindGroupingOrders(const LogicalAggregate &original, LogicalAggregate &aggregate,
 	                        BoundAggregateExpression &bound, AggregateCostProgress &cursor,
 	                        NativeCandidateWork &work) const {
 		auto &sets = aggregate.grouping_sets;
-		if (sets.size() < 2 || !metadata.grouping_sets_enabled || bound.GetChildren().empty() ||
-		    bound.StateExportMode() != AggregateStateExportMode::NONE) {
-			return;
-		}
-		if (!cursor.expanded) {
-			cursor.expanded = GroupingSetsOptimizer::Classify(original) == GroupingSetsOptimizer::Rewrite::EXPAND;
-		}
-		// The common binder removes orders redundant in every set. Preserve the original
-		// state only for branches where the remaining ordering keys are all group keys.
-		if (!*cursor.expanded) {
+		// Preserve the direct state only where all remaining ordering keys are group keys.
+		if (bound.GetChildren().empty() || bound.StateExportMode() != AggregateStateExportMode::NONE ||
+		    GroupingRewrite(original, cursor) != GroupingSetsOptimizer::Rewrite::EXPAND) {
 			return;
 		}
 		if (!cursor.order) {
@@ -1179,9 +1182,7 @@ struct AggregateEstimator {
 		}
 		const auto &sets = aggregate.grouping_sets;
 		using Rewrite = GroupingSetsOptimizer::Rewrite;
-		const auto rewrite = !cursor.bindings && sets.size() > 1 && metadata.grouping_sets_enabled
-		                         ? GroupingSetsOptimizer::Classify(aggregate)
-		                         : Rewrite::NONE;
+		const auto rewrite = GroupingRewrite(aggregate, cursor);
 		if (rewrite == Rewrite::CASCADE) {
 			return false;
 		}
