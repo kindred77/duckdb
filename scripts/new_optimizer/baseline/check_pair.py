@@ -290,16 +290,20 @@ def float_joins(args, root, composite=False):
 
     # Each sum can match partial aggregation in three of the six direct input orders.
     # The two sets of orders are disjoint, so changing join orientation cannot satisfy both.
-    paired = (
-        "FROM (SELECT i%1 a, i%1 g FROM range(2) t(i)) d "
-        "JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i)) f USING (a) GROUP BY g"
-    )
-    yield "Q99601", f"SELECT g, count(*), sum(v), sum(w) {paired} ORDER BY g;", repeat
-    for index, predicate in enumerate(
-        ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE"), 99602
-    ):
-        yield f"Q{index}", f"SELECT g, count(*) {paired} HAVING {predicate} ORDER BY g;", repeat
-    yield "Q99604", f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;", repeat
+    # Both keys produce [0, 0]. Only the first gives the native optimizer enough evidence
+    # to aggregate both sides before the join, which flips both HAVING decisions.
+    for index, key in ((99601, "i%1"), (99605, "i//2")):
+        paired = (
+            f"FROM (SELECT {key} a, i%1 g FROM range(2) t(i)) d "
+            "JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i)) f USING (a) GROUP BY g"
+        )
+        yield f"Q{index}", f"SELECT g, count(*), sum(v), sum(w) {paired} ORDER BY g;", repeat
+        for offset, predicate in enumerate(
+            ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE"), 1
+        ):
+            yield f"Q{index + offset}", f"SELECT g, count(*) {paired} HAVING {predicate} ORDER BY g;", repeat
+        if index == 99601:
+            yield "Q99604", f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;", repeat
 
 
 def conditional_float_joins():
