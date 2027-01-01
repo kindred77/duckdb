@@ -487,8 +487,10 @@ TEST_CASE("CBO keeps computed projection placements as executable alternatives",
 	Connection con(db);
 	const string policy = GENERATE("", ",projection_placement", ",statistics_propagation");
 	const bool disabled = !policy.empty();
-	const bool lift = GENERATE(false, true);
-	CAPTURE(policy, lift);
+	const auto depth = GENERATE(-1, 0, 61);
+	const bool lift = depth >= 0;
+	const bool right = lift && GENERATE(false, true);
+	CAPTURE(policy, depth, right);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE d AS SELECT i, repeat('x',100) AS v FROM range(100) t(i);"
 	                          "CREATE TABLE f AS SELECT i%100 AS i FROM range(10000) t(i);"
 	                          "CREATE TABLE s AS SELECT i FROM range(10) t(i)"));
@@ -496,8 +498,16 @@ TEST_CASE("CBO keeps computed projection placements as executable alternatives",
 	con.BeginTransaction();
 	Planner planner(*con.context);
 	Parser parser(*con.context);
-	parser.ParseQuery(lift ? "SELECT * FROM (SELECT i,repeat(v,10) AS x FROM d) t JOIN s USING(i)"
-	                       : "SELECT length(v) AS x FROM d JOIN f USING(i)");
+	string sql = "SELECT length(v) AS x FROM d JOIN f USING(i)";
+	if (lift) {
+		string input = "d";
+		for (idx_t i = 0; i < static_cast<idx_t>(depth); i++) {
+			input = "(SELECT v,i FROM " + input + ")";
+		}
+		auto projected = "(SELECT i,repeat(v,10) AS x FROM " + input + ") t";
+		sql = "SELECT * FROM " + (right ? "s JOIN " + projected : projected + " JOIN s") + " USING(i)";
+	}
+	parser.ParseQuery(sql);
 	planner.CreatePlan(std::move(parser.statements[0]));
 	Optimizer optimizer(*planner.binder, *con.context);
 	SearchBudget budget(*con.context, 300000);
@@ -539,7 +549,7 @@ TEST_CASE("CBO keeps computed projection placements as executable alternatives",
 		REQUIRE(result->Collection().Count() == (lift ? 10 : 10000));
 		for (idx_t row = 0; row < result->Collection().Count(); row++) {
 			if (lift) {
-				REQUIRE(result->Collection().GetValue(1, row).ToString().size() == 1000);
+				REQUIRE(result->Collection().GetValue(right ? 2 : 1, row).ToString() == string(1000, 'x'));
 			} else {
 				REQUIRE(result->Collection().GetValue(0, row) == Value::BIGINT(100));
 			}

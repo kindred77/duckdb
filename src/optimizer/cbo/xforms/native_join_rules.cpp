@@ -747,7 +747,19 @@ static NativeRuleDefinition CreateSemiJoinRule(LogicalOperatorType type) {
 }
 
 namespace {
+bool HasPlacementExpression(const LogicalOperator &projection, SearchBudget &budget) {
+	for (auto &expr : projection.expressions) {
+		budget.CheckInterrupt();
+		if (expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return true;
+		}
+	}
+	return false;
+}
+
 struct PlacementGeneration {
+	static constexpr idx_t MAX_FRAGMENT_NODES = 64;
+	optional<MemoBinding> prefix;
 	NativeRuleFragment::CopyProgress copy;
 	unique_ptr<NativeRuleFragment> fragment;
 	optional<NativeCandidatePlan> candidate;
@@ -823,10 +835,53 @@ struct PlacementGeneration {
 		return true;
 	}
 
-	void Run(const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+	bool Bind(const MemoBinding &source, NativeRuleContext &context) {
+		auto &memo = context.memo;
+		if (memo.GetOperatorSnapshot(source.expression).GetOperator().type !=
+		    LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+			return true;
+		}
+		// A lift binds one unary path. Only its trailing column aliases can stay behind the group boundary.
+		const idx_t side = source.children.front().expression.IsValid() ? 0 : 1;
+		auto &input_binding = source.children[side];
+		reference<const MemoBinding> current = input_binding;
+		idx_t length = 0;
+		idx_t keep = 0;
+		while (current.get().children.size() == 1) {
+			context.budget.CheckInterrupt();
+			auto &op = memo.GetOperatorSnapshot(current.get().expression).GetOperator();
+			++length;
+			if (op.type != LogicalOperatorType::LOGICAL_PROJECTION || HasPlacementExpression(op, context.budget)) {
+				keep = length;
+			}
+			current = current.get().children.front();
+		}
+		// Each retained unary operator adds one input to the join and its group leaves.
+		if (1 + source.children.size() + keep > MAX_FRAGMENT_NODES) {
+			return false;
+		}
+		if (keep == length) {
+			return true;
+		}
+		prefix = MemoBinding::BindGroupLeaves(memo, source.expression);
+		prefix->group = source.group;
+		reference<MemoBinding> dest = prefix->children[side];
+		current = input_binding;
+		for (idx_t i = 0; i < keep; i++) {
+			auto &slot = dest.get();
+			slot = MemoBinding::BindGroupLeaves(memo, current.get().expression);
+			slot.group = current.get().group;
+			dest = slot.children.front();
+			current = current.get().children.front();
+		}
+		return true;
+	}
+
+	void Run(const MemoBinding &source, NativeRuleContext &context, NativeCandidateEmitter &emit) {
+		auto &binding = prefix ? *prefix : source;
 		if (!fragment) {
-			fragment = NativeRuleFragment::ResumeBindingCopy(context.memo, binding, context.budget,
-			                                                 context.optimizer.binder, copy, false, 64, 128);
+			fragment = NativeRuleFragment::ResumeBindingCopy(
+			    context.memo, binding, context.budget, context.optimizer.binder, copy, false, MAX_FRAGMENT_NODES, 128);
 			if (!fragment) {
 				return;
 			}
@@ -888,13 +943,10 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 			}
 			vector<reference<const MemoBinding>> pending {binding};
 			bool computed = false;
-			idx_t nodes = 0;
 			while (!pending.empty()) {
 				auto &node = pending.back().get();
 				pending.pop_back();
-				if (++nodes > 32) {
-					return false;
-				}
+				context.budget.CheckInterrupt();
 				if (!node.expression.IsValid()) {
 					continue;
 				}
@@ -909,11 +961,8 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 				     op.Cast<LogicalComparisonJoin>().join_type != JoinType::INNER)) {
 					return false;
 				}
-				if (op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
-					for (auto &expr : op.expressions) {
-						context.budget.CheckInterrupt();
-						computed |= expr->GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF;
-					}
+				if (!computed && op.type == LogicalOperatorType::LOGICAL_PROJECTION) {
+					computed = HasPlacementExpression(op, context.budget);
 				}
 				for (auto &child : node.children) {
 					pending.emplace_back(child);
@@ -923,6 +972,9 @@ void RegisterPlacementRules(NativeRuleRegistry &registry) {
 		};
 		rule.generate = [](const MemoBinding &binding, NativeRuleContext &context, NativeCandidateEmitter &emit) {
 			auto state = make_shared_ptr<PlacementGeneration>();
+			if (!state->Bind(binding, context)) {
+				return;
+			}
 			state->Run(binding, context, emit);
 			if (context.budget.IsExhausted()) {
 				emit.Suspend([state](const MemoBinding &next, NativeRuleContext &ctx, NativeCandidateEmitter &out) {
