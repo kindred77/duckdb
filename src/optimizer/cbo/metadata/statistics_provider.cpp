@@ -2443,24 +2443,61 @@ static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJo
 	return members;
 }
 
-static void RefineKeyJoin(LogicalComparisonJoin &join, const RelationStats &left, const RelationStats &right,
-                          RelationStats &result) {
+static void RefineKeyJoin(LogicalComparisonJoin &join, const NativeStatisticsView &lhs_input,
+                          const NativeStatisticsView &rhs_input, RelationStats &result) {
 	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.expressions.empty()) {
 		return;
 	}
 	auto &condition = join.conditions.front();
 	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-	    condition.GetLHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF ||
-	    condition.GetRHS().GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+	    !condition.GetLHS().GetReturnType().IsIntegral() ||
+	    condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
 		return;
 	}
-	auto &lhs = condition.GetLHS().Cast<BoundColumnRefExpression>();
-	auto &rhs = condition.GetRHS().Cast<BoundColumnRefExpression>();
-	if (lhs.Depth() || rhs.Depth() || !lhs.GetReturnType().IsIntegral() || lhs.GetReturnType() != rhs.GetReturnType()) {
+	auto &left = lhs_input.relation;
+	auto &right = rhs_input.relation;
+	optional<BaseStatistics> lhs_constant, rhs_constant;
+	auto key = [](const NativeStatisticsView &input, const Expression &expr,
+	              optional_ptr<const RelationColumnStats> &column,
+	              optional<BaseStatistics> &constant) -> optional_ptr<const BaseStatistics> {
+		if (expr.GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			constant.emplace(BaseStatistics::FromConstant(expr.Cast<BoundConstantExpression>().GetValue()));
+			return *constant;
+		}
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF) {
+			return nullptr;
+		}
+		auto &ref = expr.Cast<BoundColumnRefExpression>();
+		if (ref.Depth()) {
+			return nullptr;
+		}
+		auto index = input.relation.FindColumn(ref.Binding());
+		if (!index.IsValid()) {
+			return nullptr;
+		}
+		column = input.relation.columns[index.GetIndex()];
+		return input.columns.at(index.GetIndex()).statistics;
+	};
+	optional_ptr<const RelationColumnStats> l, r;
+	auto a = key(lhs_input, condition.GetLHS(), l, lhs_constant);
+	auto b = key(rhs_input, condition.GetRHS(), r, rhs_constant);
+	if ((a && !a->CanHaveNoNull()) || (b && !b->CanHaveNoNull())) {
+		RelationStatisticsHelper::ApplyCardinality(result, CardinalityValue(0));
 		return;
 	}
-	auto l = left.GetColumnStats(lhs.Binding());
-	auto r = right.GetColumnStats(rhs.Binding());
+	if (a && b) {
+		// The inequality check recognizes both disjoint ranges and equal non-null constants.
+		auto comparison = StatisticsPropagator::PropagateComparison(*a, *b, ExpressionType::COMPARE_NOTEQUAL);
+		if (comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+			RelationStatisticsHelper::ApplyCardinality(result, left.cardinality * right.cardinality);
+			return;
+		}
+		if (comparison == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
+		    comparison == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
+			RelationStatisticsHelper::ApplyCardinality(result, CardinalityValue(0));
+			return;
+		}
+	}
 	if (!l || !r) {
 		return;
 	}
@@ -2913,7 +2950,7 @@ NativeStatisticsProvider::DeriveExpression(GroupExpressionId expression, idx_t d
 	}
 	if (relation && shape.type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN && children.size() == 2 &&
 	    !bound_outer && scoped_join.expressions.empty()) {
-		RefineKeyJoin(node->Cast<LogicalComparisonJoin>(), children[0].relation, children[1].relation, *relation);
+		RefineKeyJoin(node->Cast<LogicalComparisonJoin>(), children[0], children[1], *relation);
 	}
 	if (relation && shape.type == LogicalOperatorType::LOGICAL_FILTER && !bound_outer && !partition) {
 		RefineCrossProductEquality(memo, groups[0], shape, children[0].relation, *relation, budget);

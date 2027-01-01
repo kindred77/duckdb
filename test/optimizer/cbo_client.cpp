@@ -13,6 +13,7 @@
 #include "duckdb/planner/expression/bound_columnref_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
+#include "duckdb/optimizer/cbo/metadata/statistics_provider.hpp"
 #include "duckdb/optimizer/cbo/operators/native_implementation.hpp"
 #include "duckdb/planner/operator/logical_materialized_cte.hpp"
 #include "catch.hpp"
@@ -2789,6 +2790,41 @@ TEST_CASE("CBO estimates grouped extrema against the source key domain", "[cbo][
 		CHECK(estimate("max(id)") == rows);
 		CHECK(estimate("min(bucket)") > rows);
 		CHECK(estimate("sum(id)") == 10000);
+	});
+}
+
+TEST_CASE("CBO estimates equality joins from proven key ranges", "[cbo][cbo_filter_stage][cbo_join_key_ranges]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE zeros AS SELECT 0::BIGINT k FROM range(11)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ones AS SELECT 1::BIGINT k FROM range(13)"));
+	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed AS SELECT CASE WHEN i%2=0 THEN 0::BIGINT END k FROM range(13) t(i)"));
+	con.context->RunFunctionInTransaction([&]() {
+		auto estimate = [&](const string &left, const string &right) {
+			Parser parser(*con.context);
+			parser.ParseQuery("SELECT * FROM " + left + " l JOIN " + right + " r ON l.k=r.k");
+			Planner planner(*con.context);
+			planner.CreatePlan(std::move(parser.statements[0]));
+			CostBasedOptimizerOptions options;
+			options.optional_work_limit = 0;
+			CostBasedOptimizer optimizer(*planner.binder, *con.context, options);
+			optional_idx rows;
+			optimizer.OptimizePhysicalSelectionForTesting(
+			    std::move(planner.plan), [&](const Memo &, const SearchEngine &, const CostContext &best) {
+				    rows = best.statistics->estimated_rows;
+			    });
+			return rows.GetIndex();
+		};
+		const string constant = "(SELECT 0::BIGINT k FROM range(7))";
+		CHECK(estimate(constant, constant) == 49);
+		CHECK(estimate("zeros", constant) == 77);
+		CHECK(estimate(constant, "zeros") == 77);
+		CHECK(estimate("zeros", "ones") == 0);
+		CHECK(estimate("mixed", "ones") == 0);
+		CHECK(estimate("zeros", "(SELECT NULL::BIGINT k FROM range(7))") == 0);
+		auto nullable = estimate("zeros", "mixed");
+		CHECK(nullable > 0);
+		CHECK(nullable < 143);
 	});
 }
 
