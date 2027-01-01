@@ -80,6 +80,64 @@ bool ReserveInputPass(SearchBudget &budget, idx_t nodes) {
 	return true;
 }
 
+// An independent safe comparison can restrict the pairs before evaluating a throwing key.
+JoinSide ThrowingKeySide(const LogicalComparisonJoin &join, SearchBudget &budget) {
+	if (join.join_type != JoinType::INNER || join.children.size() != 2) {
+		return JoinSide::NONE;
+	}
+	JoinSide side = JoinSide::NONE;
+	for (auto &key : join.conditions) {
+		budget.CheckInterrupt();
+		if (!key.IsComparison()) {
+			return JoinSide::NONE;
+		}
+		const bool left = key.GetLHS().CanThrow();
+		const bool right = key.GetRHS().CanThrow();
+		if (left == right) {
+			return JoinSide::NONE;
+		}
+		side = JoinSide::CombineJoinSide(side, left ? JoinSide::LEFT : JoinSide::RIGHT);
+		if (side == JoinSide::BOTH) {
+			return JoinSide::NONE;
+		}
+	}
+	return side;
+}
+
+void ProtectJoinKeys(unique_ptr<LogicalOperator> &filter, SearchBudget &budget) {
+	if (filter->type != LogicalOperatorType::LOGICAL_FILTER || filter->children.size() != 1 ||
+	    filter->HasProjectionMap() || filter->expressions.empty()) {
+		return;
+	}
+	auto &child = filter->children.front();
+	if (child->type != LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
+		return;
+	}
+	auto &join = child->Cast<LogicalComparisonJoin>();
+	auto side = ThrowingKeySide(join, budget);
+	if (side == JoinSide::NONE || join.HasVolatileExpressions() || join.HasSideEffects()) {
+		return;
+	}
+	unordered_set<TableIndex> left, right;
+	LogicalJoin::GetTableReferences(*join.children[0], left);
+	LogicalJoin::GetTableReferences(*join.children[1], right);
+	for (auto &expr : filter->expressions) {
+		budget.CheckInterrupt();
+		if (ExpressionBarrier::Contains(*expr) || ExpressionBarrier::Required(*expr) ||
+		    JoinSide::GetJoinSide(*expr, left, right) != side) {
+			return;
+		}
+	}
+	// Keep the whole guard on the input whose keys would otherwise read rejected rows.
+	auto &input = join.children[side == JoinSide::LEFT ? 0 : 1];
+	auto next = std::move(child);
+	child = std::move(input);
+	filter->ResolveOperatorTypesFromChildren();
+	filter->has_estimated_cardinality = false;
+	input = std::move(filter);
+	filter = std::move(next);
+}
+
 // A proven non-throwing equality key can let an inner join absorb its residual filter.
 bool HasCheckedJoinKey(const LogicalComparisonJoin &join, SearchBudget &budget) {
 	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.conditions.front().IsComparison() ||
@@ -565,6 +623,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 	bool has_anti_join = false;
 	bool has_single_join = false;
 	bool has_single_filter = false;
+	bool guarded_keys = false;
 	bool checked_join_filter = false;
 	bool has_compound_filter = false;
 	bool has_group_only = false;
@@ -621,6 +680,7 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		if (auto input = InputBelowFilter(op, budget, &has_guarded_expression)) {
 			if (input->type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN) {
 				auto &join = input->Cast<LogicalComparisonJoin>();
+				guarded_keys |= ThrowingKeySide(join, budget) != JoinSide::NONE;
 				checked_join_filter |= HasCheckedJoinKey(join, budget);
 				has_single_filter |= join.join_type == JoinType::SINGLE;
 			}
@@ -1072,6 +1132,19 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 		}
 		if (eliminate_window || fuse_window) {
 			window_stats = propagator.GetStatisticsMap();
+		}
+	}
+	// Statistics can prove a checked key safe. Recheck before moving its filter.
+	if (guarded_keys && read_only_ctes && !optimizer.OptimizerDisabled(OptimizerType::FILTER_PUSHDOWN)) {
+		vector<reference<unique_ptr<LogicalOperator>>> inputs {plan};
+		while (!inputs.empty()) {
+			budget.RecordMandatoryWork();
+			auto &input = inputs.back().get();
+			inputs.pop_back();
+			ProtectJoinKeys(input, budget);
+			for (auto &child : input->children) {
+				inputs.push_back(child);
+			}
 		}
 	}
 	// Sharing equal states after folding can change how order-dependent aggregates combine inputs.

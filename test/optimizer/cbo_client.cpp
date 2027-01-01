@@ -393,6 +393,50 @@ TEST_CASE("CBO executes the prepared grouping key expressions", "[cbo][cbo_clien
 	}
 }
 
+TEST_CASE("CBO filters join inputs before evaluating throwing keys", "[cbo][cbo_client][cbo_join_key_errors]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE bad AS SELECT if(i=1,'bad',i::VARCHAR) v FROM range(3)t(i);"
+	                          "CREATE TABLE num AS SELECT if(i=1,127,i)::TINYINT v FROM range(3)t(i);"
+	                          "CREATE TABLE digits AS SELECT i FROM range(10)t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	for (auto &mode :
+	     vector<pair<string, PlanningPath>> {{"SET debug_enable_cbo=false", PlanningPath::NATIVE},
+	                                         {"SET debug_enable_cbo=true; SET debug_cbo_budget=0", PlanningPath::CBO},
+	                                         {"SET debug_cbo_budget=4096", PlanningPath::CBO},
+	                                         {"RESET debug_cbo_budget", PlanningPath::CBO}}) {
+		CAPTURE(mode.first);
+		REQUIRE_NO_FAIL(con.Query(mode.first));
+		auto check = [&](const string &sql, ExceptionType error) {
+			CAPTURE(sql);
+			auto result = con.Query(sql);
+			CHECK(observed->path == mode.second);
+			if (error == ExceptionType::INVALID) {
+				CHECK_FALSE(result->HasError());
+				if (!result->HasError()) {
+					CHECK(result->Collection().GetValue(0, 0) == Value::BIGINT(2));
+				}
+			} else {
+				CHECK(result->HasError());
+				if (result->HasError()) {
+					CHECK(result->GetErrorType() == error);
+				}
+			}
+		};
+		const string cast = "SELECT count(*) FROM bad JOIN digits ON v::BIGINT=i";
+		const string add = "SELECT count(*) FROM num JOIN digits ON (v+1::TINYINT)::BIGINT=i";
+		check(cast, ExceptionType::CONVERSION);
+		check(add, ExceptionType::OUT_OF_RANGE);
+		check(cast + " WHERE v<>'bad'", ExceptionType::INVALID);
+		check(cast + " AND v::INTEGER=i WHERE v<>'bad'", ExceptionType::INVALID);
+		check("SELECT count(*) FROM digits JOIN bad ON i=v::BIGINT WHERE v<>'bad'", ExceptionType::INVALID);
+		check(add + " WHERE v<127", ExceptionType::INVALID);
+		REQUIRE_NO_FAIL(con.Query("SET disabled_optimizers='filter_pushdown,join_order'"));
+		check(cast + " WHERE v<>'bad'", ExceptionType::CONVERSION);
+		REQUIRE_NO_FAIL(con.Query("RESET disabled_optimizers"));
+	}
+}
+
 TEST_CASE("CBO preserves evaluation of discarded grouping keys", "[cbo][cbo_client][cbo_group_key_errors]") {
 	DuckDB db(nullptr);
 	Connection con(db);
