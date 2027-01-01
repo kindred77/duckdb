@@ -2443,14 +2443,57 @@ static column_binding_map_t<idx_t> DeriveInnerJoinEqualities(LogicalComparisonJo
 	return members;
 }
 
+// A join retains only TRUE. NULL and FALSE both reject a pair.
+static optional<bool> UniformJoinMatch(ExpressionType type, optional_ptr<const BaseStatistics> left,
+                                       optional_ptr<const BaseStatistics> right) {
+	using Propagator = StatisticsPropagator;
+	if (type == ExpressionType::COMPARE_DISTINCT_FROM || type == ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
+		if (Propagator::HasNoValidValue(left) && Propagator::HasNoValidValue(right)) {
+			return type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+		}
+		// Distinctness complements null-safe equality, even when just one side is nullable.
+		auto equality = Propagator::SimplifyDistinctComparison(ExpressionType::COMPARE_NOT_DISTINCT_FROM, left, right,
+		                                                       Propagator::ComparisonContext::JOIN);
+		if (equality != ExpressionType::COMPARE_EQUAL) {
+			return nullopt;
+		}
+		auto match = UniformJoinMatch(equality, left, right);
+		if (match && type == ExpressionType::COMPARE_DISTINCT_FROM) {
+			return !*match;
+		}
+		return match;
+	}
+	if ((left && !left->CanHaveNoNull()) || (right && !right->CanHaveNoNull())) {
+		return false;
+	}
+	if (!left || !right) {
+		return nullopt;
+	}
+	// Inequality recognizes equal constants as well as disjoint ranges.
+	const bool equality = type == ExpressionType::COMPARE_EQUAL;
+	auto comparison =
+	    Propagator::PropagateComparison(*left, *right, equality ? ExpressionType::COMPARE_NOTEQUAL : type);
+	if (comparison == FilterPropagateResult::FILTER_ALWAYS_TRUE) {
+		return !equality;
+	}
+	if (comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
+		return equality;
+	}
+	const auto no_match =
+	    equality ? FilterPropagateResult::FILTER_TRUE_OR_NULL : FilterPropagateResult::FILTER_FALSE_OR_NULL;
+	if (comparison == no_match) {
+		return false;
+	}
+	return nullopt;
+}
+
 static void RefineKeyJoin(LogicalComparisonJoin &join, const NativeStatisticsView &lhs_input,
                           const NativeStatisticsView &rhs_input, RelationStats &result) {
 	if (join.join_type != JoinType::INNER || join.conditions.size() != 1 || !join.expressions.empty()) {
 		return;
 	}
 	auto &condition = join.conditions.front();
-	if (!condition.IsComparison() || condition.GetComparisonType() != ExpressionType::COMPARE_EQUAL ||
-	    !condition.GetLHS().GetReturnType().IsIntegral() ||
+	if (!condition.IsComparison() || !condition.GetLHS().GetReturnType().IsIntegral() ||
 	    condition.GetLHS().GetReturnType() != condition.GetRHS().GetReturnType()) {
 		return;
 	}
@@ -2481,24 +2524,14 @@ static void RefineKeyJoin(LogicalComparisonJoin &join, const NativeStatisticsVie
 	optional_ptr<const RelationColumnStats> l, r;
 	auto a = key(lhs_input, condition.GetLHS(), l, lhs_constant);
 	auto b = key(rhs_input, condition.GetRHS(), r, rhs_constant);
-	if ((a && !a->CanHaveNoNull()) || (b && !b->CanHaveNoNull())) {
-		RelationStatisticsHelper::ApplyCardinality(result, CardinalityValue(0));
+	const auto type = condition.GetComparisonType();
+	auto match = UniformJoinMatch(type, a, b);
+	if (match) {
+		RelationStatisticsHelper::ApplyCardinality(result,
+		                                           *match ? left.cardinality * right.cardinality : CardinalityValue(0));
 		return;
 	}
-	if (a && b) {
-		// The inequality check recognizes both disjoint ranges and equal non-null constants.
-		auto comparison = StatisticsPropagator::PropagateComparison(*a, *b, ExpressionType::COMPARE_NOTEQUAL);
-		if (comparison == FilterPropagateResult::FILTER_ALWAYS_FALSE) {
-			RelationStatisticsHelper::ApplyCardinality(result, left.cardinality * right.cardinality);
-			return;
-		}
-		if (comparison == FilterPropagateResult::FILTER_ALWAYS_TRUE ||
-		    comparison == FilterPropagateResult::FILTER_TRUE_OR_NULL) {
-			RelationStatisticsHelper::ApplyCardinality(result, CardinalityValue(0));
-			return;
-		}
-	}
-	if (!l || !r) {
+	if (type != ExpressionType::COMPARE_EQUAL || !l || !r) {
 		return;
 	}
 	const bool left_smaller = left.cardinality < right.cardinality;

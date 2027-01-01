@@ -2793,16 +2793,16 @@ TEST_CASE("CBO estimates grouped extrema against the source key domain", "[cbo][
 	});
 }
 
-TEST_CASE("CBO estimates equality joins from proven key ranges", "[cbo][cbo_filter_stage][cbo_join_key_ranges]") {
+TEST_CASE("CBO estimates comparison joins from proven key ranges", "[cbo][cbo_filter_stage][cbo_join_key_ranges]") {
 	DuckDB db(nullptr);
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE zeros AS SELECT 0::BIGINT k FROM range(11)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE ones AS SELECT 1::BIGINT k FROM range(13)"));
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE mixed AS SELECT CASE WHEN i%2=0 THEN 0::BIGINT END k FROM range(13) t(i)"));
 	con.context->RunFunctionInTransaction([&]() {
-		auto estimate = [&](const string &left, const string &right) {
+		auto estimate = [&](const string &left, const string &right, const string &op = "=") {
 			Parser parser(*con.context);
-			parser.ParseQuery("SELECT * FROM " + left + " l JOIN " + right + " r ON l.k=r.k");
+			parser.ParseQuery("SELECT * FROM " + left + " l JOIN " + right + " r ON l.k " + op + " r.k");
 			Planner planner(*con.context);
 			planner.CreatePlan(std::move(parser.statements[0]));
 			CostBasedOptimizerOptions options;
@@ -2821,7 +2821,19 @@ TEST_CASE("CBO estimates equality joins from proven key ranges", "[cbo][cbo_filt
 		CHECK(estimate(constant, "zeros") == 77);
 		CHECK(estimate("zeros", "ones") == 0);
 		CHECK(estimate("mixed", "ones") == 0);
-		CHECK(estimate("zeros", "(SELECT NULL::BIGINT k FROM range(7))") == 0);
+		const string nulls = "(SELECT NULL::BIGINT k FROM range(7))";
+		CHECK(estimate("zeros", nulls) == 0);
+		CHECK(estimate("zeros", "ones", "<") == 143);
+		CHECK(estimate("ones", "zeros", "<=") == 0);
+		CHECK(estimate("mixed", "ones", ">=") == 0);
+		CHECK(estimate("zeros", "zeros", "<>") == 0);
+		CHECK(estimate("zeros", "zeros", "IS NOT DISTINCT FROM") == 121);
+		CHECK(estimate(nulls, nulls, "IS NOT DISTINCT FROM") == 49);
+		CHECK(estimate(nulls, nulls, "IS DISTINCT FROM") == 0);
+		CHECK(estimate(nulls, "ones", "IS DISTINCT FROM") == 91);
+		CHECK(estimate("mixed", "ones", "IS DISTINCT FROM") == 169);
+		CHECK(estimate("mixed", "ones", "<>") < 169);
+		CHECK(estimate("mixed", "mixed", "IS NOT DISTINCT FROM") < 169);
 		auto nullable = estimate("zeros", "mixed");
 		CHECK(nullable > 0);
 		CHECK(nullable < 143);
