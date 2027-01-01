@@ -214,6 +214,84 @@ def float_joins(args, root, composite=False):
             yield f"Q{index}", total + suffix + ";", repeat
             index += 1
 
+    # A short batch for a different group can suppress clustering of the next 128 rows.
+    yield "Q99501", (
+        "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
+    ), ("AB",)
+    for index, prefix in ((99502, 123), (99504, 128)):
+        grouped = f"FROM keys7 JOIN batch_groups USING (k) WHERE i<{prefix} OR i>=2048 GROUP BY g"
+        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
+        yield f"Q{index + 1}", (
+            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY g;"
+        ), repeat
+
+    # A unique filtering input can preserve every group's row order but change aggregate batch boundaries.
+    fact, dimension, selector = ranges(2047, 31, 1)
+    by_group = f"{dimension} d USING (a)"
+    by_key = f"{selector} e USING (b)"
+    for index, first, second in ((99506, by_key, by_group), (99508, by_group, by_key)):
+        grouped = f"FROM {fact} f JOIN {first} JOIN {second} GROUP BY g"
+        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
+        yield f"Q{index + 1}", (
+            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=15.8::DOUBLE ORDER BY g;"
+        ), repeat
+
+    # Each sum can match partial aggregation in three of the six direct input orders.
+    # The two sets of orders are disjoint, so changing join orientation cannot satisfy both.
+    # Both key expressions produce [0, 0]. A redundant filter on either input also preserves
+    # every joined row, but can change partial aggregation and the order of the direct join.
+    for index, key, left, right in (
+        (99601, "i%1", "", ""),
+        (99605, "i//2", "", ""),
+        (99608, "i%1", " WHERE i>=0", ""),
+        (99614, "i%1", "", " WHERE i>=0"),
+    ):
+        paired = (
+            f"FROM (SELECT {key} a, i%1 g FROM range(2) t(i){left}) d "
+            f"JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i){right}) f USING (a) GROUP BY g"
+        )
+        yield f"Q{index}", f"SELECT g, count(*), sum(v), sum(w) {paired} ORDER BY g;", repeat
+        if left or right:
+            predicates = ("sum(v)>0.6::DOUBLE", "sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE", "sum(w)<=3.8::DOUBLE")
+        else:
+            predicates = ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE")
+        for offset, predicate in enumerate(predicates, 1):
+            yield f"Q{index + offset}", f"SELECT g, count(*) {paired} HAVING {predicate} ORDER BY g;", repeat
+        if index != 99605:
+            yield f"Q{index + len(predicates) + 1}", (
+                f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;"
+            ), repeat
+
+    # Exported states keep CASE inputs. Folding the original FILTER and folding its conjunction can differ.
+    yield "Q99701", (
+        "CREATE TABLE filter_levels AS SELECT i,(i%2)::INTEGER j,0::INTEGER h,0::INTEGER g FROM range(128) t(i);"
+    ), ("AB",)
+    partial = "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j=0)"
+    shared = "count(CASE WHEN i>=0 THEN 1 END) FILTER (WHERE j>=0 AND j<2)"
+    for index, key, states in (
+        (99702, "j>=0", "count(*) FILTER (WHERE j>=0 AND j<2)"),
+        (99706, "j>=0", "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0)"),
+        (99710, "i>=0", f"count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0),{partial}"),
+        (99714, "i>=0", f"{partial},{shared}"),
+        (99718, "i>=0", f"{shared},{partial}"),
+        # Identical filtered counts after normalization can have different update orders before it.
+        (99722, "j>=0", "count(CASE WHEN j<2 THEN j END) FILTER (WHERE j>=0)"),
+        (99726, "j>=0", "count(j) FILTER (WHERE j>=0 AND j<2)"),
+        (99730, "i>=0", "count(CASE WHEN j=1 THEN j END) FILTER (WHERE j>=0)"),
+        (99734, "i>=0", "count(j) FILTER (WHERE j>=0 AND j=1)"),
+    ):
+        source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
+        for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
+            yield f"Q{index + offset}", (
+                f"SELECT grouping(g,h) k,sum(0.1::DOUBLE) s,{states} {source}{having} ORDER BY k;"
+            ), repeat
+        yield f"Q{index + 3}", f"SELECT grouping(g,h) k,sum(0.125::DOUBLE),{states} {source} ORDER BY k;", repeat
+
+    yield from outer_combine_boundaries()
+
+
+def grouping_set_queries():
+    repeat = ("AABB", "BBAA")
     # Repeated empty sets expose each copy of the total computed from three partial states.
     yield "Q99301", (
         "CREATE TABLE levels AS SELECT (i%3)::INTEGER h, 0.1::DOUBLE v, 0.125::DOUBLE x FROM range(128) t(i);"
@@ -337,81 +415,6 @@ def float_joins(args, root, composite=False):
         )
         yield f"Q{index}", f"SELECT c {source};", repeat
         yield f"Q{index + 1}", f"SELECT h {source} AND signbit(c);", repeat
-
-    # A short batch for a different group can suppress clustering of the next 128 rows.
-    yield "Q99501", (
-        "CREATE TABLE batch_groups AS SELECT i, i%7 k, (i//2048)::INTEGER g, 0.1::DOUBLE v FROM range(2176) t(i);"
-    ), ("AB",)
-    for index, prefix in ((99502, 123), (99504, 128)):
-        grouped = f"FROM keys7 JOIN batch_groups USING (k) WHERE i<{prefix} OR i>=2048 GROUP BY g"
-        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
-        yield f"Q{index + 1}", (
-            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=12.8::DOUBLE ORDER BY g;"
-        ), repeat
-
-    # A unique filtering input can preserve every group's row order but change aggregate batch boundaries.
-    fact, dimension, selector = ranges(2047, 31, 1)
-    by_group = f"{dimension} d USING (a)"
-    by_key = f"{selector} e USING (b)"
-    for index, first, second in ((99506, by_key, by_group), (99508, by_group, by_key)):
-        grouped = f"FROM {fact} f JOIN {first} JOIN {second} GROUP BY g"
-        yield f"Q{index}", f"SELECT g, sum(0.1::DOUBLE), sum(v), count(*) {grouped} ORDER BY g;", repeat
-        yield f"Q{index + 1}", (
-            f"SELECT g, count(*) {grouped} HAVING sum(0.1::DOUBLE)>=15.8::DOUBLE ORDER BY g;"
-        ), repeat
-
-    # Each sum can match partial aggregation in three of the six direct input orders.
-    # The two sets of orders are disjoint, so changing join orientation cannot satisfy both.
-    # Both key expressions produce [0, 0]. A redundant filter on either input also preserves
-    # every joined row, but can change partial aggregation and the order of the direct join.
-    for index, key, left, right in (
-        (99601, "i%1", "", ""),
-        (99605, "i//2", "", ""),
-        (99608, "i%1", " WHERE i>=0", ""),
-        (99614, "i%1", "", " WHERE i>=0"),
-    ):
-        paired = (
-            f"FROM (SELECT {key} a, i%1 g FROM range(2) t(i){left}) d "
-            f"JOIN (SELECT i%1 a, (i+1)/10.0 v, (17*i+1)/10.0 w FROM range(2) t(i){right}) f USING (a) GROUP BY g"
-        )
-        yield f"Q{index}", f"SELECT g, count(*), sum(v), sum(w) {paired} ORDER BY g;", repeat
-        if left or right:
-            predicates = ("sum(v)>0.6::DOUBLE", "sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE", "sum(w)<=3.8::DOUBLE")
-        else:
-            predicates = ("sum(v)>0.6::DOUBLE AND sum(w)>3.8::DOUBLE", "sum(v)<=0.6::DOUBLE OR sum(w)<=3.8::DOUBLE")
-        for offset, predicate in enumerate(predicates, 1):
-            yield f"Q{index + offset}", f"SELECT g, count(*) {paired} HAVING {predicate} ORDER BY g;", repeat
-        if index != 99605:
-            yield f"Q{index + len(predicates) + 1}", (
-                f"SELECT g, count(*), sum(v::DECIMAL(3,1)), sum(w::DECIMAL(3,1)) {paired} ORDER BY g;"
-            ), repeat
-
-    # Exported states keep CASE inputs. Folding the original FILTER and folding its conjunction can differ.
-    yield "Q99701", (
-        "CREATE TABLE filter_levels AS SELECT i,(i%2)::INTEGER j,0::INTEGER h,0::INTEGER g FROM range(128) t(i);"
-    ), ("AB",)
-    partial = "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j=0)"
-    shared = "count(CASE WHEN i>=0 THEN 1 END) FILTER (WHERE j>=0 AND j<2)"
-    for index, key, states in (
-        (99702, "j>=0", "count(*) FILTER (WHERE j>=0 AND j<2)"),
-        (99706, "j>=0", "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0)"),
-        (99710, "i>=0", f"count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0),{partial}"),
-        (99714, "i>=0", f"{partial},{shared}"),
-        (99718, "i>=0", f"{shared},{partial}"),
-        # Identical filtered counts after normalization can have different update orders before it.
-        (99722, "j>=0", "count(CASE WHEN j<2 THEN j END) FILTER (WHERE j>=0)"),
-        (99726, "j>=0", "count(j) FILTER (WHERE j>=0 AND j<2)"),
-        (99730, "i>=0", "count(CASE WHEN j=1 THEN j END) FILTER (WHERE j>=0)"),
-        (99734, "i>=0", "count(j) FILTER (WHERE j>=0 AND j=1)"),
-    ):
-        source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
-        for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
-            yield f"Q{index + offset}", (
-                f"SELECT grouping(g,h) k,sum(0.1::DOUBLE) s,{states} {source}{having} ORDER BY k;"
-            ), repeat
-        yield f"Q{index + 3}", f"SELECT grouping(g,h) k,sum(0.125::DOUBLE),{states} {source} ORDER BY k;", repeat
-
-    yield from outer_combine_boundaries()
 
 
 def shared_order_inputs():
@@ -605,6 +608,7 @@ def main():
             failures = []
             for queries_to_check, modes in (
                 (float_joins(args, root), (("observe", None), ("observe-seed", None))),
+                (grouping_set_queries(), (("observe", None), ("observe-seed", None))),
                 (shared_order_inputs(), (("observe", None), ("observe-seed", None))),
                 (float_joins(args, root, composite=True), (("observe", 37500),)),
                 (unmatched_float_joins(), (("observe", 512),)),
