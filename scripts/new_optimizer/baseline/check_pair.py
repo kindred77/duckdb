@@ -268,10 +268,12 @@ def float_joins(args, root, composite=False):
     ), ("AB",)
     partial = "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j=0)"
     shared = "count(CASE WHEN i>=0 THEN 1 END) FILTER (WHERE j>=0 AND j<2)"
+    plain = "count(*) FILTER (WHERE j>=0 AND j<2)"
+    conditional = "count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0)"
     for index, key, states in (
-        (99702, "j>=0", "count(*) FILTER (WHERE j>=0 AND j<2)"),
+        (99702, "j>=0", plain),
         (99706, "j>=0", "count(CASE WHEN j<2 THEN 1 END) FILTER (WHERE j>=0)"),
-        (99710, "i>=0", f"count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0),{partial}"),
+        (99710, "i>=0", f"{conditional},{partial}"),
         (99714, "i>=0", f"{partial},{shared}"),
         (99718, "i>=0", f"{shared},{partial}"),
         # Identical filtered counts after normalization can have different update orders before it.
@@ -279,6 +281,11 @@ def float_joins(args, root, composite=False):
         (99726, "j>=0", "count(j) FILTER (WHERE j>=0 AND j<2)"),
         (99730, "i>=0", "count(CASE WHEN j=1 THEN j END) FILTER (WHERE j>=0)"),
         (99734, "i>=0", "count(j) FILTER (WHERE j>=0 AND j=1)"),
+        # Statistics can merge the first pair of counts. In the second pair only the CASE filters out rows.
+        (99754, "j>=0", f"{shared},{plain}"),
+        (99758, "j>=0", f"{plain},{shared}"),
+        (99762, "j>=0", f"{conditional},{shared}"),
+        (99766, "j>=0", f"{shared},{conditional}"),
     ):
         source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
         for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
