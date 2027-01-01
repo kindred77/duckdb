@@ -416,7 +416,9 @@ TEST_CASE("Runtime filter sizing caps cardinality estimates before multiplicatio
 	REQUIRE_NO_FAIL(test.con.Query("SET memory_limit='64MB'"));
 	auto &context = *test.con.context;
 	auto estimate = GENERATE(idx_t(1), idx_t(1) << 60, idx_t(1) << 62);
-	CAPTURE(estimate);
+	enum class Target : uint8_t { EQUALITY, RANGE_ONLY, STORAGE_ONLY, BOTH };
+	const auto target = GENERATE(Target::EQUALITY, Target::RANGE_ONLY, Target::STORAGE_ONLY, Target::BOTH);
+	CAPTURE(estimate, target);
 	vector<LogicalType> types {LogicalType::BIGINT};
 	auto &probe = test.plan.Make<PhysicalDummyScan>(types, estimate);
 	auto &build = test.plan.Make<PhysicalDummyScan>(types, estimate);
@@ -425,15 +427,36 @@ TEST_CASE("Runtime filter sizing caps cardinality estimates before multiplicatio
 	vector<JoinCondition> conditions;
 	conditions.emplace_back(make_uniq<BoundReferenceExpression>(types[0], 0),
 	                        make_uniq<BoundReferenceExpression>(types[0], 0), ExpressionType::COMPARE_EQUAL);
+	if (target == Target::RANGE_ONLY || target == Target::BOTH) {
+		conditions.emplace_back(make_uniq<BoundReferenceExpression>(types[0], 0),
+		                        make_uniq<BoundReferenceExpression>(types[0], 0), ExpressionType::COMPARE_LESSTHAN);
+	}
 	auto &join = test.plan.Make<PhysicalHashJoin>(logical, probe, build, std::move(conditions), JoinType::SEMI, 1)
 	                 .Cast<PhysicalHashJoin>();
 	join.filter_pushdown = make_uniq<JoinFilterPushdownInfo>();
 	join.filter_pushdown->build_side_has_filter = true;
 	join.filter_pushdown->probe_info.emplace_back();
+	auto add_target = [&](idx_t key) {
+		JoinFilterPushdownColumn column;
+		column.join_filter_idx = join.filter_pushdown->join_condition.size();
+		column.probe_column_index = ColumnBinding(TableIndex(0), ProjectionIndex(0));
+		column.storage_type = types[0];
+		if (target == Target::STORAGE_ONLY) {
+			column.mode = JoinFilterPushdownMode::STORAGE_ONLY;
+		}
+		join.filter_pushdown->join_condition.push_back(key);
+		join.filter_pushdown->probe_info.front().columns.push_back(std::move(column));
+	};
+	if (target == Target::RANGE_ONLY || target == Target::BOTH) {
+		add_target(1);
+	}
+	if (target != Target::RANGE_ONLY) {
+		add_target(0);
+	}
 	auto ht = join.InitializeHashTable(context, 0);
 	JoinFilterPushdownInfo::InitializeBloomFilters(context, join, *ht);
 	auto bloom = ht->GetBloomFilter(0);
-	if (estimate == 1) {
+	if (estimate == 1 || target == Target::RANGE_ONLY || target == Target::STORAGE_ONLY) {
 		CHECK_FALSE(bloom);
 	} else {
 		REQUIRE(bloom);

@@ -97,17 +97,9 @@ static bool IsEqualityComparison(ExpressionType cmp) {
 //! Sink. An in-memory join builds its filters during finalize instead, where the actual build count and the
 //! competing filter choices are known. The estimate-based checks mirror CanUseBloomFilter, which decides
 //! publication once the actual build count is known.
-static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op) {
+static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalComparisonJoin &op,
+                                         const JoinHashTable &ht) {
 	if (!op.filter_pushdown || op.filter_pushdown->probe_info.empty()) {
-		return false;
-	}
-	idx_t equality_count = 0;
-	for (auto &cond : op.conditions) {
-		if (IsEqualityComparison(cond.GetComparisonType())) {
-			equality_count++;
-		}
-	}
-	if (equality_count == 0) {
 		return false;
 	}
 	const auto build_estimate = static_cast<double>(op.children[1].get().estimated_cardinality);
@@ -115,7 +107,8 @@ static bool ShouldBuildBloomFilterInSink(ClientContext &context, const PhysicalC
 	if (build_estimate > JoinFilterPushdownConfig::BUILD_TO_PROBE_RATIO_THRESHOLD * probe_estimate) {
 		return false;
 	}
-	if (equality_count > 1 && build_estimate > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_estimate) {
+	if (!ht.HasSingleEqualityKey() &&
+	    build_estimate > JoinFilterPushdownConfig::MULTI_KEY_RATIO_THRESHOLD * probe_estimate) {
 		return false;
 	}
 	if (!op.filter_pushdown->build_side_has_filter &&
@@ -157,7 +150,7 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 	if (recycled_filter && recycled_filter->IsPublished()) {
 		recycled_filter.reset();
 	}
-	if (!ShouldBuildBloomFilterInSink(context, op)) {
+	if (!ShouldBuildBloomFilterInSink(context, op, ht)) {
 		ht.SetBloomFilters({});
 		// an in-memory join builds its filter during finalize, which can still reuse the allocation;
 		// an iteration without a filter must not clear a slot that finalize has not consumed yet
@@ -167,27 +160,29 @@ void JoinFilterPushdownInfo::InitializeBloomFilters(ClientContext &context, cons
 		return;
 	}
 	const auto build_estimate = MaxValue<idx_t>(op.children[1].get().estimated_cardinality, 1);
-	if (!ht.HasSingleEqualityKey()) {
-		// the hash table hashes all keys together, so each pushed key column gets a filter of its own
-		vector<idx_t> key_idxs;
-		for (auto &info : op.filter_pushdown->probe_info) {
-			for (auto &column : info.columns) {
-				const auto key_idx = op.filter_pushdown->join_condition[column.join_filter_idx];
-				if (IsEqualityComparison(op.conditions[key_idx].GetComparisonType()) &&
-				    column.mode == JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION &&
-				    std::find(key_idxs.begin(), key_idxs.end(), key_idx) == key_idxs.end()) {
-					key_idxs.push_back(key_idx);
+	// Only reconstructible equality targets can publish a Bloom filter.
+	vector<idx_t> key_idxs;
+	for (auto &info : op.filter_pushdown->probe_info) {
+		for (auto &column : info.columns) {
+			const auto key_idx = op.filter_pushdown->join_condition[column.join_filter_idx];
+			if (column.mode != JoinFilterPushdownMode::RECONSTRUCT_EXPRESSION ||
+			    !IsEqualityComparison(op.conditions[key_idx].GetComparisonType())) {
+				continue;
+			}
+			if (ht.HasSingleEqualityKey()) {
+				if (!recycled_filter) {
+					recycled_filter = make_shared_ptr<BloomFilter>();
 				}
+				recycled_filter->Initialize(context, build_estimate);
+				ht.SetBloomFilter(key_idx, std::move(recycled_filter));
+				return;
+			}
+			if (std::find(key_idxs.begin(), key_idxs.end(), key_idx) == key_idxs.end()) {
+				key_idxs.push_back(key_idx);
 			}
 		}
-		ht.InitializeBloomFilters(key_idxs, build_estimate, GetMemoryBudget(context));
-		return;
 	}
-	if (!recycled_filter) {
-		recycled_filter = make_shared_ptr<BloomFilter>();
-	}
-	recycled_filter->Initialize(context, build_estimate);
-	ht.SetBloomFilter(0, std::move(recycled_filter));
+	ht.InitializeBloomFilters(key_idxs, build_estimate, GetMemoryBudget(context));
 }
 
 void JoinFilterPushdownInfo::Sink(DataChunk &chunk, JoinFilterLocalState &lstate) const {
