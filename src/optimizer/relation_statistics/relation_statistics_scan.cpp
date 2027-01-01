@@ -518,11 +518,25 @@ struct ParameterFilterContext {
 	column_binding_map_t<idx_t> positions;
 };
 
+static FilterEstimate EstimateNullComparison(CardinalityValue cardinality, ExpressionType type,
+                                             optional_ptr<const BaseStatistics> stats) {
+	if (type != ExpressionType::COMPARE_NOT_DISTINCT_FROM && type != ExpressionType::COMPARE_DISTINCT_FROM) {
+		return {0, true, true};
+	}
+	const bool equal = type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+	if (stats && (!stats->CanHaveNull() || !stats->CanHaveNoNull())) {
+		const bool passes = equal == stats->CanHaveNull();
+		return {passes ? cardinality : CardinalityValue(0), true, !passes};
+	}
+	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
+	return {FilterFraction(cardinality, equal ? selectivity : 1 - selectivity), true};
+}
+
 static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const BoundFunctionExpression &comparison,
                                              const RelationColumnStatsLookup &columns,
                                              const vector<ColumnBinding> &positional_bindings,
                                              FilterPropagateResult pruning, optional_ptr<NumericRangeEstimate> range,
-                                             bool can_have_null,
+                                             optional_ptr<const BaseStatistics> scan_statistics,
                                              optional_ptr<const ParameterFilterContext> parameters = nullptr) {
 	const auto selectivity = RelationStatisticsHelper::DEFAULT_SELECTIVITY;
 	auto &children = comparison.GetChildren();
@@ -545,15 +559,7 @@ static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const
 		                           ? parameters->metadata[parameter_position->second]
 		                           : nullptr;
 		if (StatisticsPropagator::HasNoValidValue(parameter_stats)) {
-			if (type == ExpressionType::COMPARE_NOT_DISTINCT_FROM || type == ExpressionType::COMPARE_DISTINCT_FROM) {
-				const bool equal = type == ExpressionType::COMPARE_NOT_DISTINCT_FROM;
-				if (stats && (!stats->CanHaveNull() || !stats->CanHaveNoNull())) {
-					const bool passes = equal == stats->CanHaveNull();
-					return {passes ? cardinality : CardinalityValue(0), true, !passes};
-				}
-				return {FilterFraction(cardinality, equal ? selectivity : 1 - selectivity), true};
-			}
-			return {0, true, true};
+			return EstimateNullComparison(cardinality, type, stats);
 		}
 		switch (type) {
 		case ExpressionType::COMPARE_EQUAL:
@@ -583,12 +589,7 @@ static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const
 	}
 	if (value->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT &&
 	    value->Cast<BoundConstantExpression>().GetValue().IsNull()) {
-		if (type == ExpressionType::COMPARE_NOT_DISTINCT_FROM || type == ExpressionType::COMPARE_DISTINCT_FROM) {
-			return {FilterFraction(cardinality,
-			                       type == ExpressionType::COMPARE_NOT_DISTINCT_FROM ? selectivity : 1 - selectivity),
-			        true};
-		}
-		return {0, true, true};
+		return EstimateNullComparison(cardinality, type, scan_statistics);
 	}
 	if (pruning == FilterPropagateResult::FILTER_TRUE_OR_NULL && type != ExpressionType::COMPARE_DISTINCT_FROM &&
 	    type != ExpressionType::COMPARE_NOT_DISTINCT_FROM) {
@@ -599,7 +600,7 @@ static FilterEstimate EstimateComparisonRows(CardinalityValue cardinality, const
 	case ExpressionType::COMPARE_NOTEQUAL:
 	case ExpressionType::COMPARE_DISTINCT_FROM:
 	case ExpressionType::COMPARE_NOT_DISTINCT_FROM:
-		return EstimateEqualityRows(cardinality, type, *column, can_have_null);
+		return EstimateEqualityRows(cardinality, type, *column, !scan_statistics || scan_statistics->CanHaveNull());
 	case ExpressionType::COMPARE_LESSTHAN:
 	case ExpressionType::COMPARE_LESSTHANOREQUALTO:
 	case ExpressionType::COMPARE_GREATERTHAN:
@@ -666,7 +667,7 @@ static FilterEstimate EstimateFilterRows(CardinalityValue cardinality, const Exp
 	}
 	if (BoundComparisonExpression::IsComparison(expr)) {
 		return EstimateComparisonRows(cardinality, expr.Cast<BoundFunctionExpression>(), columns, positional_bindings,
-		                              pruning, range, !scan_statistics || scan_statistics->CanHaveNull(), parameters);
+		                              pruning, range, scan_statistics, parameters);
 	}
 	if (expr.GetExpressionType() == ExpressionType::COMPARE_IN ||
 	    expr.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {

@@ -2713,6 +2713,40 @@ static unique_ptr<LogicalGet> CreateDomainProvider(TableIndex index, idx_t rows,
 	return get;
 }
 
+TEST_CASE("Scan comparisons to NULL respect column validity", "[optimizer][relation_statistics][scan_distinctness]") {
+	DuckDB db;
+	Connection connection(db);
+	auto estimate = [&](table_statistics_t statistics, ExpressionType comparison) {
+		auto scan = CreateCardinalityProvider(100, 100);
+		scan->function.statistics = statistics;
+		scan->table_filters.PushFilter(
+		    ProjectionIndex(0), ExpressionFilter::CreateComparisonFilter(comparison, Value(LogicalType::INTEGER)));
+		return RelationStatisticsHelper::ExtractGetStats(*scan, *connection.context, 100).cardinality;
+	};
+	auto zeros = [](ClientContext &, auto, column_t) {
+		return BaseStatistics::FromConstant(Value::INTEGER(0)).ToUnique();
+	};
+	auto nulls = [](ClientContext &, auto, column_t) {
+		return BaseStatistics::FromConstant(Value(LogicalType::INTEGER)).ToUnique();
+	};
+	auto mixed = [](ClientContext &, auto, column_t) {
+		auto stats = BaseStatistics::FromConstant(Value::INTEGER(0));
+		stats.SetHasNull();
+		return stats.ToUnique();
+	};
+	const auto distinct = ExpressionType::COMPARE_DISTINCT_FROM;
+	const auto same = ExpressionType::COMPARE_NOT_DISTINCT_FROM;
+
+	CHECK(estimate(zeros, same) == 0);
+	CHECK(estimate(zeros, distinct) == 100);
+	CHECK(estimate(nulls, same) == 100);
+	CHECK(estimate(nulls, distinct) == 0);
+	CHECK(estimate(zeros, ExpressionType::COMPARE_EQUAL) == 0);
+	auto nullable = estimate(mixed, same);
+	CHECK(nullable > 0);
+	CHECK(nullable < 100);
+}
+
 TEST_CASE("Scan NDV estimates respect discrete bounds without filling sparse domains",
           "[optimizer][relation_statistics][scan_ndv_bound]") {
 	DuckDB db;
