@@ -1075,11 +1075,19 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 	if (enabled.size() != GetExplorationRuleCount()) {
 		throw InvalidInputException("CBO stage exploration mask belongs to a different rule registry");
 	}
+	cbo::TransformSet stage_rules;
+	bool active = false;
 	for (idx_t i = 0; i < enabled.size(); i++) {
-		if (enabled[i]) {
-			const auto &rule = state->rules->registry.GetExplorationRule(RuleId(i));
-			enabled[i] = rule.AllowsStage(stage) && (!supplied || state->rules->IsRuleEnabled(rule));
+		if (!enabled[i]) {
+			continue;
 		}
+		const auto &rule = state->rules->registry.GetExplorationRule(RuleId(i));
+		if (!rule.AllowsStage(stage) || (supplied && !state->rules->IsRuleEnabled(rule))) {
+			enabled[i] = false;
+			continue;
+		}
+		stage_rules.Include(*rule.id);
+		active = true;
 	}
 	auto version = state->implementations ? optional<idx_t>(state->implementations->GetVersion()) : nullopt;
 	const bool semantics_changed =
@@ -1087,10 +1095,8 @@ void MemoSearch::Prepare(idx_t stage, optional<vector<bool>> exploration_rules) 
 	if (state->enabled != enabled || state->stage != optional<idx_t>(stage) || semantics_changed) {
 		Clear();
 	}
-	state->has_exploration_rules = std::any_of(enabled.begin(), enabled.end(), [](bool active) { return active; });
-	if (state->rules) {
-		state->stage_rules = state->rules->registry.ExplorationStage(enabled);
-	}
+	state->has_exploration_rules = active;
+	state->stage_rules = std::move(stage_rules);
 	state->enabled = std::move(enabled);
 	state->stage = stage;
 	state->provider_version = version;

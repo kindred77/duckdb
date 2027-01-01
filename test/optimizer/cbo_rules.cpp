@@ -1927,14 +1927,12 @@ TEST_CASE("CBO candidate submission leaves the Memo unchanged after budget exhau
 TEST_CASE("CBO builtin exploration masks are independent across searches", "[cbo][cbo_rules][cbo_builtin_catalog]") {
 	const auto &registry = DefaultImplementationRules();
 	const auto root = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
-	vector<bool> enabled(registry.GetRuleCount(), true);
-	const auto all = registry.ExplorationStage(enabled);
+	const auto all = cbo::LogicalCandidates(root);
 	const auto candidates = registry.ExplorationCandidates(root, all);
 	REQUIRE(candidates.size() > 1);
-	enabled.assign(enabled.size(), false);
 	const auto selected = candidates.back();
-	enabled[selected.index] = true;
-	const auto stage = registry.ExplorationStage(enabled);
+	cbo::TransformSet stage;
+	stage.Include(*registry.GetExplorationRule(selected).id);
 	REQUIRE(registry.ExplorationCandidates(root, stage) == vector<RuleId> {selected});
 	REQUIRE(registry.ExplorationCandidates(root, all) == candidates);
 }
@@ -5930,7 +5928,10 @@ TEST_CASE("CBO logical candidate declarations cover built-in transforms regardle
 	// The two ordered sample variants retain reserved IDs but share their base implementation rules.
 	const auto registered = count + registry.Implementations().size();
 	REQUIRE(registered + 2 == idx_t(TransformId::BUILTIN_COUNT));
-	auto stage = registry.ExplorationStage(vector<bool>(count, true));
+	TransformSet stage;
+	for (idx_t i = 0; i < idx_t(TransformId::BUILTIN_COUNT); i++) {
+		stage.Include(TransformId(i));
+	}
 	for (idx_t t = 0; t < 256; t++) {
 		const auto root = LogicalOperatorType(t);
 		const auto declarations = LogicalCandidates(root);

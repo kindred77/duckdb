@@ -369,17 +369,6 @@ cbo::TransformSet NativeRuleRegistry::Candidates(LogicalOperatorType root, const
 	return result;
 }
 
-cbo::TransformSet NativeRuleRegistry::ExplorationStage(const vector<bool> &enabled) const {
-	cbo::TransformSet stage;
-	for (idx_t i = 0; i < enabled.size(); i++) {
-		if (enabled[i]) {
-			stage.Include(*rules.at(i).id);
-		}
-	}
-	stage.Intersect(exploration);
-	return stage;
-}
-
 vector<RuleId> NativeRuleRegistry::ExplorationCandidates(LogicalOperatorType root,
                                                          const cbo::TransformSet &stage) const {
 	vector<RuleId> result;

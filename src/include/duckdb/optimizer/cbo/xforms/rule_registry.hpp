@@ -235,7 +235,6 @@ public:
 	bool Compatible(const cbo::TransformDefinition &rule, const Memo &memo, GroupExpressionId expression) const;
 	RuleId RegisterBuiltin(NativeRuleDefinition rule);
 	void RegisterBuiltin(cbo::ImplementationRule rule);
-	cbo::TransformSet ExplorationStage(const vector<bool> &enabled) const;
 	vector<RuleId> ExplorationCandidates(LogicalOperatorType root, const cbo::TransformSet &stage) const;
 	vector<reference<const cbo::ImplementationRule>> ImplementationCandidates(LogicalOperatorType root,
 	                                                                          idx_t stage = 0) const;
