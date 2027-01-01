@@ -286,6 +286,8 @@ def float_joins(args, root, composite=False):
         (99758, "j>=0", f"{plain},{shared}"),
         (99762, "j>=0", f"{conditional},{shared}"),
         (99766, "j>=0", f"{shared},{conditional}"),
+        # A partial CASE can be the only companion after its original FILTER folds away.
+        (99770, "j>=0", conditional),
     ):
         source = f"FROM filter_levels GROUP BY GROUPING SETS ((g,h,({key})),(g))"
         for offset, having in enumerate(("", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE")):
