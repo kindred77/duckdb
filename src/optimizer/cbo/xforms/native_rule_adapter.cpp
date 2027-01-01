@@ -988,7 +988,8 @@ unique_ptr<LogicalOperator> NativeRuleAdapter::NormalizeInput(Optimizer &optimiz
 					return DeferJoinAggregate(aggr) && !HasOrderSensitiveClusterUpdate(aggr, true);
 				};
 			}
-			rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer, true);
+			rewriter.RewriteCaseToFilter(plan, true, preserve_distinct, defer, true,
+			                             [&]() { budget.RecordMandatoryWork(); });
 			resolve_types();
 		}
 	}

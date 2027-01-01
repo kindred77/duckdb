@@ -1,4 +1,11 @@
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
+#include "duckdb/optimizer/cse_optimizer.hpp"
+#include "duckdb/optimizer/statistics_propagator.hpp"
+#include "duckdb/optimizer/runtime_filter_cast.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/planner/operator/logical_get.hpp"
+#include "duckdb/planner/expression_iterator.hpp"
+#include "duckdb/main/client_context.hpp"
 #include "duckdb/common/types/decimal.hpp"
 #include "duckdb/execution/base_aggregate_hashtable.hpp"
 
@@ -610,6 +617,53 @@ struct CaseToFilterRewrite : public AnalyzedAggregateRewrite {
 	}
 };
 
+static bool IsSafeFilterCast(const Expression &expr) {
+	if (!BoundCastExpression::IsCast(expr)) {
+		return false;
+	}
+	auto &cast = expr.Cast<BoundFunctionExpression>();
+	if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
+		return false;
+	}
+	auto &child = BoundCastExpression::Child(cast);
+	auto &bound = BoundCastExpression::GetBoundCast(cast);
+	if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
+	    RuntimeFilterCastUtil::RuntimeFilterCastCanFail(child.GetReturnType(), cast.GetReturnType()) ||
+	    cast.IsVolatile() || bound.IsFallible() || bound.GetCastData() || bound.HasInitLocalState()) {
+		return false;
+	}
+	// A shared statistics callback alone does not identify the function that will evaluate the literal.
+	CastFunctionSet defaults;
+	auto input = GetCastFunctionInput::Default();
+	return bound.Equals(defaults.GetCastFunction(child.GetReturnType(), cast.GetReturnType(), input));
+}
+
+bool AggregateFunctionRewriter::CanPropagateFilter(const Expression &predicate, const std::function<void()> &checkpoint,
+                                                   const std::function<bool(const BoundColumnRefExpression &)> &bind) {
+	// Do not invoke arbitrary functions again when folding projected predicates.
+	vector<reference<const Expression>> pending {predicate};
+	while (!pending.empty()) {
+		checkpoint();
+		auto &expr = pending.back().get();
+		pending.pop_back();
+		if (bind && expr.GetExpressionClass() == ExpressionClass::BOUND_COLUMN_REF &&
+		    !bind(expr.Cast<BoundColumnRefExpression>())) {
+			return false;
+		}
+		auto type = expr.GetExpressionType();
+		if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION &&
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+		    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT && type != ExpressionType::OPERATOR_IS_NULL &&
+		    type != ExpressionType::OPERATOR_IS_NOT_NULL && !BoundComparisonExpression::IsComparison(expr) &&
+		    !IsSafeFilterCast(expr)) {
+			return false;
+		}
+		ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { pending.emplace_back(child); });
+	}
+	return true;
+}
+
 class CaseToFilterRule {
 public:
 	CaseToFilterRule(Optimizer &optimizer_p, LogicalOperator &root, bool use_statistics_p, bool preserve_distinct_p)
@@ -907,9 +961,113 @@ private:
 		return false;
 	}
 
+	// A cascade exports the original CASE states. Count updates whose filters disappear
+	// before deciding whether converting another CASE can remove the last companion.
+	void CheckFilteredUpdates(LogicalAggregate &aggr) {
+		if (BaseAggregateHashTable::CanCluster(cascade_updates) || !use_statistics ||
+		    aggr.children.front()->type != LogicalOperatorType::LOGICAL_GET) {
+			return;
+		}
+		auto &scan = aggr.children.front()->Cast<LogicalGet>();
+		if (scan.table_filters.ColumnFilterCount() || !scan.GetTable()) {
+			return;
+		}
+		column_binding_map_t<unique_ptr<BaseStatistics>> columns;
+		auto bind = [&](const BoundColumnRefExpression &ref) {
+			const auto key = ref.Binding();
+			if (ref.Depth() || key.table_index != scan.table_index ||
+			    key.column_index.GetIndex() >= scan.GetColumnIds().size()) {
+				return false;
+			}
+			if (!columns.count(key)) {
+				auto stats =
+				    StatisticsPropagator::GetColumnStatistics(optimizer.context, scan, scan.GetColumnIndex(key));
+				if (!stats || !stats->GetType().EqualsIncludingCollation(ref.GetReturnType())) {
+					return false;
+				}
+				columns.emplace(key, std::move(stats));
+			}
+			return true;
+		};
+		auto always_true = [&](unique_ptr<Expression> predicate) {
+			StatisticsPropagator propagator(optimizer.context, checkpoint);
+			propagator.PropagateExpressionStatistics(predicate, std::move(columns));
+			columns = propagator.GetStatisticsMap();
+			return IsNonNullConstant(*predicate) &&
+			       BooleanValue::Get(predicate->Cast<BoundConstantExpression>().GetValue());
+		};
+		vector<idx_t> conjunctions;
+		idx_t available = cascade_updates;
+		unordered_set<idx_t> removable;
+		for (idx_t i = 0; i < aggr.expressions.size(); i++) {
+			checkpoint();
+			auto &state = aggr.expressions[i]->Cast<BoundAggregateExpression>();
+			if (state.IsDistinct() || state.GetOrderBys()) {
+				return;
+			}
+			auto &filter = state.GetFilter();
+			if (!state.Function().HasStateClusterUpdateCallback() || !filter) {
+				continue;
+			}
+			if (!AggregateFunctionRewriter::CanPropagateFilter(*filter, checkpoint, bind)) {
+				return;
+			}
+			if (!always_true(filter->Copy())) {
+				continue;
+			}
+			available++;
+			if (filter->GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION) {
+				conjunctions.push_back(i);
+			}
+			ConditionalAggregate input;
+			if (MatchConditionalAggregate(state, input)) {
+				if (!AggregateFunctionRewriter::CanPropagateFilter(*input.condition, checkpoint, bind)) {
+					return;
+				}
+				if (!always_true(input.condition->Copy())) {
+					removable.insert(i);
+				}
+			}
+		}
+		if (!BaseAggregateHashTable::CanCluster(available)) {
+			return;
+		}
+		idx_t shared = 0;
+		if (!conjunctions.empty() && !optimizer.OptimizerDisabled(OptimizerType::COMMON_SUBEXPRESSIONS)) {
+			shared = CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
+			    aggr, conjunctions, {},
+			    [&](unique_ptr<Expression> predicate) { return !always_true(std::move(predicate)); }, optional_idx(),
+			    checkpoint);
+		}
+		// A shared operand can keep a filter live even when its unprojected copy folds away.
+		const bool clustered = BaseAggregateHashTable::CanCluster(available - shared);
+		for (auto &expr : aggr.expressions) {
+			checkpoint();
+			auto &state = expr->Cast<BoundAggregateExpression>();
+			auto &function = state.FunctionMutable();
+			if (state.GetFilter() || !function.HasStateClusterUpdateCallback() ||
+			    function.GetOrderDependent() != AggregateOrderDependent::ORDER_DEPENDENT) {
+				continue;
+			}
+			if (clustered) {
+				function.GetProperties().SetProperty(AggregateFunctionRewriter::REQUIRES_CLUSTERED_UPDATE,
+				                                     Value::BOOLEAN(true));
+			} else if (function.HasStateUpdateCallback()) {
+				function.SetStateClusterUpdateCallback(nullptr);
+			}
+		}
+		if (clustered) {
+			cascade_updates = available;
+			filtered_updates = std::move(removable);
+		}
+	}
+
+	unordered_set<idx_t> filtered_updates;
+
 public:
 	bool BeginAggregate(LogicalAggregate &aggr) {
 		needs_clustered_companion.reset();
+		filtered_updates.clear();
 		cascade_updates = 0;
 		defer_empty_count = false;
 		if (!defer || !defer(aggr)) {
@@ -920,6 +1078,7 @@ public:
 					if (rewrite == GroupingSetsOptimizer::Rewrite::CASCADE) {
 						// Exported states keep CASE inputs.
 						cascade_updates = clustered;
+						CheckFilteredUpdates(aggr);
 					} else if (rewrite == GroupingSetsOptimizer::Rewrite::EXPAND) {
 						defer_empty_count = HasEmptyGroupingSet(aggr);
 					}
@@ -985,8 +1144,10 @@ public:
 	bool changed = false;
 	bool (*defer)(const LogicalAggregate &) = nullptr;
 	bool before_grouping_sets = false;
+	std::function<void()> checkpoint;
 
-	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, Expression &expr) {
+	unique_ptr<AnalyzedAggregateRewrite> Analyze(LogicalAggregate &aggr, idx_t aggr_idx) {
+		auto &expr = *aggr.expressions[aggr_idx];
 		ConditionalAggregate input;
 		if (!MatchConditionalAggregate(expr, input) || (preserve_distinct && input.aggregate->IsDistinct())) {
 			return nullptr;
@@ -1022,7 +1183,8 @@ public:
 			result->row_count = optional_idx(result->helpers.size());
 			result->helpers.push_back(BindCountStar(nullptr));
 		}
-		if (BaseAggregateHashTable::CanCluster(cascade_updates) && !input.filter &&
+		if (BaseAggregateHashTable::CanCluster(cascade_updates) &&
+		    (!input.filter || filtered_updates.count(aggr_idx)) &&
 		    input.aggregate->Function().HasStateClusterUpdateCallback()) {
 			if (result->row_count.IsValid()) {
 				// The unfiltered helper remains available for all subsequent conversions.
@@ -1170,7 +1332,7 @@ private:
 
 	//! Replaces the aggregate by the rewrite that the analyzer returns for it (if any) and adds the helper aggregates
 	bool RewriteAnalyzed(LogicalAggregate &aggr, idx_t aggr_idx, RewriteInfo &rewrite_info) {
-		rewrite_info.analyzed = analyzer->Analyze(aggr, *aggr.expressions[aggr_idx]);
+		rewrite_info.analyzed = analyzer->Analyze(aggr, aggr_idx);
 		if (!rewrite_info.analyzed) {
 			return false;
 		}
@@ -1398,9 +1560,13 @@ bool AggregateFunctionRewriter::AnalyzeCaseUpdate(const Expression &original, co
 
 bool AggregateFunctionRewriter::RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics,
                                                     bool preserve_distinct, bool (*defer)(const LogicalAggregate &),
-                                                    bool before_grouping_sets) {
+                                                    bool before_grouping_sets,
+                                                    const std::function<void()> &checkpoint) {
 	CaseToFilterRule rule(optimizer, *op, use_statistics, preserve_distinct);
 	rule.defer = defer;
+	rule.checkpoint = checkpoint ? checkpoint : [&]() {
+		optimizer.context.InterruptCheck();
+	};
 	rule.before_grouping_sets = before_grouping_sets && !optimizer.OptimizerDisabled(OptimizerType::GROUPING_SETS);
 	AggregateFunctionRewriterInternal rewriter(optimizer, rule);
 	rewriter.Optimize(op);

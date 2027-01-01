@@ -9,7 +9,6 @@
 #include "duckdb/optimizer/projection_batch.hpp"
 #include "duckdb/optimizer/aggregate_function_rewriter.hpp"
 #include "duckdb/optimizer/cse_optimizer.hpp"
-#include "duckdb/optimizer/runtime_filter_cast.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_helper.hpp"
 #include "duckdb/optimizer/relation_statistics/relation_statistics_extractor.hpp"
 #include "duckdb/function/aggregate/update_cost.hpp"
@@ -30,13 +29,10 @@
 #include "duckdb/storage/statistics/numeric_stats.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
 #include "duckdb/function/function_binder.hpp"
-#include "duckdb/function/cast/cast_function_set.hpp"
 #include "duckdb/planner/binder.hpp"
 #include "duckdb/planner/expression_iterator.hpp"
 #include "duckdb/planner/expression/bound_aggregate_expression.hpp"
 #include "duckdb/planner/expression/bound_reference_expression.hpp"
-#include "duckdb/planner/expression/bound_comparison_expression.hpp"
-#include "duckdb/planner/expression/bound_cast_expression.hpp"
 #include "duckdb/planner/expression/bound_constant_expression.hpp"
 #include "duckdb/parallel/task_scheduler.hpp"
 #include "duckdb/main/client_context.hpp"
@@ -1105,6 +1101,7 @@ struct AggregateEstimator {
 		reference_map_t<const Expression, unique_ptr<Expression>> sharing_inputs;
 		idx_t regular_clustered = 0;
 		idx_t distinct_clustered = 0;
+		bool requires_clustered_update = false;
 		optional<bool> separate_updates;
 		bool checked_order_groups = false;
 		bool update_started = false;
@@ -1200,45 +1197,10 @@ struct AggregateEstimator {
 		cursor.order.reset();
 	}
 
-	static bool IsSafeConstantCast(const Expression &expr) {
-		if (!BoundCastExpression::IsCast(expr)) {
-			return false;
-		}
-		auto &cast = expr.Cast<BoundFunctionExpression>();
-		if (!BoundCastExpression::HasValidBindData(cast) || BoundCastExpression::IsTryCast(cast)) {
-			return false;
-		}
-		auto &child = BoundCastExpression::Child(cast);
-		auto &bound = BoundCastExpression::GetBoundCast(cast);
-		if (child.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT ||
-		    RuntimeFilterCastUtil::RuntimeFilterCastCanFail(child.GetReturnType(), cast.GetReturnType()) ||
-		    cast.IsVolatile() || bound.IsFallible() || bound.GetCastData() || bound.HasInitLocalState()) {
-			return false;
-		}
-		// A shared statistics callback alone does not identify the function that will evaluate the literal.
-		CastFunctionSet defaults;
-		auto input = GetCastFunctionInput::Default();
-		return bound.Equals(defaults.GetCastFunction(child.GetReturnType(), cast.GetReturnType(), input));
-	}
-
 	bool SimplifyProjectedPredicate(unique_ptr<Expression> &predicate, AggregateCostProgress &cursor,
 	                                NativeCandidateWork &work) const {
-		// Do not invoke arbitrary functions again when folding projected predicates.
-		vector<reference<const Expression>> pending {*predicate};
-		while (!pending.empty()) {
-			work.budget.RecordMandatoryWork();
-			auto &expr = pending.back().get();
-			pending.pop_back();
-			auto type = expr.GetExpressionType();
-			if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION &&
-			    expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
-			    expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
-			    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
-			    type != ExpressionType::OPERATOR_IS_NULL && type != ExpressionType::OPERATOR_IS_NOT_NULL &&
-			    !BoundComparisonExpression::IsComparison(expr) && !IsSafeConstantCast(expr)) {
-				return false;
-			}
-			ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { pending.emplace_back(child); });
+		if (!AggregateFunctionRewriter::CanPropagateFilter(*predicate, [&]() { work.budget.RecordMandatoryWork(); })) {
+			return false;
 		}
 		StatisticsPropagator propagator(context, [&]() { work.budget.RecordMandatoryWork(); });
 		auto &columns = cursor.metadata->columns;
@@ -1261,7 +1223,7 @@ struct AggregateEstimator {
 		}
 		// Statistics can remove an all-true conjunction. A projected operand remains a column,
 		// so the conjunction cannot fold away as it would before common expression extraction.
-		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
+		if (!cursor.requires_clustered_update && !cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
 		    (cursor.bindings || BaseAggregateHashTable::CanCluster(cursor.regular_clustered))) {
 			auto survives = [&](unique_ptr<Expression> predicate) {
 				return SimplifyProjectedPredicate(predicate, cursor, work);
@@ -1376,6 +1338,8 @@ struct AggregateEstimator {
 			if (!bound.GetFilter() && bound.Function().HasStateClusterUpdateCallback()) {
 				(bound.IsDistinct() ? cursor.distinct_clustered : cursor.regular_clustered)++;
 				if (!bound.IsDistinct()) {
+					cursor.requires_clustered_update |= bound.Function().GetProperties().GetBooleanProperty(
+					    AggregateFunctionRewriter::REQUIRES_CLUSTERED_UPDATE);
 					auto &original = *snapshot.GetOperator().expressions[i];
 					unique_ptr<Expression> sharing_input;
 					if (check_filters &&

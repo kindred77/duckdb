@@ -769,6 +769,25 @@ TEST_CASE("Deferred CASE updates survive DISTINCT splitting and shared aggregate
 	}
 }
 
+TEST_CASE("Folding filtered companions preserves cascade update order", "[cbo][cbo_client][cbo_filtered_cascade]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i,(i%2)::INTEGER j,0::INTEGER h,"
+	                          "0::INTEGER g FROM range(128)t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	const string partial = "count(CASE WHEN j=1 THEN 1 END) FILTER (WHERE j>=0)";
+	const string shared = "count(CASE WHEN i>=0 THEN 1 END) FILTER (WHERE j>=0 AND j<2)";
+	for (auto &states :
+	     vector<string> {partial, partial + "," + shared, shared + ",count(CASE WHEN j>=0 AND j<2 THEN 1 END)"}) {
+		const auto sql =
+		    "SELECT grouping(g,h),sum(0.1::DOUBLE) s," + states + " FROM t GROUP BY GROUPING SETS ((g,h,(j>=0)),(g))";
+		for (string having : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, sql + having + " ORDER BY ALL", 2,
+			                   {"SET debug_cbo_budget=0", "SET debug_cbo_budget=37500", "RESET debug_cbo_budget"});
+		}
+	}
+}
+
 TEST_CASE("CASE conversion preserves clustered companions across grouping set cascades",
           "[cbo][cbo_client][cbo_cascade_updates]") {
 	const auto disabled = GENERATE("", "grouping_sets");

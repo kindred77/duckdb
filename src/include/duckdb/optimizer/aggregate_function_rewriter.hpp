@@ -42,7 +42,13 @@ public:
 	//! Preserve DISTINCT arguments when a later grouped alternative still needs their original expression.
 	//! Defer selected groups when another rewrite needs their original arguments.
 	bool RewriteCaseToFilter(unique_ptr<LogicalOperator> &op, bool use_statistics, bool preserve_distinct = false,
-	                         bool (*defer)(const LogicalAggregate &) = nullptr, bool before_grouping_sets = false);
+	                         bool (*defer)(const LogicalAggregate &) = nullptr, bool before_grouping_sets = false,
+	                         const std::function<void()> &checkpoint = {});
+
+	//! The input's shared filters were checked before CASE conversion changed their expressions.
+	static constexpr const char *REQUIRES_CLUSTERED_UPDATE = "requires_clustered_update";
+	static bool CanPropagateFilter(const Expression &predicate, const std::function<void()> &checkpoint,
+	                               const std::function<bool(const BoundColumnRefExpression &)> &bind = {});
 
 	//! Whether the deferred CASE rewrite has only a filtered update for a nonempty grouping key.
 	//! For an all-true condition, expose the scalar inputs of a combined filter for sharing analysis only.
