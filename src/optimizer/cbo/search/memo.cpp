@@ -780,6 +780,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
+	auto old_operators = logical_operators;
 	try {
 		return ResolveGroup(InsertLogicalPlanInternal(std::move(plan), 0));
 	} catch (...) {
@@ -790,6 +791,7 @@ GroupId Memo::InsertLogicalPlan(unique_ptr<LogicalOperator> plan) {
 		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
+		logical_operators = old_operators;
 		throw;
 	}
 }
@@ -851,6 +853,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
+	auto old_operators = logical_operators;
 	try {
 		auto result = InsertGroupExpressionInternal(std::move(snapshot), std::move(children), GroupExpressionId(),
 		                                            GroupExpressionId(), nullopt, false, GroupExpressionId(), 0, origin,
@@ -868,6 +871,7 @@ MemoInsertion Memo::InsertEquivalentExpression(GroupId target, unique_ptr<Native
 		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
+		logical_operators = old_operators;
 		binding_epoch++;
 		throw;
 	}
@@ -1314,6 +1318,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 	auto old_expressions = expressions.size();
 	auto old_version = version;
 	auto old_revision = logical_revision;
+	auto old_operators = logical_operators;
 	auto restore = [&]() {
 		RemoveLogicalParents(old_groups);
 		groups.resize(old_groups);
@@ -1322,6 +1327,7 @@ optional<MemoInsertion> Memo::InsertEquivalentPlan(GroupId target, NativeCandida
 		RollbackLogicalIndexAppends(index, alias_index, old_expressions, old_groups);
 		version = old_version;
 		logical_revision = old_revision;
+		logical_operators = old_operators;
 		binding_epoch++;
 	};
 	try {
@@ -1438,6 +1444,7 @@ MemoInsertion Memo::InsertNewGroupMember(GroupId group, unique_ptr<GroupExpressi
 	}
 	members.push_back(id);
 	version++;
+	logical_operators.set(static_cast<idx_t>(expressions.back()->snapshot->GetOperator().type));
 	return {group, id};
 }
 
@@ -1650,6 +1657,7 @@ MemoInsertion Memo::InsertGroupExpressionInternal(
 		throw;
 	}
 	version++;
+	logical_operators.set(static_cast<idx_t>(expressions.back()->snapshot->GetOperator().type));
 	return {result, GroupExpressionId(old_expressions)};
 }
 

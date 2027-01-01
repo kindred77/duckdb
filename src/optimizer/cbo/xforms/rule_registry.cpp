@@ -1248,6 +1248,19 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	if (rule.remaining_work_divisor) {
 		bound_work(budget.GetRemainingWork() / *rule.remaining_work_divisor);
 	}
+	// A recursive projection path needs its terminal in the current Memo. Later insertions can supply it.
+	const auto &pattern = rule.pattern;
+	for (idx_t i = 0; i < pattern.children.size(); i++) {
+		auto target = pattern.children[i].projection_target;
+		if (!target || memo.HasLogicalOperator(*target)) {
+			continue;
+		}
+		if (pattern.repetition && pattern.repetition->slot == i &&
+		    memo.GetChildGroups(expression).size() < pattern.children.size()) {
+			continue;
+		}
+		return NativeRuleResult::COMPLETED;
+	}
 	const bool resumable = continuation && budget.HasLocalLimit() && !budget.HasThrowingWorkLimit();
 	if (resumable && !saved && (rule.resumable_batch || (!binding_limit && !work_limit))) {
 		saved = make_uniq<ApplicationProgress>();

@@ -1134,9 +1134,8 @@ bool MemoPattern::IsFullySpecified() const {
 	while (!pending.empty()) {
 		auto &current = pending.back().get();
 		pending.pop_back();
-		if (current.group_leaf || current.shared_aggregate || current.projection_order ||
-		    current.projection_aggregate || current.aggregate_input || current.column_lifetime ||
-		    current.filter_local) {
+		if (current.group_leaf || current.shared_aggregate || current.projection_target || current.aggregate_input ||
+		    current.column_lifetime || current.filter_local) {
 			return false;
 		}
 		for (auto &child : current.children) {
@@ -1274,12 +1273,10 @@ bool MemoPattern::CanMatchRoot(LogicalOperatorType operator_type, idx_t child_co
 			return false;
 		}
 	}
-	if (projection_order || projection_aggregate) {
-		return child_count == 1 &&
-		       (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
-		        (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) ||
-		        operator_type == (projection_aggregate ? LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY
-		                                               : LogicalOperatorType::LOGICAL_ORDER_BY));
+	if (projection_target) {
+		return child_count == 1 && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
+		                            (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER) ||
+		                            operator_type == *projection_target);
 	}
 	if (projected_join && (operator_type == LogicalOperatorType::LOGICAL_PROJECTION ||
 	                       (allow_filters && operator_type == LogicalOperatorType::LOGICAL_FILTER))) {
@@ -1334,7 +1331,7 @@ MemoPattern MemoPattern::CreateProjectedJoinPattern(vector<MemoPattern> children
 MemoPattern MemoPattern::CreateProjectionOrderPattern() {
 	MemoPattern result;
 	result.group_leaf = false;
-	result.projection_order = true;
+	result.projection_target = LogicalOperatorType::LOGICAL_ORDER_BY;
 	return result;
 }
 
@@ -1397,7 +1394,7 @@ MemoPattern MemoPattern::CreateAggregateInputPattern() {
 MemoPattern MemoPattern::CreateProjectionAggregatePattern() {
 	MemoPattern result;
 	result.group_leaf = false;
-	result.projection_aggregate = true;
+	result.projection_target = LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	return result;
 }
 
@@ -1591,7 +1588,7 @@ struct NativeBindingCursor::State {
 				return false;
 			}
 			frame.child_pattern = pattern;
-		} else if (pattern.projection_order || pattern.projection_aggregate) {
+		} else if (pattern.projection_target) {
 			const bool recurse = type == LogicalOperatorType::LOGICAL_PROJECTION ||
 			                     (pattern.allow_filters && type == LogicalOperatorType::LOGICAL_FILTER);
 			frame.child_pattern = recurse ? pattern : group_leaf;

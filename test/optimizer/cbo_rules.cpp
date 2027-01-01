@@ -399,6 +399,84 @@ TEST_CASE("CBO approves exploration separately and freezes its stage and generat
 	}
 }
 
+TEST_CASE("Recursive projection patterns observe newly published terminals", "[cbo][cbo_rules][cbo_pattern_terminal]") {
+	const auto aggregate = GENERATE(false, true);
+	DuckDB db(nullptr);
+	Connection con(db);
+	auto binder = Binder::CreateBinder(*con.context);
+	Optimizer optimizer(*binder, *con.context);
+	Memo memo;
+	auto root_plan = RuleConstant(7, 42);
+	root_plan->children[0] = RuleConstant(6, 42);
+	root_plan->children[0]->children[0] = RuleConstant(5, 42);
+	root_plan->ResolveOperatorTypes();
+	auto root = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(root_plan)));
+	auto target = memo.GetChildGroups(root).front();
+	auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target)).front();
+	auto candidate = [&]() {
+		unique_ptr<LogicalOperator> terminal;
+		if (aggregate) {
+			auto op = make_uniq<LogicalAggregate>(TableIndex(8), TableIndex(9), vector<unique_ptr<Expression>> {});
+			op->groups.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
+			terminal = std::move(op);
+		} else {
+			vector<BoundOrderByNode> orders;
+			orders.emplace_back(OrderType::ASCENDING, OrderByNullType::NULLS_LAST,
+			                    make_uniq<BoundColumnRefExpression>(LogicalType::INTEGER,
+			                                                        ColumnBinding(TableIndex(5), ProjectionIndex(0))));
+			terminal = make_uniq<LogicalOrder>(std::move(orders));
+		}
+		terminal->children.push_back(RuleConstant(5, 42));
+		terminal->ResolveOperatorTypes();
+		auto parent = RuleConstant(10, 42);
+		parent->children[0] = std::move(terminal);
+		parent->ResolveOperatorTypes();
+		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(parent));
+		NativeCandidatePlan result;
+		auto first =
+		    result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0])).snapshot,
+		                         {NativeCandidateInput::ExistingGroup(input)});
+		result.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(first)});
+		return result;
+	};
+	NativeRuleRegistry registry;
+	auto rule = RegistryConstantRule("observe_terminal");
+	rule.pattern = MemoPattern::CreateOperatorPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {aggregate ? MemoPattern::CreateAggregateOutputPattern() : MemoPattern::CreateProjectionOrderPattern()});
+	idx_t calls = 0;
+	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
+		calls++;
+	};
+	auto repeated = rule;
+	repeated.name = "optional_terminal";
+	repeated.pattern = MemoPattern::CreateVariadicPattern(
+	    LogicalOperatorType::LOGICAL_PROJECTION,
+	    {MemoPattern::CreateProjectionOrderPattern(), MemoPattern::CreateGroupPattern()}, 0, 1);
+	auto optional_rule = registry.RegisterRule(std::move(repeated));
+	auto id = registry.RegisterRule(std::move(rule));
+	registry.Freeze();
+	SearchBudget budget(*con.context, 10000);
+	NativeRuleSearch search(optimizer, memo, budget, registry);
+	auto check_empty = [&]() {
+		auto before = budget.GetConsumedWork(SearchWork::MATCH);
+		REQUIRE(search.ApplyRule(root, id) == NativeRuleResult::COMPLETED);
+		CHECK(budget.GetConsumedWork(SearchWork::MATCH) == before);
+		REQUIRE(calls == 0);
+	};
+	REQUIRE(search.ApplyRule(root, optional_rule) == NativeRuleResult::COMPLETED);
+	REQUIRE(calls == 1);
+	calls = 0;
+	check_empty();
+	idx_t permits = 0;
+	REQUIRE_FALSE(memo.InsertEquivalentPlan(target, candidate(), {}, [&]() { return ++permits == 1; }));
+	REQUIRE(permits == 2);
+	check_empty();
+	REQUIRE(memo.InsertEquivalentPlan(target, candidate()));
+	REQUIRE(search.ApplyRule(root, id) == NativeRuleResult::COMPLETED);
+	REQUIRE(calls == 1);
+}
+
 TEST_CASE("CBO rolls back an indirect cycle and publishes the next candidate", "[cbo][cbo_rules][cbo_optional_cycle]") {
 	const bool whole_plan = GENERATE(false, true);
 	DuckDB db(nullptr);

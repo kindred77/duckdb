@@ -1,5 +1,7 @@
 #pragma once
 
+#include "duckdb/common/bitset.hpp"
+#include "duckdb/common/limits.hpp"
 #include "duckdb/common/typed_index.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/optional.hpp"
@@ -272,6 +274,9 @@ public:
 	idx_t GetOptimizationContextCount(GroupId group) const;
 	idx_t GetGroupCount() const;
 	idx_t GetExpressionCount() const;
+	bool HasLogicalOperator(LogicalOperatorType type) const {
+		return logical_operators.test(static_cast<idx_t>(type));
+	}
 	idx_t GetVersion() const;
 	//! Identity of the current logical state, restored with a failed mutation.
 	idx_t GetRevision() const;
@@ -419,6 +424,7 @@ private:
 private:
 	vector<unique_ptr<Group>> groups;
 	vector<unique_ptr<GroupExpression>> expressions;
+	bitset<static_cast<idx_t>(NumericLimits<uint8_t>::Maximum()) + 1> logical_operators;
 	vector<GroupExpressionId> statistics_sources;
 	idx_t statistics_sources_version = 0;
 	unordered_map<hash_t, vector<GroupExpressionId>> index;

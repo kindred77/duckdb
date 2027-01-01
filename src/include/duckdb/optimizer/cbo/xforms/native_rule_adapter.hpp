@@ -61,8 +61,7 @@ private:
 	bool join_region = false;
 	bool shared_aggregate = false;
 	bool projected_join = false;
-	bool projection_order = false;
-	bool projection_aggregate = false;
+	optional<LogicalOperatorType> projection_target;
 	bool allow_filters = false;
 	bool aggregate_input = false;
 	bool filter_region = false;
