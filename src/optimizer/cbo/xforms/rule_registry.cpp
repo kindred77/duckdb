@@ -1251,7 +1251,8 @@ NativeRuleResult NativeRuleSearch::ApplyRule(GroupExpressionId expression, RuleI
 	// A recursive projection path needs its terminal in the current Memo. Later insertions can supply it.
 	const auto &pattern = rule.pattern;
 	for (idx_t i = 0; i < pattern.children.size(); i++) {
-		auto target = pattern.children[i].projection_target;
+		const auto &child = pattern.children[i];
+		const auto target = child.projected_join ? optional<LogicalOperatorType>(child.type) : child.projection_target;
 		if (!target || memo.HasLogicalOperator(*target)) {
 			continue;
 		}

@@ -400,7 +400,10 @@ TEST_CASE("CBO approves exploration separately and freezes its stage and generat
 }
 
 TEST_CASE("Recursive projection patterns observe newly published terminals", "[cbo][cbo_rules][cbo_pattern_terminal]") {
-	const auto aggregate = GENERATE(false, true);
+	const auto type = GENERATE(LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY,
+	                           LogicalOperatorType::LOGICAL_ORDER_BY, LogicalOperatorType::LOGICAL_COMPARISON_JOIN);
+	const bool join = type == LogicalOperatorType::LOGICAL_COMPARISON_JOIN;
+	const bool aggregate = type == LogicalOperatorType::LOGICAL_AGGREGATE_AND_GROUP_BY;
 	DuckDB db(nullptr);
 	Connection con(db);
 	auto binder = Binder::CreateBinder(*con.context);
@@ -413,9 +416,12 @@ TEST_CASE("Recursive projection patterns observe newly published terminals", "[c
 	auto root = memo.GetRepresentativeExpressionId(memo.InsertLogicalPlan(std::move(root_plan)));
 	auto target = memo.GetChildGroups(root).front();
 	auto input = memo.GetChildGroups(memo.GetRepresentativeExpressionId(target)).front();
+	auto right = join ? memo.InsertLogicalPlan(RuleConstant(11, 43)) : GroupId();
 	auto candidate = [&]() {
 		unique_ptr<LogicalOperator> terminal;
-		if (aggregate) {
+		if (join) {
+			terminal = make_uniq<LogicalComparisonJoin>(JoinType::SEMI);
+		} else if (aggregate) {
 			auto op = make_uniq<LogicalAggregate>(TableIndex(8), TableIndex(9), vector<unique_ptr<Expression>> {});
 			op->groups.push_back(make_uniq<BoundConstantExpression>(Value::INTEGER(42)));
 			terminal = std::move(op);
@@ -427,15 +433,19 @@ TEST_CASE("Recursive projection patterns observe newly published terminals", "[c
 			terminal = make_uniq<LogicalOrder>(std::move(orders));
 		}
 		terminal->children.push_back(RuleConstant(5, 42));
+		vector<NativeCandidateInput> inputs {NativeCandidateInput::ExistingGroup(input)};
+		if (join) {
+			terminal->children.push_back(RuleConstant(11, 43));
+			inputs.push_back(NativeCandidateInput::ExistingGroup(right));
+		}
 		terminal->ResolveOperatorTypes();
 		auto parent = RuleConstant(10, 42);
 		parent->children[0] = std::move(terminal);
 		parent->ResolveOperatorTypes();
 		auto captured = NativeOperatorSnapshot::CaptureOperator(std::move(parent));
 		NativeCandidatePlan result;
-		auto first =
-		    result.AddExpression(NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0])).snapshot,
-		                         {NativeCandidateInput::ExistingGroup(input)});
+		auto first = result.AddExpression(
+		    NativeOperatorSnapshot::CaptureOperator(std::move(captured.children[0])).snapshot, std::move(inputs));
 		result.AddExpression(std::move(captured.snapshot), {NativeCandidateInput::NewExpression(first)});
 		return result;
 	};
@@ -443,7 +453,10 @@ TEST_CASE("Recursive projection patterns observe newly published terminals", "[c
 	auto rule = RegistryConstantRule("observe_terminal");
 	rule.pattern = MemoPattern::CreateOperatorPattern(
 	    LogicalOperatorType::LOGICAL_PROJECTION,
-	    {aggregate ? MemoPattern::CreateAggregateOutputPattern() : MemoPattern::CreateProjectionOrderPattern()});
+	    {join ? MemoPattern::CreateProjectedJoinPattern(
+	                {MemoPattern::CreateGroupPattern(), MemoPattern::CreateGroupPattern()})
+	     : aggregate ? MemoPattern::CreateAggregateOutputPattern()
+	                 : MemoPattern::CreateProjectionOrderPattern()});
 	idx_t calls = 0;
 	rule.generate = [&](const MemoBinding &, NativeRuleContext &, NativeCandidateEmitter &) {
 		calls++;
