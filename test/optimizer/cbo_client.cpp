@@ -607,6 +607,9 @@ TEST_CASE("Shared grouping operands preserve ordered aggregate updates", "[cbo][
 	Connection con(db);
 	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i,(i%2)::INTEGER j,0::INTEGER g,"
 	                          "CASE WHEN i=0 THEN 1e16::DOUBLE ELSE 1::DOUBLE END v FROM range(128) t(i)"));
+	const auto disabled = GENERATE("", "expression_rewriter");
+	CAPTURE(disabled);
+	REQUIRE_NO_FAIL(con.Query(string("SET disabled_optimizers='") + disabled + "'"));
 	auto observed = PlanningObservation::Register(*con.context);
 	auto check = [&](const string &key, const string &ordered) {
 		const auto sql = "SELECT g,(" + key + ") k,sum(0.1::DOUBLE) s,count(*) FILTER (WHERE j>=0 AND j<2)," + ordered +
