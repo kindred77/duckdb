@@ -68,6 +68,12 @@ public:
 	static vector<bool> SharedAggregateGroups(const LogicalAggregate &source, const std::function<void()> &checkpoint,
 	                                          optional_ptr<const vector<unique_ptr<Expression>>> prepared = nullptr);
 
+	//! Recover the group expressions visible to ORDER BY after shared inputs have been projected.
+	static vector<unique_ptr<Expression>>
+	AggregateOrderGroups(const LogicalAggregate &source, const vector<unique_ptr<Expression>> &prepared,
+	                     const std::function<bool(unique_ptr<Expression> &)> &simplify,
+	                     const std::function<void()> &checkpoint);
+
 	//! Count filters that remain after projecting shared inputs and folding constants.
 	static idx_t
 	CountSharedConjunctionFilters(const LogicalAggregate &aggregate, const vector<idx_t> &filters,

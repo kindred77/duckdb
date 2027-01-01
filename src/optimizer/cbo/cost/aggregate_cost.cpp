@@ -1197,6 +1197,32 @@ struct AggregateEstimator {
 		cursor.order.reset();
 	}
 
+	bool SimplifyProjectedPredicate(unique_ptr<Expression> &predicate, AggregateCostProgress &cursor,
+	                                NativeCandidateWork &work) const {
+		// Do not invoke arbitrary functions again when folding projected predicates.
+		vector<reference<const Expression>> pending {*predicate};
+		while (!pending.empty()) {
+			work.budget.RecordMandatoryWork();
+			auto &expr = pending.back().get();
+			pending.pop_back();
+			auto type = expr.GetExpressionType();
+			if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION &&
+			    expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
+			    expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
+			    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
+			    type != ExpressionType::OPERATOR_IS_NULL && type != ExpressionType::OPERATOR_IS_NOT_NULL &&
+			    !BoundComparisonExpression::IsComparison(expr)) {
+				return false;
+			}
+			ExpressionIterator::EnumerateChildren(expr, [&](const Expression &child) { pending.emplace_back(child); });
+		}
+		StatisticsPropagator propagator(context, [&]() { work.budget.RecordMandatoryWork(); });
+		auto &columns = cursor.metadata->columns;
+		propagator.PropagateExpressionStatistics(predicate, std::move(columns));
+		columns = propagator.GetStatisticsMap();
+		return predicate->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT;
+	}
+
 	bool SeparateUpdates(const LogicalAggregate &aggregate, AggregateCostProgress &cursor,
 	                     NativeCandidateWork &work) const {
 		auto clustered = cursor.regular_clustered + cursor.distinct_clustered;
@@ -1214,29 +1240,7 @@ struct AggregateEstimator {
 		if (!cursor.removed_conjunctions.empty() && !aggregate.groups.empty() &&
 		    (cursor.bindings || BaseAggregateHashTable::CanCluster(cursor.regular_clustered))) {
 			auto survives = [&](unique_ptr<Expression> predicate) {
-				// Do not invoke arbitrary functions again when checking for a constant disjunct.
-				vector<reference<const Expression>> pending {*predicate};
-				while (!pending.empty()) {
-					work.budget.RecordMandatoryWork();
-					auto &expr = pending.back().get();
-					pending.pop_back();
-					auto type = expr.GetExpressionType();
-					if (expr.GetExpressionClass() != ExpressionClass::BOUND_CONJUNCTION &&
-					    expr.GetExpressionClass() != ExpressionClass::BOUND_REF &&
-					    expr.GetExpressionClass() != ExpressionClass::BOUND_COLUMN_REF &&
-					    expr.GetExpressionClass() != ExpressionClass::BOUND_CONSTANT &&
-					    type != ExpressionType::OPERATOR_IS_NULL && type != ExpressionType::OPERATOR_IS_NOT_NULL &&
-					    !BoundComparisonExpression::IsComparison(expr)) {
-						return false;
-					}
-					ExpressionIterator::EnumerateChildren(
-					    expr, [&](const Expression &child) { pending.emplace_back(child); });
-				}
-				StatisticsPropagator propagator(context, [&]() { work.budget.RecordMandatoryWork(); });
-				auto &columns = cursor.metadata->columns;
-				propagator.PropagateExpressionStatistics(predicate, std::move(columns));
-				columns = propagator.GetStatisticsMap();
-				return predicate->GetExpressionClass() != ExpressionClass::BOUND_CONSTANT;
+				return SimplifyProjectedPredicate(predicate, cursor, work);
 			};
 			auto filtered_count = [&](optional_idx set) {
 				return cursor.filtered_clustered + CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
@@ -1326,13 +1330,15 @@ struct AggregateEstimator {
 			if (bound.GetOrderBys()) {
 				auto &source = snapshot.GetOperator().Cast<LogicalAggregate>();
 				if (!cursor.checked_order_groups && metadata.common_subexpressions_enabled) {
-					auto shared = CommonSubExpressionOptimizer::SharedAggregateGroups(
-					    source, [&]() { work.budget.RecordMandatoryWork(); }, &aggregate.groups);
-					// Statistics specialize the projected expression, not the references to its shared slot.
-					for (idx_t key = 0; key < shared.size(); key++) {
-						cursor.order_groups.push_back(
-						    (shared[key] ? source.groups[key] : aggregate.groups[key])->Copy());
+					// Derived alternatives may already have removed a filter sharing the entire key.
+					std::function<bool(unique_ptr<Expression> &)> simplify;
+					if (!memo.GetExpressionOrigin(expression)) {
+						simplify = [&](unique_ptr<Expression> &predicate) {
+							return SimplifyProjectedPredicate(predicate, cursor, work);
+						};
 					}
+					cursor.order_groups = CommonSubExpressionOptimizer::AggregateOrderGroups(
+					    source, aggregate.groups, simplify, [&]() { work.budget.RecordMandatoryWork(); });
 					cursor.checked_order_groups = true;
 				}
 				auto &groups = cursor.order_groups.empty() ? aggregate.groups : cursor.order_groups;

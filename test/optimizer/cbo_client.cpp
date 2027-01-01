@@ -602,6 +602,25 @@ TEST_CASE("Sharing a filter operand preserves floating group updates", "[cbo][cb
 	}
 }
 
+TEST_CASE("Shared grouping operands preserve ordered aggregate updates", "[cbo][cbo_client][cbo_shared_order_update]") {
+	DuckDB db(nullptr);
+	Connection con(db);
+	REQUIRE_NO_FAIL(con.Query("SET threads=1; CREATE TABLE t AS SELECT i,(i%2)::INTEGER j,0::INTEGER g,"
+	                          "CASE WHEN i=0 THEN 1e16::DOUBLE ELSE 1::DOUBLE END v FROM range(128) t(i)"));
+	auto observed = PlanningObservation::Register(*con.context);
+	auto check = [&](const string &key, const string &ordered) {
+		const auto sql = "SELECT g,(" + key + ") k,sum(0.1::DOUBLE) s,count(*) FILTER (WHERE j>=0 AND j<2)," + ordered +
+		                 " FROM t GROUP BY g,(" + key + ")";
+		for (string having : {"", " HAVING s>=12.8::DOUBLE", " HAVING s<12.8::DOUBLE"}) {
+			CheckFloatingGroup(con, *observed, sql + having + " ORDER BY g,k");
+		}
+	};
+	check("j>=0 AND j<2 AND i>=0", "sum(v ORDER BY j>=0)");
+	check("j>=0 AND j<2", "list(i ORDER BY j>=0)");
+	check("(j>=0 AND j<2) OR j>2", "list(i ORDER BY j>=0)");
+	check("(i>=0 AND j>=0) OR (j<2 AND i<0)", "sum(v ORDER BY i>=0),list(i ORDER BY j>=0,i DESC)");
+}
+
 TEST_CASE("Grouping branches share only their own aggregate inputs", "[cbo][cbo_client][cbo_group_filter_sharing]") {
 	const auto disabled = GENERATE("", "common_subexpressions", "reorder_filter");
 	CAPTURE(disabled);

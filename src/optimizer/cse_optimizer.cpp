@@ -896,6 +896,67 @@ CommonSubExpressionOptimizer::SharedAggregateGroups(const LogicalAggregate &sour
 	return result;
 }
 
+static unique_ptr<Expression> ProjectConjunction(const Expression &root, CSEReplacementState &state,
+                                                 optional_ptr<vector<unique_ptr<Expression>>> inputs = nullptr) {
+	auto copy = root.Copy();
+	idx_t slots = 0;
+	auto project = [&](unique_ptr<Expression> &expr, optional_ptr<CSENode> node) {
+		if (!node) {
+			return;
+		}
+		auto slot = make_uniq<BoundReferenceExpression>(expr->GetReturnType(), slots++);
+		if (inputs) {
+			inputs->push_back(std::move(expr));
+		}
+		expr = std::move(slot);
+	};
+	VisitProjectionInputs(copy, state, project);
+	return slots ? std::move(copy) : nullptr;
+}
+
+vector<unique_ptr<Expression>> CommonSubExpressionOptimizer::AggregateOrderGroups(
+    const LogicalAggregate &source, const vector<unique_ptr<Expression>> &prepared,
+    const std::function<bool(unique_ptr<Expression> &)> &simplify, const std::function<void()> &checkpoint) {
+	auto shared = SharedAggregateGroups(source, checkpoint, &prepared);
+	vector<unique_ptr<Expression>> result;
+	optional<CSEReplacementState> state;
+	for (idx_t i = 0; i < prepared.size(); i++) {
+		auto &key = *source.groups[i];
+		unique_ptr<Expression> replacement;
+		if (!shared.empty() && shared[i]) {
+			replacement = key.Copy();
+		} else if (simplify && key.GetExpressionClass() == ExpressionClass::BOUND_CONJUNCTION &&
+		           prepared[i]->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+			if (!state) {
+				state.emplace();
+				state->checkpoint = checkpoint;
+				state->keep_aggregate_filters = KeepAggregateFilters(source);
+				LogicalOperatorVisitor::EnumerateExpressions(
+				    source, [&](const unique_ptr<Expression> *expr) { CountExpressions(**expr, *state); });
+			}
+			// Statistics can fold the other operands while a shared input remains a slot.
+			vector<unique_ptr<Expression>> inputs;
+			auto projected = ProjectConjunction(key, *state, &inputs);
+			if (projected && projected->GetExpressionClass() != ExpressionClass::BOUND_REF && simplify(projected) &&
+			    projected->GetExpressionClass() == ExpressionClass::BOUND_REF) {
+				replacement = std::move(inputs.at(projected->Cast<BoundReferenceExpression>().Index()));
+			}
+		}
+		if (replacement) {
+			if (result.empty()) {
+				result.resize(prepared.size());
+			}
+			result[i] = std::move(replacement);
+		}
+	}
+	for (idx_t i = 0; i < result.size(); i++) {
+		if (!result[i]) {
+			result[i] = prepared[i]->Copy();
+		}
+	}
+	return result;
+}
+
 idx_t CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
     const LogicalAggregate &aggregate, const vector<idx_t> &filters,
     const reference_map_t<const Expression, unique_ptr<Expression>> &sharing_inputs,
@@ -954,15 +1015,8 @@ idx_t CommonSubExpressionOptimizer::CountSharedConjunctionFilters(
 			auto &current = pending.back().get();
 			pending.pop_back();
 			if (current.GetExpressionType() == ExpressionType::CONJUNCTION_OR) {
-				auto copy = current.Copy();
-				idx_t slots = 0;
-				auto project = [&](unique_ptr<Expression> &expr, optional_ptr<CSENode> node) {
-					if (node) {
-						expr = make_uniq<BoundReferenceExpression>(expr->GetReturnType(), slots++);
-					}
-				};
-				VisitProjectionInputs(copy, *layer, project);
-				if (slots && survives(std::move(copy))) {
+				auto copy = ProjectConjunction(current, *layer);
+				if (copy && survives(std::move(copy))) {
 					count++;
 					break;
 				}
