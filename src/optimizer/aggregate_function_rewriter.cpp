@@ -947,7 +947,7 @@ public:
 	static bool AnalyzeUpdate(const Expression &original, const BoundAggregateExpression &prepared,
 	                          optional_ptr<unique_ptr<Expression>> sharing_input) {
 		auto &args = prepared.GetChildren();
-		if (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE) {
+		if (!args.empty() && (args.size() != 1 || args.front()->GetExpressionClass() != ExpressionClass::BOUND_CASE)) {
 			return false;
 		}
 		// Match before statistics can specialize the function, but use the propagated predicate.
@@ -956,13 +956,21 @@ public:
 		    input.aggregate->DeferredCaseNeedsRowCount().value_or(true)) {
 			return false;
 		}
-		auto &checks = args.front()->Cast<BoundCaseExpression>().CaseChecks();
-		if (checks.size() != 1) {
-			return false;
-		}
-		auto &condition = *checks.front().when_expr;
-		if (!IsNonNullConstant(condition) || !BooleanValue::Get(condition.Cast<BoundConstantExpression>().GetValue())) {
-			return true;
+		// COUNT can lose its argument only after proving that the CASE with ELSE NULL always matches.
+		if (args.empty()) {
+			if (input.FunctionName() != "count" || prepared.Function().GetName() != CountStarFun::Name) {
+				return false;
+			}
+		} else {
+			auto &checks = args.front()->Cast<BoundCaseExpression>().CaseChecks();
+			if (checks.size() != 1) {
+				return false;
+			}
+			auto &condition = *checks.front().when_expr;
+			if (!IsNonNullConstant(condition) ||
+			    !BooleanValue::Get(condition.Cast<BoundConstantExpression>().GetValue())) {
+				return true;
+			}
 		}
 		if (sharing_input &&
 		    (input.filter || input.condition->GetExpressionType() == ExpressionType::CONJUNCTION_AND)) {

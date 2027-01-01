@@ -1,5 +1,6 @@
 #include "duckdb/optimizer/statistics_propagator.hpp"
 #include "duckdb/planner/expression/bound_case_expression.hpp"
+#include "duckdb/planner/expression/bound_constant_expression.hpp"
 
 namespace duckdb {
 
@@ -32,6 +33,15 @@ unique_ptr<BaseStatistics> StatisticsPropagator::PropagateExpression(BoundCaseEx
 			result_stats.reset();
 		} else if (result_stats) {
 			result_stats->Merge(*then_stats);
+			// A local validity proof can let COUNT discard its argument. Keep the merged value bounds.
+			if (!optimizer && i == 0 && !bound_case.Operand() && !then_stats->CanHaveNull() &&
+			    case_check.when_expr->GetExpressionClass() == ExpressionClass::BOUND_CONSTANT) {
+				auto &condition = case_check.when_expr->Cast<BoundConstantExpression>().GetValue();
+				if (!condition.IsNull() && BooleanValue::Get(condition) && IsRemovable(*case_check.then_expr)) {
+					result_stats->Set(StatsInfo::CANNOT_HAVE_NULL_VALUES);
+					break;
+				}
+			}
 		}
 	}
 	return std::move(result_stats);

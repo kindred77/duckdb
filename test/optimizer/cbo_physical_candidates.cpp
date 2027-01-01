@@ -5602,6 +5602,7 @@ TEST_CASE("Local function statistics resume each expression without replaying ca
 TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and writes back function changes",
           "[cbo][cbo_aggregate_metadata_local]") {
 	const auto standalone = GENERATE(false, true);
+	const auto conditional = GENERATE(false, true);
 	const auto window = GENERATE(false, true);
 	const auto known = GENERATE(false, true);
 	const auto nullable = GENERATE(false, true);
@@ -5611,7 +5612,8 @@ TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and write
 	REQUIRE_NO_FAIL(con.Query("CREATE TABLE cam_local(i INTEGER); INSERT INTO cam_local VALUES(1),(2),(NULL)"));
 	con.BeginTransaction();
 	Parser parser(*con.context);
-	parser.ParseQuery("SELECT count(" + string(distinct ? "DISTINCT i" : "i") + ")" +
+	const string argument = conditional ? "CASE WHEN i IS NOT NULL THEN i END" : "i";
+	parser.ParseQuery("SELECT count(" + string(distinct ? "DISTINCT " : "") + argument + ")" +
 	                  string(window ? " OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)" : "") +
 	                  " FROM cam_local");
 	Planner planner(*con.context);
@@ -5641,7 +5643,7 @@ TEST_CASE("Native aggregate metadata uses supplied opaque child bounds and write
 		root->children.clear();
 	}
 	propagator->PropagateOperatorExpressions(*root, bindings, types, std::move(supplied), make_uniq<NodeStatistics>(3));
-	const auto expected = known && !nullable && !distinct ? idx_t(0) : idx_t(1);
+	const auto expected = known && !nullable && !distinct && (!conditional || standalone) ? idx_t(0) : idx_t(1);
 	if (window) {
 		auto &expression = root->expressions[0]->Cast<BoundWindowExpression>();
 		CHECK(expression.GetChildren().size() == expected);
